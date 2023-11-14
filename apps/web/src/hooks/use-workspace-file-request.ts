@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import {
   FILE_REQUEST_TTL_MS,
@@ -76,9 +76,13 @@ export function useWorkspaceFileRequest<K extends WorkspaceFileRequest["kind"]>(
   apply: (request: Extract<WorkspaceFileRequest, { kind: K }>) => void;
 }) {
   const pending = useKbWorkspaceStore((state) => state.fileRequest);
-  // The latest callbacks, read when a request arrives (a new closure alone runs nothing).
+  // The latest callbacks, read when a request arrives (a new closure alone runs
+  // nothing). Refreshed in a layout effect, so the effect below sees the newest
+  // render's callbacks.
   const handlers = useRef({ accepts, apply });
-  handlers.current = { accepts, apply };
+  useLayoutEffect(() => {
+    handlers.current = { accepts, apply };
+  });
   useEffect(() => {
     if (!ready || !pending) return;
     const request = fileRequestFor(

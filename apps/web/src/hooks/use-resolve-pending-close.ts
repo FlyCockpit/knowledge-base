@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { WorkspaceEditor } from "@/stores/kb-workspace";
 
@@ -14,8 +14,13 @@ export function useResolvePendingClose(
   editor: WorkspaceEditor | null,
   finish: () => void,
 ): void {
+  // `finish` is read from the effect below: keep the ref one commit ahead of
+  // what the effect closes over (a layout effect runs before any effect, so
+  // the callback this effect fires is always the newest render's).
   const latest = useRef(finish);
-  latest.current = finish;
+  useLayoutEffect(() => {
+    latest.current = finish;
+  });
   const ours = pending !== null && editor?.key === pending.key ? editor : null;
   // Whether this question's file was seen unsaved (per question: a New
   // document's first save moves its key, not its question).

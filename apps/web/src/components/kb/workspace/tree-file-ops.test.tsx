@@ -1,7 +1,7 @@
 import enKb from "@knowledge-base/locales/src/en-US/kb.json";
 import { createInstance } from "i18next";
-import type { KeyboardEvent } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { act, isValidElement, type KeyboardEvent, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,79 +50,145 @@ const key = (k: string, shiftKey = false) => {
 
 type Started = [WorkspaceTab, WorkspaceFileRequest][];
 
-function Harness({
-  canWrite,
-  started,
-  use,
-}: {
-  canWrite: boolean;
-  started: Started;
-  use: (ops: Ops, started: Started) => void;
-}) {
-  const ops = useTreeFileOps({
+/** Renders nothing; its render only reads the hook's result into the fixture. */
+function Harness({ canWrite, fixture }: { canWrite: boolean; fixture: Fixture }) {
+  fixture.ops = useTreeFileOps({
     canWrite,
     paths,
-    start: (tab, request) => started.push([tab, request]),
+    start: (tab, request) => fixture.started.push([tab, request]),
     newBusy: () => false,
   });
-  use(ops, started);
-  return <>{ops.toolbar}</>;
+  return null;
 }
 
-/** Renders the hook once and hands its result to `use` (inside the render). */
-function withOps(options: { canWrite: boolean }, use: (ops: Ops, started: Started) => void) {
-  return renderToStaticMarkup(
-    <I18nextProvider i18n={i18n}>
-      <Harness canWrite={options.canWrite} started={[]} use={use} />
-    </I18nextProvider>,
-  );
+type Fixture = { ops: Ops | null; started: Started };
+
+/** The small in-memory DOM the repo's no-DOM-lib tests render into. */
+function stubDom() {
+  const doc = {
+    nodeType: 9,
+    addEventListener() {},
+    removeEventListener() {},
+    activeElement: null,
+  };
+  const container = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    ownerDocument: doc,
+    addEventListener() {},
+    removeEventListener() {},
+    textContent: "",
+  };
+  const win = {
+    document: doc,
+    HTMLIFrameElement: class {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  return container;
+}
+
+/**
+ * Mounts the workspace tree's file operations once and hands its result to the
+ * test: reading `ops()` and calling it (rename, move, row keys) is the tree's
+ * event path, outside render.
+ */
+async function mountOps(options: { canWrite: boolean }) {
+  const container = stubDom();
+  const root = createRoot(container as unknown as Element);
+  const fixture: Fixture = { ops: null, started: [] };
+  const unmount = async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    vi.unstubAllGlobals();
+  };
+  try {
+    await act(async () => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <Harness canWrite={options.canWrite} fixture={fixture} />
+        </I18nextProvider>,
+      );
+    });
+  } catch (error) {
+    await unmount();
+    throw error;
+  }
+  return { ops: () => fixture.ops, started: fixture.started, unmount };
+}
+
+/** Every `aria-label` an element tree carries (the toolbar's buttons). */
+function ariaLabels(node: ReactNode): string[] {
+  if (!isValidElement<{ children?: ReactNode; "aria-label"?: unknown }>(node)) return [];
+  const own = typeof node.props["aria-label"] === "string" ? [node.props["aria-label"]] : [];
+  const { children } = node.props;
+  return own.concat(...(Array.isArray(children) ? children : [children]).map(ariaLabels));
 }
 
 describe("tree file operations", () => {
-  it("offers nothing to a viewer who can't write", () => {
-    const html = withOps({ canWrite: false }, (ops) => {
-      expect(ops.treeProps).toEqual({});
-      expect(ops.dialogs).toBeNull();
-    });
-    expect(html).toBe("");
+  it("offers nothing to a viewer who can't write", async () => {
+    const mounted = await mountOps({ canWrite: false });
+    try {
+      expect(mounted.ops()?.treeProps).toEqual({});
+      expect(mounted.ops()?.dialogs).toBeNull();
+      expect(mounted.started).toEqual([]);
+    } finally {
+      await mounted.unmount();
+    }
   });
 
-  it("gives a writer New file / New folder buttons with names", () => {
-    const html = withOps({ canWrite: true }, () => {});
-    expect(html).toContain(`aria-label="${enKb.workspace.fileOps.newEntry.fileTitle}"`);
-    expect(html).toContain(`aria-label="${enKb.workspace.fileOps.newEntry.folderTitle}"`);
+  it("gives a writer New file / New folder buttons with names", async () => {
+    const mounted = await mountOps({ canWrite: true });
+    try {
+      const labels = ariaLabels(mounted.ops()?.toolbar ?? null);
+      expect(labels).toContain(enKb.workspace.fileOps.newEntry.fileTitle);
+      expect(labels).toContain(enKb.workspace.fileOps.newEntry.folderTitle);
+    } finally {
+      await mounted.unmount();
+    }
   });
 
-  it("turns a rename and a drag into the document's own move, never a write", () => {
-    withOps({ canWrite: true }, (ops, started) => {
-      ops.treeProps.onRename?.("guides/alpha.md", "first");
+  it("turns a rename and a drag into the document's own move, never a write", async () => {
+    const mounted = await mountOps({ canWrite: true });
+    try {
+      mounted.ops()?.treeProps.onRename?.("guides/alpha.md", "first");
       // The same name is no move.
-      ops.treeProps.onRename?.("guides/beta.md", "beta.md");
-      ops.treeProps.onMove?.("readme.md", "guides/");
-      expect(started).toEqual([
+      mounted.ops()?.treeProps.onRename?.("guides/beta.md", "beta.md");
+      mounted.ops()?.treeProps.onMove?.("readme.md", "guides/");
+      expect(mounted.started).toEqual([
         [
           { path: "guides/alpha.md" },
           { kind: "move", path: "guides/alpha.md", toPath: "guides/first.md" },
         ],
         [{ path: "readme.md" }, { kind: "move", path: "readme.md", toPath: "guides/readme.md" }],
       ]);
-    });
+    } finally {
+      await mounted.unmount();
+    }
   });
 
-  it("maps Delete on a file row to the document's delete confirmation", () => {
-    withOps({ canWrite: true }, (ops, started) => {
+  it("maps Delete on a file row to the document's delete confirmation", async () => {
+    const mounted = await mountOps({ canWrite: true });
+    try {
       const del = key("Delete");
-      expect(ops.treeProps.onRowKey?.(file("guides/beta.md"), del.event)).toBe(true);
+      expect(mounted.ops()?.treeProps.onRowKey?.(file("guides/beta.md"), del.event)).toBe(true);
       expect(del.preventDefault).toHaveBeenCalled();
-      expect(started).toEqual([
+      expect(mounted.started).toEqual([
         [{ path: "guides/beta.md" }, { kind: "delete", path: "guides/beta.md" }],
       ]);
       // Folders have no Delete; other keys are the tree's.
       const folder: TreeNode = { kind: "folder", path: "guides/", name: "guides", children: [] };
-      expect(ops.treeProps.onRowKey?.(folder, key("Delete").event)).toBe(false);
-      expect(ops.treeProps.onRowKey?.(file("readme.md"), key("x").event)).toBe(false);
-      expect(started).toHaveLength(1);
-    });
+      expect(mounted.ops()?.treeProps.onRowKey?.(folder, key("Delete").event)).toBe(false);
+      expect(mounted.ops()?.treeProps.onRowKey?.(file("readme.md"), key("x").event)).toBe(false);
+      expect(mounted.started).toHaveLength(1);
+    } finally {
+      await mounted.unmount();
+    }
   });
 
   it("starts a New document draft, but never over one with unsaved edits", () => {

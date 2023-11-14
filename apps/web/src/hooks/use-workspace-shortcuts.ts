@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import {
   commandForKey,
@@ -17,8 +17,13 @@ export function useWorkspaceShortcuts(
   handlers: Partial<Record<WorkspaceCommand, () => boolean | undefined>>,
   enabled = true,
 ): void {
+  // The keydown listener below reads these through the ref: a layout effect
+  // refreshes it before the listener is attached, so a keypress always reaches
+  // the newest render's handlers.
   const latest = useRef(handlers);
-  latest.current = handlers;
+  useLayoutEffect(() => {
+    latest.current = handlers;
+  });
   useEffect(() => {
     if (!enabled) return;
     const mac = isMacPlatform();
