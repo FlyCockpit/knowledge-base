@@ -19,6 +19,20 @@ import { markAppShellHydrated } from "@/lib/app-shell-hydration";
 import { MAIN_SCROLLER_ID } from "@/lib/main-scroller";
 import { SessionUnconfirmed } from "@/lib/session-unconfirmed";
 
+// Devtools are opt-in, not just DEV: a dev server is shared over the network
+// in the agent stack (VITE_DEV_HOST), where auto-mounting panels is a footgun.
+// The flag reaches the client as a build-time global (`__VITE_DEVTOOLS__`,
+// defined in vite.config.ts from VITE_DEVTOOLS — declared in vars/web.ts so
+// `pnpm env:check` knows it), so the panels and their `@tanstack/*-devtools`
+// imports tree-shake out of the production bundle together with
+// `import.meta.env.DEV`. `import.meta.env.DEV` itself stays raw here, the same
+// compile-time gate i18n/index.ts and signup.tsx use.
+declare const __VITE_DEVTOOLS__: string | undefined;
+
+function devtoolsEnabled() {
+  return import.meta.env.DEV && __VITE_DEVTOOLS__ === "1";
+}
+
 export const Route = createFileRoute("/$lang/_app")({
   // App/auth/admin surfaces depend on browser-only auth, PWA, viewport, and
   // navigation side effects. Keep this branch client-rendered while public
@@ -49,7 +63,7 @@ function AppShellLayout() {
       <AppShellFrame>
         <Outlet />
       </AppShellFrame>
-      {import.meta.env.DEV && (
+      {devtoolsEnabled() && (
         <>
           <TanStackRouterDevtools position="bottom-left" />
           <ReactQueryDevtools position="bottom" buttonPosition="bottom-right" />

@@ -12,7 +12,7 @@ import {
   revokeCredentialsAfterPasswordChange,
   revokeCredentialsAfterPasswordReset,
 } from "./credential-revocation";
-import { auth, passwordPepper } from "./index";
+import { auth, drainVerificationMail, passwordPepper } from "./index";
 
 const { Secret } = await vi.hoisted(() => import("@knowledge-base/env/secret"));
 const serverEnvMock = vi.hoisted(() => ({
@@ -1051,23 +1051,47 @@ describe("reset links and activation wiring", () => {
     expect((await f.post()).status).toBe(200);
   });
 
-  it("records a mailed forgot-password link only after the mail went out", async () => {
+  it("records a mailed forgot-password link only after the detached mail went out", async () => {
     const { sendEmail, renderResetPassword } = await import("@knowledge-base/mailer");
     vi.mocked(renderResetPassword).mockReturnValue({ subject: "s", html: "h" });
     const send = auth.options.emailAndPassword?.sendResetPassword;
     if (!send) throw new Error("missing sendResetPassword");
     const user = { id: "u1", email: "ada@example.test" } as never;
-    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("smtp down"));
-    await expect(send({ user, url: "https://x/r", token: "tok" })).rejects.toThrow();
+    // Never awaited: the callback resolves while the SMTP send is still hung,
+    // so the response timing cannot reveal whether the address exists
+    // (verification-mail.ts). The mail and its mailbox proof land after.
+    vi.mocked(sendEmail).mockImplementation(() => new Promise(() => {}));
+    await send({ user, url: "https://x/r", token: "tok" });
     expect(linkRules.recordResetLinkProof).not.toHaveBeenCalled();
+    // Still in flight at the bound: the detached send is running, not awaited.
+    expect(await drainVerificationMail(20)).toBe(1);
+
+    // A detached failure is logged by class only and still records no proof.
+    const log = captureLog();
+    try {
+      vi.mocked(sendEmail).mockRejectedValueOnce(new Error("smtp down for ada-secret"));
+      await send({ user, url: "https://x/r", token: "tok" });
+      await vi.waitFor(() =>
+        expect(log.records.some((r) => r.site === "auth.reset-email")).toBe(true),
+      );
+      expect(linkRules.recordResetLinkProof).not.toHaveBeenCalled();
+      expect(JSON.stringify(log.records)).not.toContain("ada-secret");
+      expect(JSON.stringify(log.records)).not.toContain("smtp down");
+    } finally {
+      log.restore();
+    }
+
+    // SMTP up: the mailed link carries its mailbox proof after the send.
     vi.mocked(sendEmail).mockResolvedValueOnce(undefined);
     await send({ user, url: "https://x/r", token: "tok" });
-    expect(linkRules.recordResetLinkProof).toHaveBeenCalledWith({
-      token: "tok",
-      userId: "u1",
-      email: "ada@example.test",
-      proof: "mailbox",
-    });
+    await vi.waitFor(() =>
+      expect(linkRules.recordResetLinkProof).toHaveBeenCalledWith({
+        token: "tok",
+        userId: "u1",
+        email: "ada@example.test",
+        proof: "mailbox",
+      }),
+    );
   });
 
   it("refuses email changes and admin-asserted verification; activation hooks are wired", async () => {

@@ -65,6 +65,37 @@ export function verifyEmailTransportBudgetKey(clientIp: string | undefined): str
   return "ip:unknown";
 }
 
+/**
+ * 60s single-flight cache for the SMTP probe. An uncached call opens a real
+ * SMTP handshake against our own host; login preflights repeat it and an
+ * anonymous caller can force handshakes at the budget's 5/600s, so
+ * concurrent callers share one in-flight probe and a finished verdict —
+ * true OR false — is reused for a minute. A REJECTED probe is never cached:
+ * the next caller retries instead of serving a minute of cached failures
+ * (every concurrent awaiter of the shared promise still sees the rejection).
+ */
+const VERIFY_TRANSPORT_CACHE_TTL_MS = 60_000;
+
+let verifyTransportCache: { promise: Promise<boolean>; expiresAt: number } | null = null;
+
+async function verifyEmailTransportCached(): Promise<boolean> {
+  const now = Date.now();
+  if (verifyTransportCache && verifyTransportCache.expiresAt > now) {
+    return verifyTransportCache.promise;
+  }
+  const promise = verifyTransport().catch((err: unknown) => {
+    verifyTransportCache = null;
+    throw err;
+  });
+  verifyTransportCache = { promise, expiresAt: now + VERIFY_TRANSPORT_CACHE_TTL_MS };
+  return promise;
+}
+
+/** Drop the cached transport verdict — for tests (cf. `invalidateForceTwoFactorSettingsCache`). */
+export function resetVerifyEmailTransportCache(): void {
+  verifyTransportCache = null;
+}
+
 export const authRouter = {
   /**
    * Whether the signed-in user may change a password-bearing credential.
@@ -103,8 +134,11 @@ export const authRouter = {
    * throwing so the client can branch cleanly.
    */
   verifyEmailTransport: publicProcedure.handler(async ({ context }) => {
+    // Budget first, always: a refused call must never reach SMTP — not even
+    // to serve a cached verdict. The cache only spares the handshake for
+    // calls that were allowed through.
     await consumeVerifyEmailTransportBudget(verifyEmailTransportBudgetKey(context.clientIp));
-    return { ok: await verifyTransport() };
+    return { ok: await verifyEmailTransportCached() };
   }),
   /**
    * Persist the signed-in user's preferred UI locale. Called silently from

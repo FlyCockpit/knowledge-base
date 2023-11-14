@@ -13,7 +13,10 @@ import {
 } from "@knowledge-base/auth/password-reset-links";
 import { isAdminRole } from "@knowledge-base/auth/roles";
 import { runWithAdminMutationActor } from "@knowledge-base/auth/session-authority";
-import { runWithAllowedUserCreation } from "@knowledge-base/auth/user-creation-policy";
+import {
+  runWithAllowedUserCreation,
+  SIGNUP_DISABLED_MESSAGE,
+} from "@knowledge-base/auth/user-creation-policy";
 import {
   DEFAULT_LOCALE,
   isSupportedLocale,
@@ -126,6 +129,40 @@ const consumeInviteMailBudget = createProcedureBudget({
   unavailableMessage: "Invites are temporarily unavailable. Please try again in a moment.",
   unavailableLog: "[users] invite mail limiter unavailable, failing closed:",
 });
+
+/**
+ * The machine-readable code a thrown error carries, wherever it lives:
+ * Better Auth's `APIError` puts it at `body.code`; Prisma and driver errors
+ * put it at top-level `code`. This package has no better-auth dependency, so
+ * errors are matched structurally here — never by message wording, which a
+ * library rewording would silently break (and unrelated errors could match
+ * by accident).
+ */
+function errorCode(error: unknown): unknown {
+  if (typeof error !== "object" || error === null) return undefined;
+  if ("body" in error) {
+    const body = (error as { body?: unknown }).body;
+    if (typeof body === "object" && body !== null && "code" in body) {
+      return (body as { code?: unknown }).code;
+    }
+  }
+  return "code" in error ? (error as { code?: unknown }).code : undefined;
+}
+
+/**
+ * Better Auth's duplicate-email rejection from the admin `createUser`
+ * endpoint: `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL` (verified against
+ * better-auth 1.7.30, whose thrown `APIError` carries it at `body.code`).
+ */
+function isDuplicateEmailError(error: unknown): boolean {
+  return errorCode(error) === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL";
+}
+
+/** Prisma's foreign-key code (P2003), or PostgreSQL's (23503) from a driver error. */
+function isForeignKeyViolation(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === "P2003" || code === "23503";
+}
 
 const USER_SELECT = {
   id: true,
@@ -255,13 +292,19 @@ export const usersRouter = {
         );
         userId = created.user.id;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to invite user";
-        if (/already exists|already in use|duplicate/i.test(message)) {
+        // Match on codes and the one exact message this codebase itself
+        // throws, never on error wording: message regexes here filed every
+        // better-auth rewording as an internal error, and could misfile
+        // unrelated errors whose text happened to match.
+        if (isDuplicateEmailError(err)) {
           throw new ORPCError("CONFLICT", {
             message: "A user with that email already exists.",
           });
         }
-        if (/sign-?up.*disabled|disabled.*sign-?up/i.test(message)) {
+        // The signup-disabled rejection is a plain Error carrying the exact
+        // shared constant (bootstrap.ts throws `new Error(SIGNUP_DISABLED_MESSAGE)`);
+        // it has no code to switch on, so the whole message is compared strictly.
+        if (err instanceof Error && err.message === SIGNUP_DISABLED_MESSAGE) {
           throw new ORPCError("BAD_REQUEST", {
             message:
               "Account creation is disabled by the auth configuration. Ask an admin to check the invite setup.",
@@ -487,8 +530,7 @@ export const usersRouter = {
           data: { reason: "owns_knowledge_bases" },
         });
       }
-      const message = err instanceof Error ? err.message : "Failed to delete user";
-      if (/foreign key|constraint|restrict/i.test(message)) {
+      if (isForeignKeyViolation(err)) {
         throw new ORPCError("CONFLICT", {
           message:
             "This user has authored content and cannot be deleted. Archive them instead, or reassign their content first.",
@@ -530,8 +572,7 @@ export const usersRouter = {
           data: { reason: "owns_knowledge_bases" },
         });
       }
-      const message = err instanceof Error ? err.message : "Failed to delete user";
-      if (/foreign key|constraint|restrict/i.test(message)) {
+      if (isForeignKeyViolation(err)) {
         throw new ORPCError("CONFLICT", {
           message:
             "This user has authored content and cannot be deleted. Archive them instead, or reassign their content first.",

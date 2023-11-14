@@ -85,6 +85,10 @@ export const LOG_SITES = {
     "password sign-in completed after the password changed; its session and challenges were removed",
   ],
   "auth.verification-email": ["error", "sign-up verification email could not be sent"],
+  "auth.reset-email": [
+    "error",
+    "forgot-password email could not be sent; the user can request another link",
+  ],
   "auth.reset-link-proof": [
     "error",
     "recording a mailed reset link failed; the link is refused once the account is active",

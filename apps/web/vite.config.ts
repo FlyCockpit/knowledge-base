@@ -230,9 +230,20 @@ export default defineConfig(({ mode }) => {
 
   return {
     envDir,
-    plugins: [tailwindcss(), tanstackStart(), react(), pwaPlugins, generateSWAfterClientBuild],
+    plugins: [
+      tailwindcss(),
+      tanstackStart({ router: { routeFileIgnorePattern: "\\.test\\." } }),
+      react(),
+      pwaPlugins,
+      generateSWAfterClientBuild,
+    ],
     define: {
       __APP_VERSION__: JSON.stringify(buildVersion),
+      // The devtools opt-in flag: a build-time global so the panels and their
+      // `@tanstack/*-devtools` imports fall out of the production bundle
+      // (tree-shaken with `import.meta.env.DEV`). Declared in route.tsx; set
+      // VITE_DEVTOOLS=1 in apps/web/.env to opt a dev server in.
+      __VITE_DEVTOOLS__: JSON.stringify(env.VITE_DEVTOOLS ?? ""),
     },
     resolve: {
       alias: {

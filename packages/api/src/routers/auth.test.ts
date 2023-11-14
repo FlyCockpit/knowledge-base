@@ -4,7 +4,12 @@ import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Context } from "../context";
-import { authRouter, passwordCapabilities, verifyEmailTransportBudgetKey } from "./auth";
+import {
+  authRouter,
+  passwordCapabilities,
+  resetVerifyEmailTransportCache,
+  verifyEmailTransportBudgetKey,
+} from "./auth";
 
 vi.mock("@knowledge-base/db", async () => {
   const { mockDeep } = await import("vitest-mock-extended");
@@ -97,6 +102,7 @@ describe("authRouter", () => {
     vi.clearAllMocks();
     budget.keys.length = 0;
     budget.errorQueue.length = 0;
+    resetVerifyEmailTransportCache();
   });
 
   describe("passwordCapabilities", () => {
@@ -212,6 +218,91 @@ describe("authRouter", () => {
 
       expect(result).toEqual({ ok: false });
       expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("shares one cached probe across consecutive calls within the TTL", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const first = createRouterClient(authRouter, { context: buildContext(null, "198.51.100.9") });
+      const second = createRouterClient(authRouter, {
+        context: buildContext(null, "203.0.113.5"),
+      });
+
+      await expect(first.verifyEmailTransport()).resolves.toEqual({ ok: true });
+      await expect(second.verifyEmailTransport()).resolves.toEqual({ ok: true });
+
+      // One SMTP handshake for both calls, even from different IPs: the
+      // probe checks the server's OWN transport, not the caller's.
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+      expect(budget.keys).toEqual(["ip:198.51.100.9", "ip:203.0.113.5"]);
+    });
+
+    it("caches an ok=false verdict the same way", async () => {
+      verifyTransportMock.mockResolvedValue(false);
+      const client = createRouterClient(authRouter, { context: buildContext(null) });
+
+      await expect(client.verifyEmailTransport()).resolves.toEqual({ ok: false });
+      await expect(client.verifyEmailTransport()).resolves.toEqual({ ok: false });
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("reprobes after the 60s TTL expires", async () => {
+      vi.useFakeTimers();
+      try {
+        verifyTransportMock.mockResolvedValue(true);
+        const client = createRouterClient(authRouter, { context: buildContext(null) });
+
+        await client.verifyEmailTransport();
+        vi.advanceTimersByTime(61_000);
+        await client.verifyEmailTransport();
+
+        expect(verifyTransportMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reprobes a fresh cache after reset", async () => {
+      verifyTransportMock.mockResolvedValue(true);
+      const client = createRouterClient(authRouter, { context: buildContext(null) });
+
+      await client.verifyEmailTransport();
+      resetVerifyEmailTransportCache();
+      await client.verifyEmailTransport();
+
+      expect(verifyTransportMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("collapses concurrent callers onto one in-flight probe", async () => {
+      // One deferred probe shared by every mock invocation: both callers must
+      // await the SAME in-flight promise, not start a second handshake.
+      let resolveProbe: (value: boolean) => void = () => {};
+      const probe = new Promise<boolean>((resolve) => {
+        resolveProbe = resolve;
+      });
+      verifyTransportMock.mockImplementation(() => probe);
+      const a = createRouterClient(authRouter, { context: buildContext(null, "198.51.100.1") });
+      const b = createRouterClient(authRouter, { context: buildContext(null, "198.51.100.2") });
+
+      const first = a.verifyEmailTransport();
+      const second = b.verifyEmailTransport();
+      resolveProbe(true);
+      await expect(first).resolves.toEqual({ ok: true });
+      await expect(second).resolves.toEqual({ ok: true });
+
+      expect(verifyTransportMock).toHaveBeenCalledOnce();
+    });
+
+    it("does not cache a rejected probe", async () => {
+      verifyTransportMock.mockRejectedValueOnce(new Error("SMTP handshake failed"));
+      verifyTransportMock.mockResolvedValueOnce(true);
+      const client = createRouterClient(authRouter, { context: buildContext(null) });
+
+      // The first caller shares the in-flight failure; the cache is dropped
+      // so the NEXT call probes again instead of serving a minute of failure.
+      await expect(client.verifyEmailTransport()).rejects.toThrow("SMTP handshake failed");
+      await expect(client.verifyEmailTransport()).resolves.toEqual({ ok: true });
+      expect(verifyTransportMock).toHaveBeenCalledTimes(2);
     });
 
     it("refuses the call over budget WITHOUT opening an SMTP connection", async () => {

@@ -17,4 +17,8 @@ export const webVars = {
   VITE_SERVER_URL: originUrl("VITE_SERVER_URL").optional(),
   VITE_DEV_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
   VITE_DEV_SERVER_URL: originUrl("VITE_DEV_SERVER_URL").optional(),
+  VITE_DEVTOOLS: z
+    .union([z.literal("1"), z.literal("")])
+    .transform((value) => (value === "1" ? "1" : undefined))
+    .optional(),
 };

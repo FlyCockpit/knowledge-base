@@ -2,7 +2,7 @@ import {
   getCurrentDBAdapterAsyncLocalStorage,
   queueAfterTransactionHook,
 } from "@better-auth/core/context";
-import { logEvent, logInternalError } from "@knowledge-base/env/log";
+import { type LogSite, logEvent, logInternalError } from "@knowledge-base/env/log";
 
 export const VERIFICATION_MAIL_LOG_SITE = "auth.verification-email";
 export const VERIFICATION_MAIL_SKIPPED_LOG_SITE = "auth.verification-email-skipped";
@@ -26,13 +26,13 @@ async function inTransaction(): Promise<boolean> {
   }
 }
 
-function startDetached(send: () => Promise<void>): void {
+function startDetached(send: () => Promise<void>, logSite: LogSite): void {
   if (detached.size >= MAX_DETACHED_VERIFICATION_MAILS) {
     logEvent(VERIFICATION_MAIL_SKIPPED_LOG_SITE, { count: detached.size });
     return;
   }
   const task: Promise<void> = send()
-    .catch((error: unknown) => logInternalError(VERIFICATION_MAIL_LOG_SITE, error))
+    .catch((error: unknown) => logInternalError(logSite, error))
     .finally(() => detached.delete(task));
   detached.add(task);
 }
@@ -60,44 +60,39 @@ export async function drainVerificationMail(timeoutMs: number): Promise<number> 
 }
 
 /**
- * Deliver a verification mail outside any open auth transaction.
+ * Deliver an auth mail (verification, password reset) off the HTTP request
+ * path.
  *
- * Better Auth runs `/sign-up/email` inside one adapter transaction and awaits
- * `sendVerificationEmail` before it commits. Mailing from there read the user's
- * locale outside the transaction (so the new row was invisible and the mail fell
- * back to en-US), held the transaction open for the SMTP timeouts, and turned an
- * SMTP failure into a rolled-back user and a slow 500 that only a free address
- * got, while a registered one got the neutral 200 at once.
+ * Every caller awaits this, but it never awaits SMTP: inside an open auth
+ * transaction the send is queued for after the commit and detached from the
+ * request; outside one (Better Auth 1.7.29+ already runs sign-up's callback
+ * from its own after-transaction hook, and `/request-password-reset` mints its
+ * token outside any transaction) the send starts detached right away. Either
+ * way the response goes out while SMTP is still working, so its timing and
+ * status cannot reveal whether the address exists or whether the mail went
+ * out.
  *
- * Inside a transaction the send is queued for after the commit and detached from
- * the request (at most `MAX_DETACHED_VERIFICATION_MAILS` at once), so the
- * response is the same whatever SMTP does; a failure is logged and the account
- * stays, and the mail is re-sent on the next sign-in or from the verify-email
- * page. A rollback queues nothing.
+ * A rollback queues nothing; a detached failure is logged by class only —
+ * under `logSite`, never with the token, address or SMTP message — and never
+ * fails the request that triggered it. Verification mail is re-sent on the
+ * next sign-in or from the verify-email page; a reset link is requested again.
  *
- * Starting in Better Auth 1.7.29, `/sign-up/email` itself queues
- * `sendVerificationEmail` inside an after-transaction hook (so `inTransaction()`
- * is already false when the callback runs, yet Better Auth still awaits the
- * hook before answering the request). Callers pass `{ detach: true }` when the
- * current request created a user so sign-up mail still detaches after commit.
- * Outside a transaction without `detach` (the re-send endpoint, sign-in) the
- * send is awaited as before.
+ * At most `MAX_DETACHED_VERIFICATION_MAILS` are in flight at once; during an
+ * SMTP outage the rest are skipped (logged) and get their mail on the next
+ * attempt.
  *
- * Not the durable job outbox: the link is a JWT signed with the server-only
- * BETTER_AUTH_SECRET, which the worker does not hold, and storing a signed link
- * in Postgres would put a live credential in every backup.
+ * Not the durable job outbox: the links are JWTs signed with the server-only
+ * BETTER_AUTH_SECRET, which the worker does not hold, and storing a signed
+ * link in Postgres would put a live credential in every backup.
  */
-export async function sendVerificationMailAfterCommit(
+export async function queueAfterCommitDetached(
   send: () => Promise<void>,
-  opts?: { detach?: boolean },
+  opts?: { logSite?: LogSite },
 ): Promise<void> {
+  const logSite = opts?.logSite ?? VERIFICATION_MAIL_LOG_SITE;
   if (await inTransaction()) {
-    await queueAfterTransactionHook(async () => startDetached(send));
+    await queueAfterTransactionHook(async () => startDetached(send, logSite));
     return;
   }
-  if (opts?.detach) {
-    startDetached(send);
-    return;
-  }
-  return send();
+  startDetached(send, logSite);
 }
