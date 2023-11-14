@@ -689,14 +689,14 @@ fn extended_server_forwards_additions_and_searches_with_known_fields() {
         own["structuredContent"]["data"]["results"][0]["span"]["extra"],
         true
     );
-    let refused = peer.call(
+    let accepted = peer.call(
         "knowledge_search_all",
         json!({"server":"b","query":"undeclared"}),
     );
-    assert!(
-        refused["structuredContent"].get("error").is_some(),
-        "{refused}"
-    );
+    // An answer field server b does not declare is accepted against its open
+    // published schema and forwarded verbatim.
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_eq!(accepted["structuredContent"]["data"]["extra"], true);
     let merged = everywhere(&mut peer, json!({"query":"x"}));
     assert_eq!(
         statuses(&merged),

@@ -597,11 +597,15 @@ async fn binding_is_per_client_and_base_list_stays_typed() {
             .await
             .is_ok()
     );
-    assert!(
-        client
-            .call::<BasesList>(&input::<BasesList>(), &fixture_control())
-            .await
-            .is_err()
+    // An answer field the pinned shape does not declare is accepted against
+    // the server's open published schema and dropped before typing.
+    let page = client
+        .call::<BasesList>(&input::<BasesList>(), &fixture_control())
+        .await
+        .expect("verified additive answer");
+    assert_eq!(
+        serde_json::to_value(page).expect("test fixture"),
+        json!({"items": [], "nextCursor": null})
     );
     let fresh = server.client(CANARY);
     let count = server.requests().len();

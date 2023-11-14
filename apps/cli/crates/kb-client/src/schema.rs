@@ -378,6 +378,96 @@ pub(crate) fn conforms_remote(schema: &Value, value: &Value) -> bool {
     evaluate(schema, value, &mut String::new(), &mut work).is_ok() && work > 0
 }
 
+/// The typed shape of a verified remote answer: drop every key the verified
+/// schema does not declare at that position (recursing through `properties`,
+/// `anyOf`/`oneOf` object branches and array `items`), so serde's closed
+/// structs can decode fields a newer server adds under its published open
+/// schema. The CLI re-answers with its own pinned shape, so an undeclared
+/// addition is dropped, not forwarded.
+pub(crate) fn typed_view(schema: &Value, value: &Value) -> Value {
+    match (schema, value) {
+        (Value::Object(schema), Value::Object(object)) => {
+            let Some(declared) = declared_properties(schema) else {
+                return value.clone();
+            };
+            Value::Object(
+                object
+                    .iter()
+                    .filter_map(|(key, item)| {
+                        declared
+                            .get(key)
+                            .map(|child| (key.clone(), typed_view(child, item)))
+                    })
+                    .collect(),
+            )
+        }
+        (Value::Object(schema), Value::Array(items)) => {
+            let Some(items_schema) = schema.get("items") else {
+                return value.clone();
+            };
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| typed_view(items_schema, item))
+                    .collect(),
+            )
+        }
+        _ => value.clone(),
+    }
+}
+
+/// The keys a schema node declares at one object position: the `properties` of
+/// its `anyOf`/`oneOf` object branches (a union node has none of its own;
+/// the pinned artifact's union branches share the same keys) merged with the
+/// node's own `properties`. `None` when nothing declares a key set — nullable
+/// scalars, or an object branch that is an open map such as `matchedRow`'s
+/// schema-valued `additionalProperties` — so such values pass through
+/// untouched and serde decodes them into an open map.
+fn declared_properties(schema: &serde_json::Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut declared = Map::new();
+    if let Some(options) = schema
+        .get("anyOf")
+        .or_else(|| schema.get("oneOf"))
+        .and_then(Value::as_array)
+    {
+        for branch in options {
+            match branch.get("properties").and_then(Value::as_object) {
+                Some(properties) => {
+                    for (key, child) in properties {
+                        declared
+                            .entry(key.to_owned())
+                            .or_insert_with(|| child.clone());
+                    }
+                }
+                // A branch that could hold an object without declaring a key
+                // set keeps the whole value untouched: its members are unknown,
+                // not undeclared.
+                None if branch_admits_objects(branch) => return None,
+                None => {}
+            }
+        }
+    }
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (key, child) in properties {
+            declared.insert(key.to_owned(), child.clone());
+        }
+    }
+    if declared.is_empty() && !schema.contains_key("properties") {
+        return None;
+    }
+    Some(declared)
+}
+
+/// Whether a schema branch can hold an object: any `type` it names includes
+/// `object`, or it names none (fail-open: keep the data rather than prune it).
+fn branch_admits_objects(branch: &Value) -> bool {
+    match branch.get("type") {
+        Some(Value::String(kind)) => kind == "object",
+        Some(Value::Array(kinds)) => kinds.contains(&Value::String("object".into())),
+        _ => true,
+    }
+}
+
 /// Canonical tool description for transport advertisement.
 pub fn tool_description(tool: &str) -> Result<&'static str, SchemaViolation> {
     artifact()?
@@ -1501,6 +1591,60 @@ mod tests {
         assert!(audit_schema(&json!({ "pattern": "^.*$" })).is_err());
         assert!(audit_schema(&json!({ "properties": { "a": { "x-kb-new": true } } })).is_err());
         assert!(audit_schema(&json!({ "pattern": PATTERN_SHA })).is_ok());
+    }
+
+    #[test]
+    fn typed_view_prunes_through_union_branches_and_keeps_open_maps() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "notices": {"items": {"anyOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "required": ["kbId", "code", "detail"],
+                        "properties": {
+                            "kbId": {"type": "string"},
+                            "code": {"const": "A"},
+                            "detail": {"type": "string"}
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "required": ["kbId", "code", "detail"],
+                        "properties": {
+                            "kbId": {"type": "string"},
+                            "code": {"const": "B"},
+                            "detail": {"type": "string"}
+                        }
+                    }
+                ]}},
+                "row": {"anyOf": [
+                    {"type": "object", "additionalProperties": {"type": "string"}},
+                    {"type": "null"}
+                ]},
+                "when": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            }
+        });
+        let value = json!({
+            "notices": [{"kbId": "k", "code": "B", "detail": "d", "future": 1}],
+            "row": {"col": 1, "added": true},
+            "when": null,
+            "future": false
+        });
+        let typed = typed_view(&schema, &value);
+        // Declared inside the union branches: kept, additions dropped.
+        assert_eq!(
+            typed["notices"][0],
+            json!({"kbId": "k", "code": "B", "detail": "d"})
+        );
+        // An open map position (schema-valued `additionalProperties`) passes
+        // through untouched; serde decodes it into an open map.
+        assert_eq!(typed["row"], value["row"]);
+        assert_eq!(typed["when"], json!(null));
+        // Undeclared at the object itself: dropped.
+        assert_eq!(typed.get("future"), None);
     }
 
     #[test]

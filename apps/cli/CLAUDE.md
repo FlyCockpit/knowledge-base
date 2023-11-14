@@ -128,6 +128,13 @@ top of these.
   cargo gate.
 - The schema evaluator fails closed on any keyword or `pattern` it does not
   know; teach it (`src/schema.rs`) in the same change that adds one.
+- Published output schemas are open: every boolean `additionalProperties` in a
+  tool's answer schema (and the envelope around it) is `true`, so a connection
+  made before an update keeps working when a newer server adds a field to an
+  answer. Adding a field to an answer is compatible; removing or renaming one
+  is not. Input schemas stay closed, so a wrong argument is still refused, and
+  the CLI and server keep checking their own answers strictly against the
+  runtime schemas in tests.
 - The case-fold table in `src/path.rs` is a checked copy of
   `packages/api/src/lib/kb/paths.ts`; a unit test fails on drift.
 - MSRV is `[workspace.package] rust-version` (1.96) for every package; the CI

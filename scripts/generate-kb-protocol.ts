@@ -196,6 +196,24 @@ function assertValidationContractCovers(tools: KbProtocolArtifacts["tools"]): vo
   }
 }
 
+/**
+ * Published output schemas are open: every boolean `additionalProperties`
+ * flips to `true` at every level, so an older client that pins the published
+ * schema keeps working when a newer server adds fields to an answer. Only the
+ * boolean is touched — a schema-valued `additionalProperties` map stays as the
+ * runtime Zod schema wrote it, and inputs are never passed through here.
+ */
+function openObjectSchemas(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(openObjectSchemas);
+  if (typeof node !== "object" || node === null) return node;
+  const opened: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    opened[key] =
+      key === "additionalProperties" && value === false ? true : openObjectSchemas(value);
+  }
+  return opened;
+}
+
 function buildSchemaArtifact(): KbProtocolArtifacts {
   assertCatalogMatchesSchemas();
   assertForbiddenNamesAbsent();
@@ -212,7 +230,9 @@ function buildSchemaArtifact(): KbProtocolArtifacts {
     tools[name] = {
       catalog: KB_TOOL_CATALOG[name],
       input: zodToJsonSchema(schemas.input, "input"),
-      output: zodToJsonSchema(schemas.output, "output"),
+      output: openObjectSchemas(zodToJsonSchema(schemas.output, "output")) as ReturnType<
+        typeof zodToJsonSchema
+      >,
     };
   }
   assertValidationContractCovers(tools);

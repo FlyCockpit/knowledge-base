@@ -367,7 +367,16 @@ pub(crate) fn decode_tool_result<T: Tool>(
         if !crate::schema::conforms_remote(server, structured) {
             return Err(ClientError::MalformedResponse);
         }
-        return serde_json::from_value(crate::schema::normalize_integers(data.clone()))
+        // Type only what the pinned schema declares: a field a newer server
+        // adds under its open published schema validates above, then drops
+        // instead of failing serde's closed structs (the merged reply is the
+        // CLI's own pinned shape again).
+        let typed = crate::mcp::catalog::output_envelope(T::NAME)
+            .ok()
+            .and_then(|envelope| envelope.pointer("/properties/data").cloned())
+            .map(|pinned| crate::schema::typed_view(&pinned, data))
+            .unwrap_or_else(|| data.clone());
+        return serde_json::from_value(crate::schema::normalize_integers(typed))
             .map_err(|_| ClientError::MalformedResponse);
     }
     crate::decode_envelope::<T>(structured.clone()).map_err(ClientError::Kb)
@@ -523,14 +532,28 @@ fn verify_catalog_with(
     Ok(Advertised::from_rows(rows))
 }
 
-/// N1: no compatibility relaxation outside /properties/data.
+/// N1: no compatibility relaxation outside /properties/data. The envelope
+/// root's `additionalProperties` boolean is exempt: published output schemas
+/// may be closed (1.1.x, 1.2.0) or open (1.2.1+), and either spelling admits
+/// the same answers under the data-side compatibility rules.
 fn verify_outer_envelope(pinned: &Value, server: &Value) -> Result<(), ClientError> {
     let mut candidate = server.clone();
     let data = candidate
         .pointer_mut("/properties/data")
         .ok_or(ClientError::IncompatibleCatalog)?;
     *data = pinned["properties"]["data"].clone();
-    if candidate != *pinned {
+    let open_root = |mut value: Value| {
+        if let Some(object) = value.as_object_mut()
+            && object
+                .get("additionalProperties")
+                .is_some_and(Value::is_boolean)
+        {
+            object.insert("additionalProperties".into(), Value::Bool(true));
+        }
+        value
+    };
+    let candidate = open_root(candidate);
+    if candidate != open_root(pinned.clone()) {
         return Err(ClientError::IncompatibleCatalog);
     }
     Ok(())
@@ -569,8 +592,11 @@ mod tests {
     use crate::error::{KbError, ProtocolError};
     use crate::mcp::scope::tests::{A, B, kb};
     use crate::mcp::scope::{ENUM_MAX_KBS, KB_ID_POINTERS, LiveAuthority, ToolScope};
-    use crate::tools::BasesList;
-    use crate::types::KbId;
+    use crate::tools::{BasesList, ChangesApply, IndexStatusGet, KnowledgeSearch};
+    use crate::types::{
+        IndexNotice, IndexProgressPhase, KbId, LexicalOnlyCode, LexicalOnlyNotice,
+        LexicalOnlyReason,
+    };
 
     fn is_tool_error(error: &ClientError) -> bool {
         matches!(error, ClientError::Kb(KbError::Tool(_)))
@@ -874,13 +900,25 @@ mod tests {
     fn n1_outer_envelope_change_is_refused() {
         let full = catalog::catalog().unwrap();
         assert!(verify_catalog(&list(full.clone())).is_ok());
-        for kind in ["version", "required", "open", "extra"] {
+        // The root `additionalProperties` boolean may be either spelling
+        // (closed 1.1.x/1.2.0 servers, open 1.2.1+ servers); everything else
+        // outside /properties/data stays pinned.
+        let mut open = full.clone();
+        open[0]["outputSchema"]["additionalProperties"] = json!(true);
+        let verified = verify_catalog(&list(open)).unwrap();
+        assert_eq!(
+            verified.tools()[0]["outputSchema"]["additionalProperties"],
+            json!(true)
+        );
+        let mut closed_again = verified.tools().clone();
+        closed_again[0]["outputSchema"]["additionalProperties"] = json!(false);
+        assert!(verify_catalog(&list(closed_again)).is_ok());
+        for kind in ["version", "required", "extra"] {
             let mut tools = full.clone();
             let envelope = &mut tools[0]["outputSchema"];
             match kind {
                 "version" => envelope["properties"]["schemaVersion"]["const"] = json!("kb/2"),
                 "required" => envelope["required"] = json!(["data"]),
-                "open" => envelope["additionalProperties"] = json!(true),
                 _ => envelope["properties"]["extra"] = json!({"type":"boolean"}),
             }
             assert!(verify_catalog(&list(tools)).is_err(), "{kind}");
@@ -958,13 +996,13 @@ mod tests {
             Value::Object(ok)
         );
         data["undeclared"] = json!(true);
-        assert!(
-            decode_forwarded_result(
-                name,
-                result(json!({"schemaVersion":"kb/1","data":data}), false),
-                &server
-            )
-            .is_err()
+        // An answer field the pinned schema does not declare is accepted
+        // against the open server schema (extra fields are compatible) and
+        // forwarded verbatim.
+        let undeclared = result(json!({"schemaVersion":"kb/1","data":data}), false);
+        assert_eq!(
+            decode_forwarded_result(name, undeclared.clone(), &server).unwrap(),
+            Value::Object(undeclared)
         );
         let error = json!({"schemaVersion":"kb/1","error":{"code":"NOT_FOUND","message":"Not found","retryable":false,"details":{}}});
         assert!(decode_forwarded_result(name, result(error.clone(), true), &server).is_ok());
@@ -983,6 +1021,123 @@ mod tests {
         }
         let exact = result(json!({"schemaVersion":"kb/1","data":page()}), false);
         assert!(decode_forwarded_result(name, exact, &server).is_ok());
+    }
+    #[test]
+    fn added_notice_fields_inside_union_branches_keep_remote_answers_typed() {
+        let corpus: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../packages/api/src/lib/kb/protocol/fixtures.json"
+        )))
+        .unwrap();
+        // A newer server adds a field inside the `indexNotices` item union
+        // (`anyOf` object branches) of its published open schema. The pinned
+        // catalog still verifies (the addition is compatible) and the answer
+        // still types through the pinned shape: the addition is dropped, not
+        // a per-call failure.
+        let name = ToolName::KnowledgeSearch;
+        let mut server = catalog::output_envelope(name).unwrap();
+        let branches = server
+            .pointer_mut("/properties/data/properties/indexNotices/items/anyOf")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        for branch in branches {
+            branch["properties"]["futureNoticeField"] = json!({"type": "string"});
+        }
+        assert!(
+            compat::output_compatible(
+                &catalog::output_envelope(name).unwrap()["properties"]["data"],
+                &server["properties"]["data"],
+            )
+            .is_ok()
+        );
+        let mut data = corpus["tools"][name.as_str()]["validOutputVariants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["label"] == "semantic-index-failed")
+            .unwrap()["value"]
+            .clone();
+        data["indexNotices"][0]["futureNoticeField"] = json!("newer");
+        let reply = result(json!({"schemaVersion":"kb/1","data":data}), false);
+        let output = decode_tool_result::<KnowledgeSearch>(reply, Some(&server)).unwrap();
+        assert_eq!(output.index_notices.len(), 1);
+        assert_eq!(
+            output.index_notices[0],
+            IndexNotice::LexicalOnly(LexicalOnlyNotice {
+                kb_id: kb("abcdefghijklmnopqrstuvwx"),
+                code: LexicalOnlyCode,
+                detail: LexicalOnlyReason::SemanticIndexFailed,
+            })
+        );
+    }
+    #[test]
+    fn added_progress_fields_inside_union_branches_keep_remote_answers_typed() {
+        let corpus: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../packages/api/src/lib/kb/protocol/fixtures.json"
+        )))
+        .unwrap();
+        // The same additive rule at `progress`, a union of an object branch
+        // and null: the object branch's addition is dropped, the answer types.
+        let name = ToolName::KnowledgeIndexStatus;
+        let mut server = catalog::output_envelope(name).unwrap();
+        for branch in server
+            .pointer_mut("/properties/data/properties/progress/anyOf")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+        {
+            branch["properties"]["futureProgressField"] = json!({"type": "string"});
+        }
+        let mut data = corpus["tools"][name.as_str()]["validOutputVariants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["label"] == "building-with-progress")
+            .unwrap()["value"]
+            .clone();
+        data["progress"]["futureProgressField"] = json!("newer");
+        let reply = result(json!({"schemaVersion":"kb/1","data":data}), false);
+        let output = decode_tool_result::<IndexStatusGet>(reply, Some(&server)).unwrap();
+        let progress = output.progress.expect("progress kept");
+        assert_eq!(progress.phase, IndexProgressPhase::Embedding);
+        assert_eq!(progress.done, 32);
+        assert_eq!(progress.total, Some(128));
+    }
+    #[test]
+    fn added_proposal_fields_inside_union_branches_keep_remote_answers_typed() {
+        let corpus: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../packages/api/src/lib/kb/protocol/fixtures.json"
+        )))
+        .unwrap();
+        // The same additive rule at `proposal` (a union of an object branch
+        // and null) inside the six content-write tools' answers, which decode
+        // into the macro-generated closed `ApplyResult` struct.
+        let name = ToolName::KnowledgeChangesApply;
+        let mut server = catalog::output_envelope(name).unwrap();
+        for branch in server
+            .pointer_mut("/properties/data/properties/proposal/anyOf")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+        {
+            branch["properties"]["futureProposalField"] = json!({"type": "string"});
+        }
+        let mut data = corpus["tools"][name.as_str()]["validOutputVariants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["label"] == "active-proposal-noop")
+            .unwrap()["value"]
+            .clone();
+        data["proposal"]["futureProposalField"] = json!("newer");
+        let reply = result(json!({"schemaVersion":"kb/1","data":data}), false);
+        let output = decode_tool_result::<ChangesApply>(reply, Some(&server)).unwrap();
+        let proposal = output.proposal.expect("proposal kept");
+        assert_eq!(proposal.number, 1);
+        assert_eq!(proposal.title, "Fixture PR");
     }
     #[test]
     fn added_integer_bounds_are_enforced_before_forwarding() {

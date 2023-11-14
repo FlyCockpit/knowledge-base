@@ -644,9 +644,32 @@ fn i5_i8_additive_server_outputs_are_advertised_and_forwarded_unchanged() {
         serde_json::to_vec(&actual).unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
+    // A field the pinned schema does not declare is accepted against the open
+    // server schema and forwarded verbatim (with its warning text)…
+    let mut undeclared_data = fixture()["tools"]["knowledge_search"]["validOutput"].clone();
+    undeclared_data["extra"] = json!("added response field");
+    undeclared_data["freshness"] = json!("future");
+    undeclared_data["undeclared"] = json!(true);
+    let undeclared_envelope = json!({"schemaVersion":"kb/1","data":undeclared_data});
+    let undeclared_text = undeclared_envelope.to_string();
+    let undeclared_expected = json!({"resultType":"complete","isError":false,
+        "structuredContent":undeclared_envelope,
+        "content":[{"type":"text","text":undeclared_text},{"type":"text","text":"A warning.\n"}]});
     let mut args = args;
     args["query"] = json!("undeclared");
-    let refused = peer.call("knowledge_search", args);
+    let actual = peer.request(
+        "tools/call",
+        json!({"name":"knowledge_search","arguments":args}),
+    )["result"]
+        .clone();
+    assert_eq!(
+        serde_json::to_vec(&actual).unwrap(),
+        serde_json::to_vec(&undeclared_expected).unwrap()
+    );
+    // …while an unknown input field is still refused.
+    let mut unknown_input = fixture()["tools"]["knowledge_search"]["validInput"].clone();
+    unknown_input["bogus"] = json!(true);
+    let refused = peer.call("knowledge_search", unknown_input);
     assert!(refused.get("error").is_some(), "{refused}");
     assert!(refused.get("data").is_none());
     peer.close();

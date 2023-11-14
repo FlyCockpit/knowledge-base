@@ -227,7 +227,9 @@ function toolDefinition(
     inputSchema: inputSchema as Tool["inputSchema"],
     outputSchema: {
       type: "object" as const,
-      additionalProperties: false,
+      // Published outputs are open (inputs stay closed): an older client that
+      // pinned this schema keeps working when a newer server adds fields.
+      additionalProperties: true,
       required: ["schemaVersion", "data"],
       properties: { schemaVersion: { const: "kb/1" }, data: protocol.tools[name].output },
     } as Tool["outputSchema"],
