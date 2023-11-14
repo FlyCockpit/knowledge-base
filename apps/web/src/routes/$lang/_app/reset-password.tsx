@@ -78,6 +78,7 @@ function ResetPasswordPage() {
   // Better-Auth redirects here with `?error=INVALID_TOKEN` for a bad token; a
   // token that validates on request but is rejected at reset time flips this.
   const [tokenRejected, setTokenRejected] = useState(false);
+  const [setupEmailTaken, setSetupEmailTaken] = useState(false);
   const [done, setDone] = useState(false);
 
   const isInvalid = !done && (!token || error === "INVALID_TOKEN" || tokenRejected);
@@ -101,6 +102,30 @@ function ResetPasswordPage() {
             className={cn(buttonVariants(), "min-h-[44px] w-full")}
           >
             {t("auth:resetPassword.inviteSignIn")}
+          </Link>
+        </AuthCard>
+      ) : setupEmailTaken ? (
+        // An account already exists for the setup link's email. Say so and
+        // offer both ways in: sign in, or reset that account's password.
+        <AuthCard
+          title={t("auth:resetPassword.setupEmailTakenTitle")}
+          description={t("auth:resetPassword.setupEmailTakenDescription")}
+        >
+          <Link
+            to="/$lang/login"
+            params={{ lang }}
+            search={{ redirectTo: undefined }}
+            className={cn(buttonVariants(), "min-h-[44px] w-full")}
+          >
+            {t("auth:resetPassword.setupEmailTakenSignIn")}
+          </Link>
+          <Link
+            to="/$lang/forgot-password"
+            params={{ lang }}
+            search={{ redirectTo: undefined }}
+            className={cn(buttonVariants({ variant: "outline" }), "min-h-[44px] w-full")}
+          >
+            {t("auth:resetPassword.setupEmailTakenResetPassword")}
           </Link>
         </AuthCard>
       ) : isInvalid && isSetup ? (
@@ -187,6 +212,7 @@ function ResetPasswordPage() {
             isSetup={isSetup}
             token={token ?? ""}
             onTokenRejected={() => setTokenRejected(true)}
+            onSetupEmailTaken={() => setSetupEmailTaken(true)}
             onDone={() => setDone(true)}
           />
         </AuthCard>
@@ -205,17 +231,29 @@ function isSetupLinkInvalid(error: unknown): boolean {
   );
 }
 
+/** `setup.claimFirstAdmin` refused the link: its email already has an account. */
+function isSetupEmailTaken(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "SETUP_EMAIL_TAKEN"
+  );
+}
+
 function ResetPasswordForm({
   isInvite,
   isSetup,
   token,
   onTokenRejected,
+  onSetupEmailTaken,
   onDone,
 }: {
   isInvite: boolean;
   isSetup: boolean;
   token: string;
   onTokenRejected: () => void;
+  onSetupEmailTaken: () => void;
   onDone: () => void;
 }) {
   const { t } = useTranslation(["auth", "validation", "common"]);
@@ -236,6 +274,10 @@ function ResetPasswordForm({
       if (isSetupLinkInvalid(err)) {
         toast.error(t("auth:resetPassword.failed"));
         onTokenRejected();
+        return false;
+      }
+      if (isSetupEmailTaken(err)) {
+        onSetupEmailTaken();
         return false;
       }
       toast.error(friendly(err));

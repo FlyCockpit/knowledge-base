@@ -29,8 +29,10 @@ import {
 import { resolveAuthCookieConfig } from "./cookie-config.js";
 import {
   passwordChangeRevocationTarget,
+  passwordChangeUserId,
   revokeCredentialsAfterPasswordChange,
   revokeCredentialsAfterPasswordReset,
+  revokeResetLinksAfterPasswordChange,
 } from "./credential-revocation.js";
 import { resolveDevicePlugins } from "./device-approval";
 import { refuseEmailChange } from "./email-change-policy.js";
@@ -51,6 +53,7 @@ import {
   confirmPasswordWriteLocked,
   guardPasswordAccountCreate,
   guardPasswordAccountUpdate,
+  passwordWriteLockAcquiredAt,
 } from "./password-write-lock.js";
 import { RESET_PASSWORD_PATH } from "./reset-link-rules.js";
 import { knowledgeBaseAdminPermissions } from "./roles";
@@ -339,8 +342,8 @@ export const auth = betterAuth({
         return;
       }
       if (ctx.path === "/change-password") {
-        // Better Auth verifies the old password before its transaction. This
-        // sweep runs only after the new password commits, so a failure cannot
+        // Better Auth verifies the old password before its transaction. These
+        // sweeps run only after the new password commits, so a failure cannot
         // roll it back: log SECURITY and propagate the failure to the caller.
         if (isAPIError(ctx.context.returned)) return;
         const target = passwordChangeRevocationTarget({
@@ -348,14 +351,32 @@ export const auth = betterAuth({
           body: ctx.body,
           returned: ctx.context.returned,
         });
-        if (!target) return;
-        const { userId } = target;
+        const userId =
+          target?.userId ??
+          passwordChangeUserId({ path: ctx.path, returned: ctx.context.returned });
+        if (!userId) return;
+        // One lock slot for both sweeps, run in sequence: the password-write
+        // lock reserves exactly one nested slot (password-write-lock.ts).
+        const createdAtLte = passwordWriteLockAcquiredAt();
+        // Each sweep is attempted on its own: the password is already
+        // committed here, so a failure in one sweep must not skip the other —
+        // stale credentials and mailed reset links both have to be revoked on
+        // EVERY successful change. Log each failure as SECURITY and propagate
+        // the first one (in call order) after both sweeps have run.
+        let firstError: { error: unknown } | undefined;
         try {
-          await revokeCredentialsAfterPasswordChange(target);
+          if (target) await revokeCredentialsAfterPasswordChange(target);
         } catch (error) {
+          firstError ??= { error };
           logRevocationFailure(userId, error, "SECURITY.password_change");
-          throw error;
         }
+        try {
+          await revokeResetLinksAfterPasswordChange(userId, { createdAtLte });
+        } catch (error) {
+          firstError ??= { error };
+          logRevocationFailure(userId, error, "SECURITY.password_change");
+        }
+        if (firstError) throw firstError.error;
         return;
       }
       // Generic OAuth 1.7.10 registers a social provider on the core callback.

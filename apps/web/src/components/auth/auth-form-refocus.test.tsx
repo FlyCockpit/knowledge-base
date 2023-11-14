@@ -36,6 +36,8 @@ const fixture = vi.hoisted(() => ({
   lang: "en-US",
   search: {} as Record<string, unknown>,
   resetPassword: vi.fn(),
+  // `setup.claimFirstAdmin`'s mutateAsync, exposed by the react-query mock.
+  claimFirstAdmin: vi.fn(),
   snapshot: {
     data: null,
     isPending: true,
@@ -93,7 +95,12 @@ vi.mock("@tanstack/react-query", () => ({
     isLoadingError: fixture.configState === "load-error",
     refetch: vi.fn(),
   }),
-  useMutation: () => ({ mutateAsync: vi.fn() }),
+  // `reset-password`'s setup flow is the only component rendered under this
+  // mock whose page calls useMutation: hand back the hoisted
+  // `claimFirstAdmin` as its mutateAsync so tests can script the claim.
+  useMutation: () => ({
+    mutateAsync: (...args: unknown[]) => fixture.claimFirstAdmin(...args),
+  }),
   useQueryClient: () => ({}),
 }));
 vi.mock("@/utils/orpc", () => ({
@@ -143,6 +150,7 @@ beforeEach(() => {
   fixture.search = {};
   fixture.lang = "en-US";
   fixture.resetPassword.mockReset();
+  fixture.claimFirstAdmin.mockReset();
   // The hook only remembers browser snapshots (the server's never settle).
   vi.stubGlobal("window", {});
   resetAuthSessionMemoryForTests();
@@ -406,6 +414,22 @@ function findInput(node: FakeNode, type: string): FakeElement | undefined {
   if (node instanceof FakeElement && node.localName === "input" && node.type === type) return node;
   for (const child of node.childNodes) {
     const found = findInput(child, type);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** The rendered anchor whose mocked router Link target is `to` (its data-to). */
+function findLink(node: FakeNode, to: string): FakeElement | undefined {
+  if (
+    node instanceof FakeElement &&
+    node.localName === "a" &&
+    node.getAttribute("data-to") === to
+  ) {
+    return node;
+  }
+  for (const child of node.childNodes) {
+    const found = findLink(child, to);
     if (found) return found;
   }
   return undefined;
@@ -742,5 +766,104 @@ describe.each([
     expect(render(Page, ANONYMOUS)).toContain(
       renderToStaticMarkup(enAuth.login.unableToConnectDescription),
     );
+  });
+});
+
+/**
+ * `setup.claimFirstAdmin` (packages/api/src/routers/setup.ts) answers 409
+ * SETUP_EMAIL_TAKEN when the setup link's email already belongs to an
+ * account. The page must swap the password form for a recovery card offering
+ * both ways in — sign in, or reset that account's password — instead of the
+ * invalid-link card, which sends an operator whose email already exists back
+ * to "run pnpm deploy:generate-admin again" (a loop: the redeployed link hits
+ * the same account).
+ */
+describe.each(["en-US", "es-MX"])("reset-password setup email-taken card in %s", (lang) => {
+  let container: FakeElement;
+  let root: Root;
+  const passwords = { "en-US": enAuth, "es-MX": esAuth } as const;
+  beforeEach(async () => {
+    const doc = new FakeDocument();
+    const classes = {
+      Node: FakeNode,
+      Element: FakeElement,
+      HTMLElement: FakeElement,
+      HTMLIFrameElement: class {},
+    };
+    const win = { ...classes, document: doc, addEventListener() {}, removeEventListener() {} };
+    doc.defaultView = win;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    for (const [name, value] of Object.entries(classes)) vi.stubGlobal(name, value);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = doc.body.appendChild(doc.createElement("div"));
+    root = createRoot(container as unknown as Element);
+    formApis.clear();
+    fixture.lang = lang;
+    // The SETUP_KEY link: `setup=1` switches the form to the claimFirstAdmin
+    // flow (claimSetupLink) instead of Better-Auth's resetPassword.
+    fixture.search = { token: "setup-link", setup: 1 };
+    fixture.claimFirstAdmin.mockRejectedValue({ code: "SETUP_EMAIL_TAKEN", status: 409 });
+    await i18n.changeLanguage(lang);
+    await act(async () =>
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <ResetPage />
+        </I18nextProvider>,
+      ),
+    );
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    await i18n.changeLanguage("en-US");
+  });
+
+  async function submit() {
+    const [form] = [...formApis] as (FormApi & { handleSubmit: () => Promise<void> })[];
+    await act(async () => {
+      form?.setFieldValue("newPassword", "correct horse battery");
+      form?.setFieldValue("confirmPassword", "correct horse battery");
+    });
+    await act(async () => {
+      await form?.handleSubmit();
+    });
+  }
+
+  it("swaps the password form for the recovery card with sign-in and reset links", async () => {
+    await submit();
+    expect(fixture.claimFirstAdmin).toHaveBeenCalledWith({
+      token: "setup-link",
+      newPassword: "correct horse battery",
+    });
+    expect(fixture.resetPassword).not.toHaveBeenCalled();
+    // The form (and its typed password) is gone…
+    expect(findInput(container, "password")).toBeUndefined();
+    // …and the recovery card took its place, in the page's language. Assert
+    // against the bundle's literal strings (enAuth in en-US, esAuth in es-MX):
+    // i18n.t() of a missing key returns the key itself and would pass vacuously.
+    const strings = passwords[lang as keyof typeof passwords].resetPassword;
+    expect(container.textContent).toContain(strings.setupEmailTakenTitle);
+    expect(container.textContent).toContain(strings.setupEmailTakenDescription);
+    // Both ways in, each link carrying its own label: the mocked router Link
+    // keeps its target on `data-to`.
+    expect(findLink(container, "/$lang/login")?.textContent).toBe(strings.setupEmailTakenSignIn);
+    expect(findLink(container, "/$lang/forgot-password")?.textContent).toBe(
+      strings.setupEmailTakenResetPassword,
+    );
+  });
+
+  it("shows the invalid-link card instead when the claim refuses the token itself", async () => {
+    fixture.claimFirstAdmin.mockRejectedValue({ code: "SETUP_LINK_INVALID", status: 400 });
+    await submit();
+    expect(findInput(container, "password")).toBeUndefined();
+    const strings = passwords[lang as keyof typeof passwords].resetPassword;
+    expect(container.textContent).toContain(strings.setupInvalidTitle);
+    expect(container.textContent).not.toContain(strings.setupEmailTakenTitle);
+    // The invalid-setup card's only action is back to login (a setup link is
+    // re-issued from the deploy, not by email) — not a reset-password link.
+    expect(findLink(container, "/$lang/login")?.textContent).toBe(
+      passwords[lang as keyof typeof passwords].forgotPassword.backToLogin,
+    );
+    expect(findLink(container, "/$lang/forgot-password")).toBeUndefined();
   });
 });

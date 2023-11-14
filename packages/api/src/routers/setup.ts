@@ -22,6 +22,13 @@ const BOOTSTRAP_EMAIL_NOT_ALLOWED = "BOOTSTRAP_EMAIL_NOT_ALLOWED";
 const BOOTSTRAP_EMAIL_TAKEN = "BOOTSTRAP_EMAIL_TAKEN";
 
 /**
+ * Error code for a setup link whose address already belongs to an account:
+ * the web reset-password page renders a recovery card (sign in / reset that
+ * account's password) instead of the dead "invalid link" card.
+ */
+const SETUP_EMAIL_TAKEN = "SETUP_EMAIL_TAKEN";
+
+/**
  * Per-IP claim budget, charged before the token lookup and the password hash:
  * the hash is the expensive step, and one batched `/rpc` request can carry
  * many calls. Ten attempts per 15 minutes covers an owner fumbling the
@@ -142,6 +149,16 @@ export const setupRouter = {
         throw new ORPCError(SETUP_LINK_INVALID, {
           status: 400,
           message: "This setup link has expired, was replaced, or was already used.",
+        });
+      }
+      // The address already has an account, so the setup link can never be
+      // spent: 409 with a fixed message (never the address itself), pointing
+      // the operator at the recovery paths instead of the invalid-link loop.
+      if (result.kind === "email_taken") {
+        throw new ORPCError(SETUP_EMAIL_TAKEN, {
+          status: 409,
+          message:
+            "An account with that email address already exists. Sign in instead, or reset its password.",
         });
       }
       if (result.kind !== "claimed") {

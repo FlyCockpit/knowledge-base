@@ -4,6 +4,7 @@ import { lockIdentityAuthority } from "@knowledge-base/db/authority-lock";
 import { hashPassword } from "better-auth/crypto";
 import { revokeUserMcpGrants } from "./ban.js";
 import { withLockSlot } from "./lock-slots.js";
+import { deleteResetLinks, lockCredentialSetup } from "./reset-link-rules.js";
 
 /** Reset sweeps retire pending 2FA logins and every browser session as well. */
 export async function revokeCredentialsAfterPasswordReset(userId: string): Promise<void> {
@@ -16,6 +17,40 @@ export async function revokeCredentialsAfterPasswordChange({
   keepSessionToken,
 }: PasswordChangeRevocationTarget): Promise<void> {
   await revokeCredentials(userId, "password_change", keepSessionToken);
+}
+
+/**
+ * Retire every `reset-password:` / invite link the user still holds, spent or
+ * not, in its own transaction with its own retry budget: a mailed link that
+ * outlives a password change would still set a password the new owner never
+ * chose. Fenced by `createdAtLte` — the password-write lock's acquisition
+ * instant, passed in rather than read here (this file is imported by
+ * password-write-lock.ts) — so a link minted while this change ran survives
+ * and Better Auth consumes it under the setup lock right after.
+ * No authority lock and no session deletes: those belong to the credential
+ * sweep, and resetting an unrelated sign-in here would widen the blast radius.
+ */
+export async function revokeResetLinksAfterPasswordChange(
+  userId: string,
+  { createdAtLte }: { createdAtLte?: Date } = {},
+): Promise<void> {
+  // Each retry gets a fresh transaction; the fenced delete rolls back as a whole.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await withLockSlot(() =>
+        prisma.$transaction(
+          async (tx) => {
+            await lockCredentialSetup(tx, userId);
+            await deleteResetLinks(tx, userId, { createdAtLte });
+          },
+          { timeout: 10000, maxWait: 5000 },
+        ),
+      );
+      return;
+    } catch (error) {
+      if (attempt >= 2) throw error;
+    }
+  }
 }
 
 /**
@@ -94,17 +129,31 @@ export type PasswordChangeRevocationTarget = { userId: string; keepSessionToken:
 const CHANGE_PASSWORD_PATH = "/change-password";
 
 /**
- * The user whose CLI credentials (and other sessions) a finished Better-Auth
- * request should revoke, with the session token the change issued to keep, or
- * `null`. Only a *successful* `/change-password` that asked to sign out
- * other sessions (`revokeOtherSessions: true`, which the web settings form
- * always sends) qualifies: a change that keeps other sessions alive is the
- * user saying the old password did not leak.
+ * The user whose credentials a finished Better-Auth request should revoke: any
+ * *successful* `/change-password`, whether or not it signs out other sessions
+ * (the reset-link sweep runs for both; the credential sweep only for
+ * `revokeOtherSessions: true`).
  *
  * `returned` is the endpoint's result as an after-hook sees it: the JSON body
  * (`{ token, user }`) on success, an `APIError` on failure — which has no
- * `user`, so a rejected change never revokes anything. A success with
- * `revokeOtherSessions` always carries the new session's token.
+ * `user`, so a rejected change never revokes anything.
+ */
+export function passwordChangeUserId(ctx: { path?: string; returned?: unknown }): string | null {
+  if (ctx.path !== CHANGE_PASSWORD_PATH) return null;
+  if (!isRecord(ctx.returned) || !isRecord(ctx.returned.user)) return null;
+  const id = ctx.returned.user.id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+/**
+ * The user whose CLI credentials (and other sessions) a finished Better-Auth
+ * request should revoke, with the session token the change issued to keep, or
+ * `null`. Only a *successful* `/change-password` that asked to sign out other
+ * sessions (`revokeOtherSessions: true`, which the web settings form always
+ * sends) qualifies: a change that keeps other sessions alive is the user
+ * saying the old password did not leak.
+ *
+ * A success with `revokeOtherSessions` always carries the new session's token.
  */
 export function passwordChangeRevocationTarget(ctx: {
   path?: string;
