@@ -169,6 +169,14 @@ pub trait TreePolicy {
         commit: Option<&Sha>,
         refs: &[SealedOccurrence],
     ) -> Result<(), SealedOccurrence>;
+
+    /// Whether the document at `path` (blob `blob`) is newly written by this
+    /// publication. Only a newly written document must carry an ISO 8601 UTC
+    /// `valid_from`; a blob unchanged at its path was admitted earlier and a
+    /// legacy document still reads under its commit timestamp.
+    fn is_new_document(&self, _path: &str, _blob: &str) -> bool {
+        true
+    }
 }
 
 /// Initial local policy: no asset lineage and no sealed records exist, so
@@ -498,6 +506,18 @@ fn validate_tree_with(
                         issue.code.reason(),
                     )
                 })?;
+                // An unusable `valid_from` is refused where a document is
+                // written, never on an unchanged legacy blob.
+                if policy.is_new_document(path, &entry.sha)
+                    && let Some(issue) = crate::markdown::valid_from_issue(&parsed)
+                {
+                    return Err(violation_because(
+                        TreeCode::Markdown,
+                        issue.message,
+                        Some(path),
+                        issue.code.reason(),
+                    ));
+                }
                 if let Some(id) = &parsed.document_id {
                     if document_ids.contains_key(id) {
                         return Err(violation(

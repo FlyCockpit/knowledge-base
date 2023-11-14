@@ -98,6 +98,9 @@ impl TreePolicy for Policy<'_> {
             .collect::<Vec<_>>();
         (self.sealed)(&changed, true)
     }
+    fn is_new_document(&self, path: &str, blob: &str) -> bool {
+        self.base.and_then(|b| b.get(path)).map(String::as_str) != Some(blob)
+    }
 }
 /// Immutable exports retain symbolic source after record revocation. All
 /// manifest authority and tree checks still run; this policy cannot publish.
@@ -105,6 +108,10 @@ pub(crate) struct SnapshotPolicy<'a>(pub Policy<'a>);
 impl TreePolicy for SnapshotPolicy<'_> {
     fn check_manifest_entry(&self, c: Option<&Sha>, e: &ManifestEntry) -> Result<(), String> {
         self.0.check_manifest_entry(c, e)
+    }
+    /// An immutable snapshot publishes nothing: it may hold legacy documents.
+    fn is_new_document(&self, _path: &str, _blob: &str) -> bool {
+        false
     }
     fn check_sealed_references(
         &self,

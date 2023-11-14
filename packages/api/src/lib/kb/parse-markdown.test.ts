@@ -11,6 +11,7 @@ import {
   sameExceptProvenanceLine,
   splitFrontMatter,
   stampProvenance,
+  validFromIssue,
 } from "./parse-markdown";
 import { frontMatterSchema } from "./protocol/common";
 
@@ -488,6 +489,19 @@ it("charges canonical JSON decimal number spelling at the exact byte boundary", 
       }
     }
   }
+});
+
+describe("valid_from", () => {
+  it("accepts an absent or ISO 8601 UTC instant and refuses anything else", () => {
+    expect(validFromIssue({})).toBeNull();
+    expect(validFromIssue({ valid_from: "2026-01-01T00:00:00Z" })).toBeNull();
+    expect(validFromIssue({ valid_from: "2026-06-01T00:00:00.5Z" })).toBeNull();
+    for (const bad of ["bad", "2026-02-30T00:00:00Z", "2026-01-01", 7, null, true, [], {}]) {
+      expect(validFromIssue({ valid_from: bad }), JSON.stringify(bad)).toMatchObject({
+        code: "MARKDOWN_VALID_FROM",
+      });
+    }
+  });
 });
 
 describe("provenance", () => {

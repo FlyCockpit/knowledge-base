@@ -113,3 +113,67 @@ pub fn read_document_at(
         citations: parsed.citations,
     })
 }
+
+/// One document of an index build, isolated from its conversion: a blob that is
+/// present but cannot be parsed as kb Markdown (or whose path or size breaks the
+/// document bounds) is a [`SourceAtRevision::Unreadable`] the build records as
+/// `SKIPPED_ERROR` instead of aborting the whole generation. A missing blob is
+/// still `NotFound`; Git/storage faults still propagate.
+pub enum SourceAtRevision {
+    Parsed(SourceDocument),
+    /// The blob bytes at this path exist but cannot become a document.
+    Unreadable {
+        path: KbPath,
+        blob_sha: Sha,
+        content_hash: kb_client::types::ContentHash,
+    },
+}
+
+pub fn read_document_for_build(
+    reader: &mut ObjectReader,
+    commit: &Sha,
+    tree: &Sha,
+    path: &str,
+) -> Result<SourceAtRevision, SourceError> {
+    let parsed_path = KbPath::parse(path).map_err(|_| SourceError::InvalidPath)?;
+    let blob = blob_at(reader, tree, &parsed_path)
+        .map_err(referenced_object)?
+        .ok_or(SourceError::NotFound)?;
+    let blob_sha = Sha::parse(&blob).map_err(|_| GitError::Failed("invalid blob name".into()))?;
+    let (kind, bytes) = match reader.read_checked(&blob, DOCUMENT_MAX_BYTES, &mut |_, _| Ok(())) {
+        Err(GitError::Budget(_)) => return Err(SourceError::TooLarge),
+        other => other.map_err(referenced_object)?,
+    };
+    if kind != ObjectKind::Blob {
+        return Err(SourceError::Git(GitError::Failed(
+            "document entry does not name a blob".into(),
+        )));
+    }
+    let content = content_hash(&bytes);
+    // A parse or UTF-8 refusal isolates the one document; the build keeps going.
+    let Ok(parsed) = parse_markdown(&bytes) else {
+        return Ok(SourceAtRevision::Unreadable {
+            path: parsed_path,
+            blob_sha,
+            content_hash: content,
+        });
+    };
+    let Ok(markdown) = String::from_utf8(bytes) else {
+        return Ok(SourceAtRevision::Unreadable {
+            path: parsed_path,
+            blob_sha,
+            content_hash: content,
+        });
+    };
+    Ok(SourceAtRevision::Parsed(SourceDocument {
+        content_hash: content,
+        blob_sha,
+        path: parsed_path,
+        commit_sha: commit.clone(),
+        markdown,
+        front_matter: parsed.front_matter,
+        body_start: parsed.body_start,
+        document_id: parsed.document_id,
+        citations: parsed.citations,
+    }))
+}

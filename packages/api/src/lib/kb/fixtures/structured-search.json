@@ -6,7 +6,8 @@
     "plans.md": "---\ntype: roster\ntitle: Plans\ntags: [work]\nvalid_from: \"2026-06-01T00:00:00.5Z\"\n---\n| name | age | active |\n|---|---|---|\n| Ada | 40 | false |\n",
     "prose.md": "alpha beta prose without tables\n",
     "empty.md": "",
-    "notes/ünï.md": "---\ntype: note\ntitle: ÜBER Notes\ntags: [Café]\nvalid_from: \"2025-12-31T23:59:59.999999999Z\"\n---\nflag table\n\n| k | v |\n|---|---|\n| flag | true |\n| flag | 1 |\n"
+    "notes/ünï.md": "---\ntype: note\ntitle: ÜBER Notes\ntags: [Café]\nvalid_from: \"2025-12-31T23:59:59.999999999Z\"\n---\nflag table\n\n| k | v |\n|---|---|\n| flag | true |\n| flag | 1 |\n",
+    "skipped.md": "---\ntype: skipped\ntitle: Skipped Tables\ntags: [skipped-table]\nvalid_from: \"2026-06-01T00:00:00.5Z\"\n---\nbefore table\n\nkept|ok\n-|-\nrow|one\n\na|b\n-|-\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|y\n\nafter|ok\n-|-\nrow|two\n"
   },
   "structured": [
     {
@@ -401,6 +402,11 @@
           "path": "plans.md",
           "chunkIndex": 0,
           "matchedRow": null
+        },
+        {
+          "path": "skipped.md",
+          "chunkIndex": 0,
+          "matchedRow": null
         }
       ]
     },
@@ -492,6 +498,50 @@
         ]
       },
       "expected": []
+    },
+    {
+      "name": "valid table before a skipped oversized table",
+      "input": {
+        "type": "skipped",
+        "structured": [
+          {
+            "column": "kept",
+            "equals": "row"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "path": "skipped.md",
+          "chunkIndex": 0,
+          "matchedRow": {
+            "kept": "row",
+            "ok": "one"
+          }
+        }
+      ]
+    },
+    {
+      "name": "valid table after a skipped oversized table",
+      "input": {
+        "type": "skipped",
+        "structured": [
+          {
+            "column": "after",
+            "equals": "row"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "path": "skipped.md",
+          "chunkIndex": 0,
+          "matchedRow": {
+            "after": "row",
+            "ok": "two"
+          }
+        }
+      ]
     }
   ],
   "hybrid": [

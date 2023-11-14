@@ -299,8 +299,18 @@ fn gfm_scalar_conversion_exact_crlf_unicode_spans_and_code_exclusion() {
 }
 #[test]
 fn structured_defaults_normalization_bounds_rejections_and_inverse_cases() {
-    assert!(extract_table_rows("a|b\n-|-\n\"\\uD800\"|y").is_err());
-    assert!(extract_table_rows("a|b\n-|-\n\"\\uDC00\"|y").is_err());
+    // A non-conforming table is prose: its cell violates scalar bounds, so the
+    // table is skipped rather than failing the document.
+    assert!(
+        extract_table_rows("a|b\n-|-\n\"\\uD800\"|y")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        extract_table_rows("a|b\n-|-\n\"\\uDC00\"|y")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         extract_table_rows("a|b\n-|-\n\"\\uD800\\uDC00\"|y").unwrap()[0].values["a"],
         "𐀀"
@@ -344,11 +354,26 @@ fn structured_defaults_normalization_bounds_rejections_and_inverse_cases() {
         let f = serde_json::from_value(json!({"timestamp":range})).unwrap();
         assert!(match_structured_document(&value, &f).is_err());
     }
+    // An already-committed legacy document with an unusable `valid_from`
+    // indexes under its commit timestamp; the write path refuses it instead.
     for valid_from in ["bad", "null", "2026-02-30T00:00:00Z"] {
         let md = format!("---\nvalid_from: {valid_from}\n---\nbody");
         let p = kb_local::markdown::parse_markdown(md.as_bytes()).unwrap();
-        assert!(extract_structured_document(&p, "body", STAMP).is_err());
+        assert_eq!(
+            extract_structured_document(&p, "body", STAMP)
+                .unwrap()
+                .timestamp,
+            STAMP
+        );
     }
+    let md = "---\nvalid_from: \"2025-05-04T03:02:01Z\"\n---\nbody";
+    let p = kb_local::markdown::parse_markdown(md.as_bytes()).unwrap();
+    assert_eq!(
+        extract_structured_document(&p, "body", STAMP)
+            .unwrap()
+            .timestamp,
+        "2025-05-04T03:02:01Z"
+    );
     assert_eq!(
         extract_table_rows(&format!("a|b\n-|-\n{}", "x|y\n".repeat(1024)))
             .unwrap()
@@ -369,13 +394,23 @@ fn structured_defaults_normalization_bounds_rejections_and_inverse_cases() {
             vec!["-"; 65].join("|")
         ),
     ] {
-        assert!(extract_table_rows(&body).is_err());
+        assert!(extract_table_rows(&body).unwrap().is_empty());
     }
     assert_eq!(
         extract_table_rows(&format!("a|b\n-|-\n{}|y", json!("😀".repeat(1024)))).unwrap()[0].values
             ["a"],
         "😀".repeat(1024)
     );
+    // A skipped table contributes no rows, and valid tables before and after it keep theirs.
+    let oversized = format!("a|b\n-|-\n{}|y", "x".repeat(1025));
+    let body = format!("first|ok\n-|-\nkeep|me\n\n{oversized}\n\nlater|ok\n-|-\nstill|kept");
+    let rows = extract_table_rows(&body).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].values["first"], "keep");
+    assert_eq!(rows[0].values["ok"], "me");
+    assert_eq!(rows[1].values["later"], "still");
+    assert_eq!(rows[1].values["ok"], "kept");
+    assert_eq!((rows[0].row_index, rows[1].row_index), (0, 1));
     for f in [
         json!({"structured":[{"column":"x","equals":{}}]}),
         json!({"structured":vec![json!({"column":"x","equals":1});17]}),

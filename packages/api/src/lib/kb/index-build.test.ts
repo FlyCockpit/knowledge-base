@@ -1,7 +1,17 @@
 import type { PrismaClient } from "@knowledge-base/db/client";
 import { describe, expect, it, vi } from "vitest";
 import { mockDeep } from "vitest-mock-extended";
-import { INDEX_TEXT_RESERVATION_BYTES, runIndexBuildDelivery } from "./index-build";
+import { UnsupportedMediaError } from "./converter";
+import { EmbeddingInputTooLongError } from "./embed-client";
+import { KbDomainError } from "./errors";
+import {
+  ChunkLimitError,
+  DeterministicBuildError,
+  INDEX_TEXT_RESERVATION_BYTES,
+  IndexBuildFailedError,
+  isRetryableBuildFailure,
+  runIndexBuildDelivery,
+} from "./index-build";
 import { KB_TREE_LIMITS } from "./limits";
 
 vi.mock("@knowledge-base/db", async () => ({
@@ -26,5 +36,27 @@ describe("index build delivery", () => {
 
   it("starts pass 1 with four times the largest admitted Markdown tree reserved", () => {
     expect(INDEX_TEXT_RESERVATION_BYTES).toBe(4 * KB_TREE_LIMITS.maxTreeBytes);
+  });
+
+  it("does not retry deterministic build failures and keeps retrying anything else", () => {
+    for (const deterministic of [
+      new ChunkLimitError(),
+      new DeterministicBuildError("Tree budget"),
+      new EmbeddingInputTooLongError(),
+      new UnsupportedMediaError(),
+      new IndexBuildFailedError(false),
+    ])
+      expect(isRetryableBuildFailure(deterministic), deterministic.name).toBe(false);
+    for (const retryable of [
+      new Error("storage blip"),
+      new KbDomainError("STORAGE_UNAVAILABLE", "disk"),
+      new IndexBuildFailedError(true),
+    ])
+      expect(isRetryableBuildFailure(retryable)).toBe(true);
+    // An unwrapped build failure keeps its stable code and message.
+    expect(new IndexBuildFailedError(false)).toMatchObject({
+      code: "INDEX_UNAVAILABLE",
+      message: "Index build failed",
+    });
   });
 });

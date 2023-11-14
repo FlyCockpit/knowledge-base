@@ -185,4 +185,42 @@ describe("pass-1 document batch accounting", () => {
     expect(ledger.state()).toEqual({ rows: [], documentCount: 0, chunkCount: 0 });
     expect(ledger.counts.at(-1)?.values).toEqual([snapshot.generationId, 0, 0, 7]);
   });
+
+  it("records one unconvertible document as SKIPPED_ERROR without aborting the build", async () => {
+    // doc-000.md is valid, doc-001.md carries a forbidden control byte (the
+    // parse refuses it), doc-002.md is valid again.
+    fixture.entries = "";
+    fixture.blobs = new Map();
+    const bodies = [
+      Buffer.from("# One\n\ncontent one\n"),
+      Buffer.from("# Two\n\u0001\ncontent two\n"),
+      Buffer.from("# Three\n\ncontent three\n"),
+    ];
+    for (const [i, bytes] of bodies.entries()) {
+      const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      fixture.blobs.set(sha, bytes);
+      fixture.entries += `100644 blob ${sha}\tdoc-${String(i).padStart(3, "0")}.md\0`;
+    }
+    const ledger = accounting();
+    await pass1(ledger);
+    const rows = ledger.state().rows as unknown[][];
+    expect(rows.map((row) => [row[1], row[6]])).toEqual([
+      ["doc-000.md", "INDEXED"],
+      ["doc-001.md", "SKIPPED_ERROR"],
+      ["doc-002.md", "INDEXED"],
+    ]);
+    // The unconvertible document contributes no retained windows but is still counted.
+    expect(ledger.state()).toMatchObject({ documentCount: 3 });
+    expect(rows[1]![4]).toBe(0);
+    expect(rows[1]![5]).toBe(0);
+    // The writer saw the same document sequence, with the skipped one carrying no chunks.
+    const appended = vi.mocked(fixture.writer.appendDocument).mock.calls;
+    expect(appended.map((call) => call[0].path)).toEqual([
+      "doc-000.md",
+      "doc-001.md",
+      "doc-002.md",
+    ]);
+    expect(appended[1]![0].state).toBe("SKIPPED_ERROR");
+    expect(appended[1]![1]).toEqual([]);
+  });
 });

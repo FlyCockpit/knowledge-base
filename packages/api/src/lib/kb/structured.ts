@@ -63,7 +63,11 @@ function cells(line: string): string[] | null {
   return result;
 }
 
-function scalar(cell: string): Scalar {
+/**
+ * One cell's scalar, or `undefined` when the cell violates the scalar bounds
+ * (lone surrogates or over-long text). A violating cell makes its table prose.
+ */
+function scalar(cell: string): Scalar | undefined {
   let result: Scalar = cell;
   try {
     const value: unknown = JSON.parse(cell);
@@ -80,17 +84,32 @@ function scalar(cell: string): Scalar {
   }
   if (typeof result === "string") {
     const length = countUnicodeScalars(result);
-    if (length === null || length > STRUCTURED_LIMITS.cellScalars) invalid();
+    if (length === null || length > STRUCTURED_LIMITS.cellScalars) return undefined;
   }
   return result;
 }
 
-/** Bounded GFM pipe tables with exact body spans. Code blocks are never rows. */
+/**
+ * Bounded GFM pipe tables with exact body spans. Code blocks are never rows.
+ *
+ * A table that does not conform to `STRUCTURED_LIMITS` is treated as ordinary
+ * prose rather than failing the document: the offending table's buffered rows
+ * are discarded (never emitted partially) and scanning continues for later
+ * tables. Its text stays searchable through the body chunks.
+ */
 export function extractTableRows(body: string): StructuredRow[] {
   const tokens = sourceTokens(body);
   const rows: StructuredRow[] = [];
   const lines = [...body.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)].filter((line) => line[0].length);
   let headers: string[] | null = null;
+  /** Rows of the table being scanned: committed only once the table ends conforming. */
+  let tableRows: StructuredRow[] = [];
+  /** End the open table: a conforming table's rows become output, a rejected one's do not. */
+  const endTable = (keep: boolean) => {
+    if (keep) for (const row of tableRows) rows.push({ ...row, rowIndex: rows.length });
+    tableRows = [];
+    headers = null;
+  };
   let fence = "";
   let fenceLength = 0;
   let byte = 0;
@@ -109,18 +128,18 @@ export function extractTableRows(body: string): StructuredRow[] {
     if (marker) {
       fence = marker[1]![0]!;
       fenceLength = marker[1]!.length;
-      headers = null;
+      endTable(true);
       continue;
     }
     if (/^(?: {4}|\t)/.test(text) || !text.trim()) {
-      headers = null;
+      endTable(true);
       continue;
     }
     // GFM body rows require a pipe; block markers end an open table.
-    if (headers && /^ {0,3}(?:#{1,6}[ \t]|>|[-+*][ \t]|\d+[.)][ \t]|<)/.test(text)) headers = null;
+    if (headers && /^ {0,3}(?:#{1,6}[ \t]|>|[-+*][ \t]|\d+[.)][ \t]|<)/.test(text)) endTable(true);
     const values: string[] | null = cells(text);
     if (!values) {
-      headers = null;
+      endTable(true);
       continue;
     }
     if (!headers) {
@@ -135,19 +154,43 @@ export function extractTableRows(body: string): StructuredRow[] {
         values.length > STRUCTURED_LIMITS.columns ||
         new Set(values).size !== values.length ||
         values.some((key) => !key || [...key].length > STRUCTURED_LIMITS.columnScalars)
-      )
-        invalid();
+      ) {
+        // A non-conforming header makes this table prose; keep scanning.
+        headers = null;
+        tableRows = [];
+        byte += Buffer.byteLength(lines[++i]![0]);
+        continue;
+      }
       headers = values;
       byte += Buffer.byteLength(lines[++i]![0]);
       continue;
     }
-    if (rows.length >= STRUCTURED_LIMITS.rows) invalid();
+    if (rows.length + tableRows.length >= STRUCTURED_LIMITS.rows) {
+      endTable(false);
+      continue;
+    }
+    const entries: [string, Scalar][] = [];
+    let conforming = true;
+    for (const [n, key] of headers.entries()) {
+      const value = scalar(values[n] ?? "");
+      if (value === undefined) {
+        conforming = false;
+        break;
+      }
+      entries.push([key, value]);
+    }
+    if (!conforming) {
+      endTable(false);
+      continue;
+    }
+    // `Object.fromEntries` defines own properties, so a `__proto__` header stays a column.
+    const rowValues = Object.fromEntries(entries) as Record<string, Scalar>;
     while (tokens[tokenIndex] && tokens[tokenIndex]!.end <= line.index) tokenIndex++;
     const startToken = tokenIndex;
     while (tokens[tokenIndex] && tokens[tokenIndex]!.start < line.index + text.length) tokenIndex++;
-    rows.push({
-      rowIndex: rows.length,
-      values: Object.fromEntries(headers.map((key, n) => [key, scalar(values[n] ?? "")])),
+    tableRows.push({
+      rowIndex: 0,
+      values: rowValues,
       span: {
         startToken,
         endToken: tokenIndex,
@@ -156,6 +199,7 @@ export function extractTableRows(body: string): StructuredRow[] {
       },
     });
   }
+  endTable(true);
   return rows;
 }
 
@@ -201,9 +245,15 @@ export function extractStructuredDocument(
   commitTimestamp: string,
 ): StructuredDocument {
   const fm = parsed.frontMatter;
-  // Invalid present valid_from does not silently acquire a different timestamp.
-  const timestamp = fm.valid_from === undefined ? commitTimestamp : fm.valid_from;
-  if (typeof timestamp !== "string" || parseIsoUtcParts(timestamp) === null) invalid();
+  // Read-time resilience: an already-committed legacy document whose
+  // `valid_from` is unusable indexes under its commit timestamp instead of
+  // failing the rebuild. New writes are rejected at validation time.
+  const declared = fm.valid_from;
+  const timestamp =
+    typeof declared === "string" && parseIsoUtcParts(declared) !== null
+      ? declared
+      : commitTimestamp;
+  if (parseIsoUtcParts(timestamp) === null) invalid();
   const title = typeof fm.title === "string" ? normalize(fm.title) : null;
   return {
     type: typeof fm.type === "string" ? normalize(fm.type) : null,

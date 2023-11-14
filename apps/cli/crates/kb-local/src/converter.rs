@@ -26,14 +26,23 @@ pub struct ConvertedSource {
 #[derive(Debug)]
 pub enum ConversionError {
     UnsupportedMedia,
+    /// The source snapshot itself is inconsistent (the manifest names another
+    /// commit, or the source exceeds the document cap): a build invariant, never
+    /// a per-document refusal, so it still fails the whole attempt.
     InvalidSource,
+    /// One document refused (an unparseable source): the build isolates it.
+    InvalidDocument,
 }
 impl ConversionError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedMedia => "UNSUPPORTED_MEDIA",
-            Self::InvalidSource => "INVALID_ARGUMENT",
+            Self::InvalidSource | Self::InvalidDocument => "INVALID_ARGUMENT",
         }
+    }
+    /// Whether this refusal is attributable to the one document, not the build.
+    pub fn per_document(&self) -> bool {
+        matches!(self, Self::UnsupportedMedia | Self::InvalidDocument)
     }
 }
 impl std::fmt::Display for ConversionError {
@@ -51,8 +60,9 @@ pub fn convert_source(input: &ConversionInput<'_>) -> Result<ConvertedSource, Co
     {
         return Err(ConversionError::InvalidSource);
     }
-    let parsed = parse_markdown(input.bytes).map_err(|_| ConversionError::InvalidSource)?;
-    let markdown = std::str::from_utf8(input.bytes).map_err(|_| ConversionError::InvalidSource)?;
+    let parsed = parse_markdown(input.bytes).map_err(|_| ConversionError::InvalidDocument)?;
+    let markdown =
+        std::str::from_utf8(input.bytes).map_err(|_| ConversionError::InvalidDocument)?;
     let body = &markdown[parsed.body_start..];
     let refs = crate::manifest::referenced_paths(body, input.path.as_str());
     let asset_refs = input
@@ -64,7 +74,7 @@ pub fn convert_source(input: &ConversionInput<'_>) -> Result<ConvertedSource, Co
         .map_err(|_| ConversionError::InvalidSource)?;
     let structured =
         crate::structured::extract_structured_document(&parsed, body, input.commit_timestamp)
-            .map_err(|_| ConversionError::InvalidSource)?;
+            .map_err(|_| ConversionError::InvalidDocument)?;
     Ok(ConvertedSource {
         chunked: crate::chunk::chunk_body(body),
         structured,

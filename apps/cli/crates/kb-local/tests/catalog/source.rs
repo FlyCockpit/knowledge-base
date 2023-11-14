@@ -11,7 +11,7 @@ use kb_client::host::snapshot::{content_hash, git_blob_sha};
 use kb_local::markdown::YamlValue;
 use kb_local::{
     git_read::{GitError, GitRepo},
-    git_source::{SourceError, read_document},
+    git_source::{SourceAtRevision, SourceError, read_document, read_document_for_build},
 };
 
 const DOC: &str = "---\r\ntitle: über\r\ntopic: 😊\r\nid: doc-ü\r\ncitations:\r\n  - label: Ref ✓\r\n    target: https://example.com/a\r\n---\r\nBody ü line\r\nsecond\r\n";
@@ -469,4 +469,39 @@ fn missing_referenced_tree_is_storage_fault_after_pinning_revision() {
             .protocol_code(),
         ErrorCode::StorageUnavailable
     );
+}
+
+#[test]
+fn build_source_read_isolates_an_unparseable_blob() {
+    let fx = Fixture::new("build-source");
+    // A forbidden control byte is a parse refusal for one document.
+    let head = sha(&fx.commit_files(
+        &with_required(&[("bad.md", b"# bad\n\x01\n"), ("good.md", b"# good\n")]),
+        &[],
+    ));
+    let repo = GitRepo::open(&fx.repo).unwrap();
+    let mut reader = repo.object_reader().unwrap();
+    let info = reader.read_commit(&head).unwrap();
+    // The valid document parses normally.
+    let parsed =
+        read_document_for_build(&mut reader, &head, &info.tree, "good.md").expect("good source");
+    assert!(matches!(parsed, SourceAtRevision::Parsed(_)));
+    // The unparseable one is Unreadable, not an error: the build skips it.
+    let bad =
+        read_document_for_build(&mut reader, &head, &info.tree, "bad.md").expect("bad source");
+    match bad {
+        SourceAtRevision::Unreadable { path, blob_sha, .. } => {
+            assert_eq!(path.as_str(), "bad.md");
+            assert_eq!(
+                blob_sha.as_str(),
+                fx.git(&["rev-parse", &format!("{head}:bad.md")])
+            );
+        }
+        SourceAtRevision::Parsed(_) => panic!("a control byte must not parse"),
+    }
+    // A genuinely absent path is still NotFound.
+    assert!(matches!(
+        read_document_for_build(&mut reader, &head, &info.tree, "missing.md"),
+        Err(SourceError::NotFound)
+    ));
 }

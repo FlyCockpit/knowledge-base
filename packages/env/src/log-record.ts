@@ -145,6 +145,7 @@ export const LOG_SITES = {
     "journal recovery failed for one knowledge base that is not ACTIVE (creating, tombstoned or absent); its state is unchanged and the sweep continues",
   ],
   "kb.index-build": ["error", "index build failed"],
+  "kb.index-document-skipped": ["warn", "index document skipped as unreadable"],
   "kb.index-missing": ["error", "integrity: index file missing for a complete generation"],
   "kb.index-reader": ["warn", "index reader thread lost; replacing it"],
   "kb.search": ["error", "search read failed"],

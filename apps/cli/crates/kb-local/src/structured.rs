@@ -99,7 +99,9 @@ fn cells(line: &str) -> Option<Vec<String>> {
     }
     Some(out)
 }
-fn scalar(cell: &str) -> Result<Value, StoreError> {
+/// One cell's scalar, or `None` when the cell violates the scalar bounds
+/// (lone surrogates or over-long text). A violating cell makes its table prose.
+fn scalar(cell: &str) -> Option<Value> {
     let parsed = serde_json::from_str::<Value>(cell).ok();
     if parsed.is_none() && cell.contains("\\u") {
         // JS accepts lone UTF-16 surrogates as JSON, then rejects them as
@@ -126,7 +128,7 @@ fn scalar(cell: &str) -> Result<Value, StoreError> {
             }
         }
         if serde_json::from_str::<Value>(&probe).is_ok_and(|v| v.is_string()) {
-            return Err(invalid());
+            return None;
         }
     }
     let mut result = parsed
@@ -146,9 +148,9 @@ fn scalar(cell: &str) -> Result<Value, StoreError> {
         .as_str()
         .is_some_and(|s| s.chars().count() > MAX_CELL_SCALARS)
     {
-        return Err(invalid());
+        return None;
     }
-    Ok(result)
+    Some(result)
 }
 fn marker(text: &str) -> Option<(u8, usize, &str)> {
     let content = text.trim_start_matches(' ');
@@ -185,6 +187,31 @@ fn block_marker(text: &str) -> bool {
         && b.get(digits).is_some_and(|c| matches!(c, b'.' | b')'))
         && b.get(digits + 1).is_some_and(|c| matches!(c, b' ' | b'\t'))
 }
+/// End the open table: a conforming table's rows join the document's rows, a
+/// rejected one's are discarded. `headers` is cleared either way.
+fn end_table(
+    rows: &mut Vec<StructuredRow>,
+    table_rows: &mut Vec<StructuredRow>,
+    headers: &mut Option<Vec<String>>,
+    keep: bool,
+) {
+    if keep {
+        for mut row in table_rows.drain(..) {
+            row.row_index = rows.len();
+            rows.push(row);
+        }
+    } else {
+        table_rows.clear();
+    }
+    *headers = None;
+}
+
+/// Bounded GFM pipe tables with exact body spans, mirroring `extractTableRows`.
+///
+/// A table that does not conform to the shared limits is treated as ordinary
+/// prose rather than failing the document: the offending table's buffered rows
+/// are discarded (never emitted partially) and scanning continues for later
+/// tables. Its text stays searchable through the body chunks.
 pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> {
     let tokens = source_tokens(body);
     let mut token_index = 0;
@@ -208,6 +235,8 @@ pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> 
         }
     }
     let mut headers: Option<Vec<String>> = None;
+    // Rows of the table being scanned: committed only once the table ends conforming.
+    let mut table_rows: Vec<StructuredRow> = vec![];
     let mut fence: Option<(u8, usize)> = None;
     let mut i = 0;
     while i < lines.len() {
@@ -222,18 +251,18 @@ pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> 
         }
         if let Some((c, n, _)) = mark {
             fence = Some((c, n));
-            headers = None;
+            end_table(&mut rows, &mut table_rows, &mut headers, true);
             continue;
         }
         if text.starts_with("    ") || text.starts_with('\t') || js_trim(text).is_empty() {
-            headers = None;
+            end_table(&mut rows, &mut table_rows, &mut headers, true);
             continue;
         }
         if headers.is_some() && block_marker(text) {
-            headers = None;
+            end_table(&mut rows, &mut table_rows, &mut headers, true);
         }
         let Some(values) = cells(text) else {
-            headers = None;
+            end_table(&mut rows, &mut table_rows, &mut headers, true);
             continue;
         };
         if headers.is_none() {
@@ -258,15 +287,32 @@ pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> 
                     .len()
                     != values.len()
             {
-                return Err(invalid());
+                // A non-conforming header makes this table prose; keep scanning.
+                headers = None;
+                table_rows.clear();
+                i += 1;
+                continue;
             }
             headers = Some(values);
             i += 1;
             continue;
         }
-        if rows.len() >= MAX_ROWS {
-            return Err(invalid());
+        if rows.len() + table_rows.len() >= MAX_ROWS {
+            end_table(&mut rows, &mut table_rows, &mut headers, false);
+            continue;
         }
+        let row = headers.as_ref().and_then(|keys| {
+            keys.iter()
+                .enumerate()
+                .map(|(n, k)| {
+                    scalar(values.get(n).map_or("", String::as_str)).map(|v| (k.clone(), v))
+                })
+                .collect::<Option<Map<_, _>>>()
+        });
+        let Some(row) = row else {
+            end_table(&mut rows, &mut table_rows, &mut headers, false);
+            continue;
+        };
         while tokens.get(token_index).is_some_and(|t| t.end <= start) {
             token_index += 1;
         }
@@ -277,15 +323,8 @@ pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> 
         {
             token_index += 1;
         }
-        let row = headers
-            .as_ref()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(n, k)| Ok((k.clone(), scalar(values.get(n).map_or("", String::as_str))?)))
-            .collect::<Result<Map<_, _>, StoreError>>()?;
-        rows.push(StructuredRow {
-            row_index: rows.len(),
+        table_rows.push(StructuredRow {
+            row_index: 0,
             values: row,
             span: CitationSpan {
                 start_token: start_token as u64,
@@ -295,6 +334,7 @@ pub fn extract_table_rows(body: &str) -> Result<Vec<StructuredRow>, StoreError> 
             },
         });
     }
+    end_table(&mut rows, &mut table_rows, &mut headers, true);
     Ok(rows)
 }
 pub fn iso_sort_key(stamp: &str) -> Result<String, StoreError> {
@@ -308,10 +348,12 @@ pub fn extract_structured_document(
     commit_timestamp: &str,
 ) -> Result<StructuredDocument, StoreError> {
     let fm = &parsed.front_matter;
+    // Read-time resilience: an already-committed legacy document whose
+    // `valid_from` is unusable indexes under its commit timestamp instead of
+    // failing the rebuild. New writes are rejected at validation time.
     let timestamp = match fm.get("valid_from") {
-        None => commit_timestamp,
-        Some(YamlValue::String(s)) => s,
-        _ => return Err(invalid()),
+        Some(YamlValue::String(s)) if iso_sort_key(s).is_ok() => s.as_str(),
+        _ => commit_timestamp,
     };
     iso_sort_key(timestamp)?;
     let field = |k| match fm.get(k) {

@@ -13,6 +13,20 @@ export class UnsupportedMediaError extends Error {
     super("Unsupported media");
   }
 }
+
+/**
+ * The source snapshot itself is inconsistent (the manifest names another
+ * commit, or the source exceeds the document cap): a build invariant, never a
+ * per-document refusal, so it still fails the whole attempt. Per-document
+ * refusals (unsupported media, an unparseable source) are isolated by the
+ * index build.
+ */
+export class InvalidSourceSnapshotError extends KbDomainError {
+  constructor() {
+    super("INVALID_ARGUMENT", "Invalid source snapshot");
+    this.name = "InvalidSourceSnapshotError";
+  }
+}
 export type ConversionInput = {
   mediaType: string;
   bytes: Buffer;
@@ -30,7 +44,7 @@ export function convertSource(input: ConversionInput) {
     !/^[0-9a-f]{40}$/.test(input.commitSha) ||
     input.manifest.commitSha !== input.commitSha
   )
-    throw new KbDomainError("INVALID_ARGUMENT", "Invalid source snapshot");
+    throw new InvalidSourceSnapshotError();
   const parsed = parseMarkdownDocument(input.bytes);
   if (!("body" in parsed)) throw new KbDomainError("INVALID_ARGUMENT", "Invalid Markdown");
   const refs = resolveMarkdownAssetReferences(parsed.body, input.path);

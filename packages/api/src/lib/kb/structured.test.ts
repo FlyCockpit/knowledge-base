@@ -152,7 +152,14 @@ describe("structured Markdown extraction", () => {
       expect(() => matchStructuredDocument(value, { timestamp: range })).toThrowError(
         "Invalid structured",
       );
-    expect(() => document("---\nvalid_from: bad\n---\nbody")).toThrowError("Invalid structured");
+    // Legacy read resilience: an unusable valid_from indexes under the commit timestamp
+    // instead of failing the rebuild (new writes are rejected at validation time).
+    expect(document("---\nvalid_from: bad\n---\nbody").timestamp).toBe(timestamp);
+    expect(document("---\nvalid_from: 2026-02-30T00:00:00Z\n---\nbody").timestamp).toBe(timestamp);
+    expect(document("---\nvalid_from: 7\n---\nbody").timestamp).toBe(timestamp);
+    expect(document('---\nvalid_from: "2026-01-01T00:00:00Z"\n---\nbody').timestamp).toBe(
+      "2026-01-01T00:00:00Z",
+    );
   });
   it("ignores code, supports optional outer pipes, pads short rows and ignores extra cells", () => {
     const body =
@@ -166,17 +173,55 @@ describe("structured Markdown extraction", () => {
     expect(extractTableRows(`a|b\n-|-\n${"x|y\n".repeat(STRUCTURED_LIMITS.rows)}`)).toHaveLength(
       STRUCTURED_LIMITS.rows,
     );
+    // A table that breaks the shared bounds is prose: never a partial row set,
+    // never a document failure.
     for (const body of [
       `a|b\n-|-\n${"x|y\n".repeat(STRUCTURED_LIMITS.rows + 1)}`,
       `a|b\n-|-\n${"😀".repeat(1025)}|y`,
       `${"a".repeat(257)}|b\n-|-\nx|y`,
       "a|a\n-|-\nx|y",
+      "a||b\n-|-|-\nx|y|z",
+      `a|b\n-|-\n${JSON.stringify("\uD800")}|y`,
       `${Array.from({ length: 65 }, (_, i) => `h${i}`).join("|")}\n${Array(65).fill("-").join("|")}`,
     ])
-      expect(() => extractTableRows(body)).toThrowError("Invalid structured");
+      expect(extractTableRows(body)).toEqual([]);
     expect(extractTableRows(`a|b\n-|-\n${JSON.stringify("😀".repeat(1024))}|y`)[0]?.values.a).toBe(
       "😀".repeat(1024),
     );
+  });
+  it("keeps valid tables before and after a skipped table, and discards only the skipped one", () => {
+    const oversized = `a|b\n-|-\n${"x".repeat(1025)}|y`;
+    const body = [
+      "first|ok",
+      "-|-",
+      "keep|me",
+      "",
+      oversized,
+      "",
+      "later|ok",
+      "-|-",
+      "still|kept",
+    ].join("\n");
+    const rows = extractTableRows(body);
+    expect(rows.map((row) => row.values)).toEqual([
+      { first: "keep", ok: "me" },
+      { later: "still", ok: "kept" },
+    ]);
+    expect(rows.map((row) => row.rowIndex)).toEqual([0, 1]);
+    // The skipped table's text stays in the document body for chunk-level search.
+    expect(body).toContain("x".repeat(1025));
+  });
+  it("skips a non-conforming table and keeps a later conforming one", () => {
+    for (const header of [
+      "a||b\n-|-|-",
+      "a|a\n-|-",
+      `${Array(65).fill("h").join("|")}\n${Array(65).fill("-").join("|")}`,
+    ]) {
+      const body = `${header}\nskip|me|now\n\nlater|ok\n-|-\nstill|kept`;
+      expect(extractTableRows(body).map((row) => row.values)).toEqual([
+        { later: "still", ok: "kept" },
+      ]);
+    }
   });
 });
 

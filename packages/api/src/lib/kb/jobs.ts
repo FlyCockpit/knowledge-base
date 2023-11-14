@@ -478,7 +478,19 @@ export async function completeJobAttempt(
 
 export async function failJobAttempt(
   db: Db,
-  input: { jobId: string; workerId: string; attemptEpoch: number; now: Date; error: string },
+  input: {
+    jobId: string;
+    workerId: string;
+    attemptEpoch: number;
+    now: Date;
+    error: string;
+    /**
+     * A failure the same input can only reproduce (an oversized document, a
+     * deterministic parse error): it consumes no retry budget and settles
+     * FAILED at once, so a rebuild is never blocked by repeated attempts.
+     */
+    retryable?: boolean;
+  },
 ): Promise<{ state: "RETRY" | "FAILED"; attemptCount: number } | null> {
   const row = await db.durableJob.findUnique({
     where: { id: input.jobId },
@@ -500,7 +512,10 @@ export async function failJobAttempt(
   if (row.state !== "RUNNING") {
     throw new DurableJobFenceError();
   }
-  const plan = planAttemptFailure(row.attemptCount, input.now.getTime());
+  const plan =
+    input.retryable === false
+      ? ({ state: "FAILED", attemptCount: row.attemptCount + 1 } as const)
+      : planAttemptFailure(row.attemptCount, input.now.getTime());
   const fence = {
     id: input.jobId,
     workerOwner: input.workerId,

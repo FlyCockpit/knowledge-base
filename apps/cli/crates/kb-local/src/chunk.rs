@@ -21,6 +21,8 @@ pub enum DocumentState {
     Indexed,
     Empty,
     SkippedRedacted,
+    /// The document could not be converted; the build indexed the rest of the tree.
+    SkippedError,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
