@@ -8,6 +8,13 @@
 #     db:migrate | db:migrate:rebase | db:worktree    (use the shadow DB; no escape hatch)
 #     db:reset:local                                  (drops this checkout's DB; no escape hatch)
 #     db:seed:e2e                                     (known-credential demo seed; no escape hatch)
+#
+# Test-harness exception (pnpm db:test-migrations --server-url): the harness
+# exports TEST_DB_HOST (and TEST_DB_PORT when the port is not 5432) so this
+# guard also accepts that ONE disposable CI/throwaway server. On a developer
+# machine, an unset TEST_DB_HOST keeps the guard exactly as strict as before;
+# set it by hand and you accept that your own db:* wrappers may hit that
+# server. Database names and the escape-hatch rules are unaffected.
 #   --shadow additionally validates the shadow URL derived from DATABASE_URL
 #   (the same derivation as packages/db/prisma.config.ts: `<db>_shadow`).
 #
@@ -48,7 +55,11 @@ CMD="${1:-}"
 WANT_SHADOW="${2:-}"
 ESCAPE_VALUE="I_UNDERSTAND_THIS_CAN_DESTROY_DATA"
 ALLOWED_HOSTS="localhost 127.0.0.1 ::1"
-EXPECTED_PORT="${EXPECTED_PORT:-5432}"
+# pnpm db:test-migrations --server-url <url>: the harness exports the
+# disposable server's host (and port) so its fixture copy may provision and
+# apply there. Unset everywhere else — no CI service name, no override.
+ALLOWED_HOSTS="localhost 127.0.0.1 ::1${TEST_DB_HOST:+ $TEST_DB_HOST}"
+EXPECTED_PORT="${TEST_DB_PORT:-${EXPECTED_PORT:-5432}}"
 
 # Read DATABASE_URL out of a .env file EXACTLY the way Prisma will read it.
 #
@@ -178,6 +189,15 @@ if [[ "$CMD" == "--self-test" ]]; then
   self_test_guard db:seed "postgresql://localhost:5432/${here}_shadow" 1 "shadow name rejected as the main DB"
   self_test_guard db:seed "postgresql://localhost:5432/knowledge_base_wt_0000000000" 1 "another worktree's name rejected"
   self_test_guard db:seed "postgresql://db.example.com:5432/prod" 0 "escape hatch works for db:seed" ALLOW_NONLOCAL_DB_SEED="$esc"
+  # pnpm db:test-migrations --server-url: TEST_DB_HOST admits the disposable
+  # harness server, and TEST_DB_PORT its port, for every command (the fixture
+  # runs db:reset:local too); names and escape-hatch rules still apply.
+  self_test_guard db:worktree+shadow "postgresql://postgres:5432/$here" 1 "unrelated service host rejected without TEST_DB_HOST"
+  self_test_guard db:worktree+shadow "postgresql://postgres:5432/$here" 0 "harness service host accepted with TEST_DB_HOST" TEST_DB_HOST=postgres
+  self_test_guard db:reset:local "postgresql://postgres:5432/$here" 0 "harness host works for the escape-hatchless reset too" TEST_DB_HOST=postgres
+  self_test_guard db:worktree+shadow "postgresql://postgres:5433/$here" 1 "harness host on an unexpected port rejected" TEST_DB_HOST=postgres
+  self_test_guard db:worktree+shadow "postgresql://postgres:5433/$here" 0 "harness host and port accepted" TEST_DB_HOST=postgres TEST_DB_PORT=5433
+  self_test_guard db:seed "postgresql://db.example.com:5432/$here" 1 "TEST_DB_HOST stays scoped to its one host" TEST_DB_HOST=postgres
   self_test_guard db:reset:local "postgresql://db.example.com:5432/prod" 1 "db:reset:local refuses the per-command escape" ALLOW_NONLOCAL_DB_RESET_LOCAL="$esc"
   self_test_guard db:reset:local "postgresql://db.example.com:5432/prod" 1 "db:reset:local refuses the generic escape" ASSERT_LOCAL_DB_ESCAPE="$esc"
   self_test_guard db:migrate+shadow "postgresql://db.example.com:5432/prod" 1 "shadow commands refuse the escape" ASSERT_LOCAL_DB_ESCAPE="$esc"
@@ -305,7 +325,7 @@ cat >&2 <<EOF
 FATAL: Refusing $CMD — DATABASE_URL is not this checkout's local database.
 
 Parsed (credentials omitted): host=$HOST port=$PORT database=$DB (shadow $SHADOW_DB)
-Expected: host in {localhost, 127.0.0.1, ::1}, port $EXPECTED_PORT, database $EXPECTED_MAIN (shadow $EXPECTED_SHADOW)
+Expected: host in {$ALLOWED_HOSTS}, port $EXPECTED_PORT, database $EXPECTED_MAIN (shadow $EXPECTED_SHADOW)
 
 What to do:
 

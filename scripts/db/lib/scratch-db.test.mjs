@@ -36,13 +36,53 @@ function fakeClient(host, databases = { knowledge_base: LOCAL_DB_MARK }) {
   };
 }
 
-test("local removal refuses a connection the driver routed off localhost", async () => {
+test("local removal refuses a connection the driver routed off the allowed hosts", async () => {
   const client = fakeClient("remote.example.test");
   await assert.rejects(
     removeDatabase(client, "knowledge_base", { kind: "local", expected: "knowledge_base" }),
-    /not to localhost/,
+    /not to an allowed local host/,
   );
   assert.equal(client.queries.length, 0);
+});
+
+test("local removal admits the disposable harness server ($TEST_DB_HOST) and no other remote", async () => {
+  const previous = process.env.TEST_DB_HOST;
+  process.env.TEST_DB_HOST = "postgres";
+  try {
+    // A CI service-container host the migration-test harness named: removal of
+    // the exact marked per-checkout name is allowed there (the e2e fixture's
+    // db:reset:local runs against it).
+    const harness = fakeClient("postgres", {
+      knowledge_base_test_abcdef: LOCAL_DB_MARK,
+      knowledge_base: null,
+    });
+    await assert.rejects(
+      removeDatabase(harness, "knowledge_base", { kind: "local", expected: "knowledge_base" }),
+      /disposable-local-database mark/,
+    );
+    assert.equal(
+      await removeDatabase(harness, "knowledge_base_test_abcdef", {
+        kind: "local",
+        expected: "knowledge_base_test_abcdef",
+      }),
+      true,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.TEST_DB_HOST;
+    else process.env.TEST_DB_HOST = previous;
+  }
+  // Any other remote host stays refused, with or without TEST_DB_HOST.
+  for (const host of ["db.example.com", "10.1.2.3", "other-postgres"]) {
+    const client = fakeClient(host, { knowledge_base_test_abcdef: LOCAL_DB_MARK });
+    await assert.rejects(
+      removeDatabase(client, "knowledge_base_test_abcdef", {
+        kind: "local",
+        expected: "knowledge_base_test_abcdef",
+      }),
+      /not to an allowed local host/,
+    );
+    assert.equal(client.queries.length, 0);
+  }
 });
 
 test("local removal drops only the exact expected name on localhost", async () => {

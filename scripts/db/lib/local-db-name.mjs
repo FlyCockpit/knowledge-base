@@ -89,6 +89,40 @@ export function isLocalHost(host) {
   return LOCAL_HOSTS.includes(host);
 }
 
+/**
+ * A host the local-database guard may accept: the localhost trio, plus the ONE
+ * disposable test-harness server ($TEST_DB_HOST — see disposableServerEnv).
+ * Parallel to scripts/assert-local-database.sh's $ALLOWED_HOSTS computation
+ * (bash cannot import this module); that script stays the enforcing authority.
+ */
+export function isAllowedDbHost(host, env = process.env) {
+  return isLocalHost(host) || (host !== "" && host === env.TEST_DB_HOST);
+}
+
+/**
+ * The guard environment for a DISPOSABLE migration-test server (the CI service
+ * container, or a throwaway docker Postgres): scripts/assert-local-database.sh
+ * extends its host allowlist with $TEST_DB_HOST and its expected port with
+ * $TEST_DB_PORT, so `pnpm db:test-migrations --server-url
+ * postgresql://postgres@postgres:5432/postgres` can provision and apply to
+ * that one throwaway server. Nothing else changes: the escape-hatchless
+ * commands still accept only this checkout's exact database names, and with
+ * the variables unset the guard behaves exactly as before (a real remote or
+ * production database is still refused). Localhost URLs need none of this.
+ */
+export function disposableServerEnv(url) {
+  if (!url) return {};
+  const { host, port } = describeUrl(url);
+  // A localhost server needs no allowance: the host is in the guard's default
+  // allowlist, and the harness exports EXPECTED_PORT for the port.
+  if (isLocalHost(host)) return {};
+  return {
+    TEST_DB_HOST: host,
+    // The guard's port default already covers the standard 5432.
+    ...(port === "5432" ? {} : { TEST_DB_PORT: port }),
+  };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const cwdIndex = args.indexOf("--cwd");

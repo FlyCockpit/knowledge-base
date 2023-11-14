@@ -60,7 +60,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { withDatabase } from "./lib/local-db-name.mjs";
+import { disposableServerEnv, withDatabase } from "./lib/local-db-name.mjs";
 import { readMigrationsFolder } from "./lib/migration-state.mjs";
 import { loadPg, ROOT } from "./lib/prisma.mjs";
 import { wrapTransactional } from "./lib/sql.mjs";
@@ -358,6 +358,10 @@ async function runSteps(server) {
   const env = {
     ...process.env,
     EXPECTED_PORT: server.port,
+    // A --server-url run provisions on a non-localhost host: let the fixture
+    // copy's guard accept this one disposable server (localhost runs are
+    // unaffected — the URL's host is then a LOCAL_HOSTS member anyway).
+    ...disposableServerEnv(server.url),
     CHECKPOINT_DISABLE: "1",
   };
   // Never inherit the checkout's target or guard escapes into this fixture.

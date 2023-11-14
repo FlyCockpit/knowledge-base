@@ -5,6 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   describeUrl,
+  disposableServerEnv,
+  isAllowedDbHost,
   isLocalHost,
   localDatabaseNames,
   shadowName,
@@ -61,4 +63,30 @@ test("helpers", () => {
     database: "s",
   });
   assert.equal(isLocalHost("host.docker.internal"), false);
+});
+
+test("disposableServerEnv names exactly the harness server (and its non-default port)", () => {
+  assert.deepEqual(disposableServerEnv("postgresql://postgres@postgres:5432/postgres"), {
+    TEST_DB_HOST: "postgres",
+  });
+  assert.deepEqual(disposableServerEnv("postgresql://postgres:pw@10.1.2.3:6543/postgres"), {
+    TEST_DB_HOST: "10.1.2.3",
+    TEST_DB_PORT: "6543",
+  });
+  // Nothing is exported for a localhost server (the guard's defaults plus the
+  // harness's EXPECTED_PORT already cover it), and nothing without a URL.
+  assert.deepEqual(disposableServerEnv("postgresql://u:p@localhost/db"), {});
+  assert.deepEqual(disposableServerEnv("postgresql://u:p@127.0.0.1:5433/db"), {});
+  assert.deepEqual(disposableServerEnv(undefined), {});
+});
+
+test("isAllowedDbHost: the localhost trio plus exactly the harness's TEST_DB_HOST", () => {
+  for (const host of ["localhost", "127.0.0.1", "::1"])
+    assert.equal(isAllowedDbHost(host, {}), true, host);
+  // Without TEST_DB_HOST every other name is refused, TEST_DB_HOST set admits
+  // only that one host, and an empty TEST_DB_HOST is not a wildcard.
+  assert.equal(isAllowedDbHost("postgres", {}), false);
+  assert.equal(isAllowedDbHost("postgres", { TEST_DB_HOST: "postgres" }), true);
+  assert.equal(isAllowedDbHost("db.example.com", { TEST_DB_HOST: "postgres" }), false);
+  assert.equal(isAllowedDbHost("", { TEST_DB_HOST: "postgres" }), false);
 });

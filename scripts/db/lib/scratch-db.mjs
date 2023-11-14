@@ -21,11 +21,10 @@
  * database from before the mark existed is adopted by a person at a terminal
  * with `pnpm db:worktree --adopt`.
  */
-import { withDatabase } from "./local-db-name.mjs";
+import { isAllowedDbHost, withDatabase } from "./local-db-name.mjs";
 import { pgConnectionString } from "./migration-state.mjs";
 
 const SCRATCH_RE = /^knowledge_base_(check|test)_[a-z0-9]{6,32}(_shadow)?$/;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 const LOCAL_RE = /^(knowledge_base_wt_[0-9a-f]{10}|[a-z_][a-z0-9_]{0,40})(_shadow)?$/;
 
 /** The comment that marks a database this tooling created as disposable. */
@@ -94,9 +93,13 @@ export async function removeDatabase(client, name, guard) {
   }
   // Defense in depth behind scripts/assert-local-database.sh: judge the host
   // the driver ACTUALLY connected to (pg resolves `?host=`/`?port=` overrides
-  // into client.host/port), not the URL text.
-  if (guard.kind === "local" && !LOCAL_HOSTS.has(String(client.host ?? ""))) {
-    throw new Error(`refusing to remove database ${name}: connection is not to localhost`);
+  // into client.host/port), not the URL text. Same host rule as the guard:
+  // the localhost trio, plus the ONE disposable test-harness server
+  // ($TEST_DB_HOST, `pnpm db:test-migrations --server-url`).
+  if (guard.kind === "local" && !isAllowedDbHost(String(client.host ?? ""))) {
+    throw new Error(
+      `refusing to remove database ${name}: connection is not to an allowed local host`,
+    );
   }
   if (!(await databaseExists(client, name))) return false;
   if (guard.kind === "local" && !(await isMarkedLocal(client, name))) {

@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { ENV_PATH, resolveDatabaseUrl } from "./lib/local.mjs";
 import {
   describeUrl,
-  isLocalHost,
+  isAllowedDbHost,
   localDatabaseNames,
   withDatabase,
 } from "./lib/local-db-name.mjs";
@@ -128,7 +128,11 @@ async function main() {
   }
   const current = resolveDatabaseUrl() ?? DEV_DEFAULT;
   const { host, port } = describeUrl(current);
-  if (!isLocalHost(host)) {
+  // Same host rule as scripts/assert-local-database.sh (which runs right after
+  // and is the enforcing authority): the localhost trio, plus the ONE
+  // disposable test-harness server the migration-test harness names in
+  // $TEST_DB_HOST (`pnpm db:test-migrations --server-url`).
+  if (!isAllowedDbHost(host)) {
     console.error(
       `FATAL: DATABASE_URL points at host ${host}, not a local Postgres. db:worktree only provisions localhost databases.`,
     );
