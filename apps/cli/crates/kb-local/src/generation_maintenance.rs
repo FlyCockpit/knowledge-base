@@ -9,7 +9,7 @@ use crate::generations::{
 };
 use crate::{Store, StoreError, locks, paths, state};
 use kb_client::types::*;
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs::OpenOptions;
 use std::time::Duration;
 
@@ -110,6 +110,71 @@ impl Store {
                         }
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+    /// One-time page-metadata rebuild sweep (Phase 1): an ACTIVE KB whose
+    /// active generation's documents lack the stored `kind` metadata (written
+    /// before this version) gets one vector-reusing rebuild scheduled at
+    /// open, exactly like a model change (desired epoch + 1 and a new
+    /// generation). Bounded by the live-KB keyset walk; a KB already
+    /// carrying a pending desired generation is left alone, and the
+    /// metadata is read from the KB's own active index file so nothing is
+    /// rewritten when every document already carries it.
+    pub(crate) fn schedule_kind_rebuilds(&self) -> Result<(), StoreError> {
+        let mut after = None;
+        loop {
+            let rows = self.live_kbs_after(after.as_deref())?;
+            if rows.is_empty() {
+                break;
+            }
+            for k in rows {
+                after = Some(k.id.to_string());
+                if k.state != crate::KbState::Active {
+                    continue;
+                }
+                // A desired generation still pending/building carries the
+                // metadata when it activates; never schedule a second one.
+                if k.active_generation_id.is_none()
+                    || self.conn.query_row(
+                        "SELECT active_generation_id IS NULL OR active_generation_id<>desired_generation_id FROM kbs WHERE id=?1",
+                        [k.id.as_str()],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                    continue;
+                }
+                let active = k.active_generation_id.as_ref().expect("checked above");
+                let path = self.paths.index_file(&k.id, active);
+                if self.paths.check_no_follow(&path).is_err() || !path.is_file() {
+                    continue;
+                }
+                // The active file may be mid-replacement or unreadable: an
+                // unopenable/unreadable file is skipped (the usual loss and
+                // recovery paths already handle it) and the sweep is retried
+                // at next open.
+                let conn = Connection::open_with_flags(
+                    &path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                );
+                let Ok(conn) = conn else { continue };
+                let missing = conn.query_row(
+                    "SELECT count(*) FROM documents WHERE json_type(metadata_json,'$.kind') IS NULL",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                );
+                let Ok(missing) = missing else { continue };
+                drop(conn);
+                if missing == 0 {
+                    continue;
+                }
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute(
+                    "UPDATE kbs SET index_rebuild_required=1,desired_epoch=desired_epoch+1 WHERE id=?1 AND state='ACTIVE'",
+                    [k.id.as_str()],
+                )?;
+                self.enqueue_generation(&k.id, &state::new_uuid_v4()?)?;
+                tx.commit()?;
             }
         }
         Ok(())

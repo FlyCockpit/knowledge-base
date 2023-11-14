@@ -779,6 +779,18 @@ pub struct CitationSpan {
     pub end_byte: u64,
 }
 
+/// The optional page-kind filter of the search inputs (`kind` on the wire).
+pub type PageKindFilter = PageKind;
+
+/// The page kind a citation hit carries (`PageKind` on the wire, distinct from any
+/// catalog/authoring kind).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageKind {
+    Guide,
+    Code,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CitationHit {
@@ -793,6 +805,16 @@ pub struct CitationHit {
     pub chunk_index: u64,
     pub span: CitationSpan,
     pub snippet: String,
+    /// The page's display title from the index metadata; absent on an older
+    /// server (mixed-version clients render the path instead).
+    #[serde(default)]
+    pub display_title: Option<String>,
+    /// The page's kind ("guide" | "code"); absent or null for a legacy page.
+    #[serde(default, deserialize_with = "nullable")]
+    pub kind: Option<PageKind>,
+    /// Bounded section breadcrumb (at most 3 heading titles); absent on an older server.
+    #[serde(default)]
+    pub section: Vec<String>,
     #[serde(with = "js_number")]
     pub score: f64,
     pub mode: SearchMode,
@@ -1159,16 +1181,18 @@ tool_structs! {
     DocumentsGetInput { kb_id: req KbId, rev: opt Sha, path: req KbPath }
     SearchInput {
         kb_id: req KbId, query: req String, limit: opt u64, path_prefix: opt KbPathPrefix,
-        document_id: opt String,
+        document_id: opt String, kind: opt PageKindFilter,
     }
     SearchOutput {
         results: req Vec<CitationHit>, generation_id: req KbId, freshness: req Freshness,
         indexed_commit_sha: null Sha, head_sha: req Sha, index_notices: req Vec<IndexNotice>,
     }
-    SearchAllInput { query: req String, kb_ids: opt Vec<KbId>, limit_per_base: opt u64 }
+    SearchAllInput {
+        query: req String, kb_ids: opt Vec<KbId>, limit_per_base: opt u64, kind: opt PageKindFilter,
+    }
     StructuredSearchInput {
         kb_id: req KbId, limit: opt u64, cursor: cursor String, query: opt String,
-        r#type: opt String, title: opt String, tags: opt Vec<String>,
+        kind: opt PageKindFilter, r#type: opt String, title: opt String, tags: opt Vec<String>,
         timestamp: opt TimestampRange, structured: opt Vec<StructuredCondition>,
     }
     StructuredSearchOutput {

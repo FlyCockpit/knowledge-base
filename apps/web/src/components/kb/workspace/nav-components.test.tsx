@@ -1,6 +1,6 @@
 import enKb from "@knowledge-base/locales/src/en-US/kb.json";
 import esKb from "@knowledge-base/locales/src/es-MX/kb.json";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
@@ -11,7 +11,7 @@ import { documentOutline } from "@/lib/kb-workspace/outline";
 import { renderWithTestRouter } from "@/lib/router-test-utils";
 
 import { OutlineList, OutlinePanel } from "./outline-panel";
-import { SidebarHits, SidebarSearch } from "./sidebar-search";
+import { SidebarHits, SidebarSearch, sidebarSearchInput } from "./sidebar-search";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 
 const i18n = createInstance();
@@ -76,6 +76,9 @@ const hit = (path: string, semantic: number | null, keyword = false): CitationHi
     snippet: "Flour and water make a gluten network.",
     span: { startByte: 0, endByte: 10, startToken: 0, endToken: 5 },
     score: 0.5,
+    displayTitle: null,
+    kind: null,
+    section: [],
     relevance: { semantic, semanticRank: 1, keyword, keywordRank: keyword ? 1 : null },
   }) as unknown as CitationHitLike;
 
@@ -214,5 +217,55 @@ describe("workspace sidebar", () => {
     expect(html).toContain('data-view="activity"');
     expect(html).toContain(enKb.workspace.sidebar.activity);
     expect(html).not.toMatch(/hidden=""><p>ACTIVITY<\/p>/);
+  });
+});
+
+describe("sidebar kind filter and hit labels", () => {
+  it("forwards the kind filter only when one is chosen", () => {
+    expect(sidebarSearchInput("kb1", "sourdough", "")).toEqual({ kbId: "kb1", query: "sourdough" });
+    expect(sidebarSearchInput("kb1", "sourdough", "guide")).toEqual({
+      kbId: "kb1",
+      query: "sourdough",
+      kind: "guide",
+    });
+    expect(sidebarSearchInput("kb1", "  ", "code")).toBe(skipToken);
+  });
+  it("shows the page title, kind pill and a one-line section next to the band", () => {
+    const html = render(
+      <SidebarHits
+        lang="en-US"
+        kbId="kb1"
+        hits={[
+          {
+            ...hit("bread/sourdough.md", 0.7, true),
+            displayTitle: "Sourdough starter",
+            kind: "guide",
+            section: ["Feeding", "Rhythm"],
+          },
+        ]}
+        calibration="embeddinggemma-2-q8_0"
+        query="flour gluten"
+        onOpen={noop}
+      />,
+    );
+    expect(html).toContain("Sourdough starter");
+    expect(html).toContain(enKb.search.kind.guide);
+    expect(html).toContain('data-testid="workspace-search-kind"');
+    expect(html).toContain("Feeding › Rhythm");
+  });
+  it("falls back to the basename and omits empty labels for a legacy page", () => {
+    const html = render(
+      <SidebarHits
+        lang="en-US"
+        kbId="kb1"
+        hits={[hit("bread/ciabatta.md", 0.7, true)]}
+        calibration="embeddinggemma-2-q8_0"
+        query="flour"
+        onOpen={noop}
+      />,
+    );
+    expect(html).toContain("ciabatta.md");
+    expect(html).not.toContain('data-testid="workspace-search-kind"');
+    expect(html).not.toContain("undefined");
   });
 });

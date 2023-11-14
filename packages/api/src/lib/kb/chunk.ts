@@ -44,6 +44,65 @@ export function citationSnippet(text: string): string {
 }
 
 export type SourceChunk = { chunkIndex: number; span: SourceSpan; text: string; snippet: string };
+/** A body heading: `b`yte offset of its line, ATX `l`evel 1-6, redacted `t`ext. */
+export type BodyHeading = { b: number; l: number; t: string };
+/** Longest heading text, in Unicode scalars (longer headings are cut, not dropped). */
+export const BODY_HEADING_MAX_SCALARS = 120;
+/** Most headings persisted per document; the scan stops there (linear, bounded). */
+export const BODY_HEADINGS_MAX = 512;
+
+/**
+ * Bounded scan of the document's ATX level 1-6 headings outside fenced code
+ * (fence tracking exactly like `extractTableRows`), in source order with their
+ * line-start byte offsets. Heading text is cut to `BODY_HEADING_MAX_SCALARS`
+ * scalars; the stored values are redacted with the rest of the document
+ * metadata. Linear: no backtracking regex, at most one pass.
+ */
+export function bodyHeadings(body: string): BodyHeading[] {
+  const headings: BodyHeading[] = [];
+  let fence: string | null = null;
+  let byte = 0;
+  for (const match of body.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
+    const line = match[0];
+    if (!line.length) continue;
+    const startByte = byte;
+    byte += Buffer.byteLength(line);
+    const text = line.replace(/[\r\n]+$/, "");
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(text);
+    if (fence) {
+      if (open && open[1]![0] === fence[0] && open[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    if (open) {
+      fence = open[1]!;
+      continue;
+    }
+    const atx = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(text);
+    if (!atx) continue;
+    let label = atx[2] ?? "";
+    // An optional closing sequence: trailing `#`s alone, or after a space.
+    // A linear scan: the equivalent regex backtracks quadratically on long lines.
+    let end = label.length;
+    while (end > 0 && label[end - 1] === "#") end--;
+    if (end === 0) label = "";
+    else if (end < label.length && (label[end - 1] === " " || label[end - 1] === "\t"))
+      label = label.slice(0, end);
+    label = label.trim();
+    if (!label) continue;
+    const scalars = Array.from(label);
+    headings.push({
+      b: startByte,
+      l: atx[1]!.length,
+      t:
+        scalars.length <= BODY_HEADING_MAX_SCALARS
+          ? label
+          : `${scalars.slice(0, BODY_HEADING_MAX_SCALARS - 1).join("")}…`,
+    });
+    if (headings.length === BODY_HEADINGS_MAX) break;
+  }
+  return headings;
+}
+
 export type ChunkedBody = {
   state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED";
   originalWindowCount: number;

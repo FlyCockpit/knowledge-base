@@ -156,6 +156,7 @@ impl Store {
                             limit: Some(limit),
                             path_prefix: None,
                             document_id: None,
+                            kind: input.kind,
                         };
                         run_ref(one, kb).await
                     };

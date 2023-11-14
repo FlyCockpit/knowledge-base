@@ -1,13 +1,16 @@
 /** Test support: deterministic index files built through the real writer. Never imported by app code. */
 
+import { CHUNK_OVERLAP, CHUNK_WORDS, sourceTokens } from "../chunk";
 import retrieval from "../fixtures/retrieval-quality.json" with { type: "json" };
-import { fuseReciprocalRanks } from "../rrf";
+import { fusePageReciprocalRanks, fuseReciprocalRanks, suppressNearDuplicates } from "../rrf";
+import { kindOfBody } from "../structured";
 import {
   calibrationIds,
   generationFilePath,
   type IndexedRow,
   type IndexQuantization,
   int8Scale,
+  isIdentifierQuery,
   unitVector,
 } from "./format";
 import { configureIndexReader, createIndexReaderPool, type IndexReaderPool } from "./pool";
@@ -280,6 +283,246 @@ export type RetrievalScore = {
 };
 const retrievalPaths = () => Object.keys(retrieval.documents).sort();
 
+/**
+ * The additive multi-chunk section of the shared corpus (CLI twin
+ * `tests/support/retrieval.rs`): real multi-chunk documents with a frozen
+ * per-chunk vector ranking per query.
+ */
+export const multiChunkCorpus = retrieval.multiChunk as {
+  documents: Record<string, string>;
+  chunkRanking: Record<string, string[]>;
+  queries: Array<{ query: string; accept: string[] }>;
+  exactCode: Array<{ query: string; target: string }>;
+  expectedOrder: Record<string, string[]>;
+  description: string;
+};
+
+const multiChunkPaths = () => Object.keys(multiChunkCorpus.documents).sort();
+
+/**
+ * The real chunker's 400-word windows with an 80-word step over whitespace
+ * tokens (CLI `chunk_body`): the fixture documents are token-aligned to it,
+ * so the replay embedder can map a stored chunk text back to its
+ * `path#chunkIndex` ranking key without an index-format change.
+ */
+export function multiChunkWindows(text: string): string[] {
+  const tokens = text.split(/\s+/).filter((token) => token.length > 0);
+  const windows: string[] = [];
+  for (let start = 0; ; start += CHUNK_WORDS - CHUNK_OVERLAP) {
+    const end = Math.min(start + CHUNK_WORDS, tokens.length);
+    windows.push(tokens.slice(start, end).join(" "));
+    if (end === tokens.length) return windows;
+  }
+}
+
+/**
+ * Source byte spans of the same windows, derived from the production
+ * tokenizer (`sourceTokens`, as `chunkBody` does): a window's span runs from
+ * its first token's start byte to its last token's end byte. Never search
+ * the source for the window text — windows are whitespace-normalized, so a
+ * verbatim `indexOf` misses across newlines and yields bogus spans.
+ */
+export function multiChunkSpans(text: string): Array<{ startByte: number; endByte: number }> {
+  const tokens = sourceTokens(text);
+  if (tokens.length === 0) return [{ startByte: 0, endByte: 0 }];
+  const spans: Array<{ startByte: number; endByte: number }> = [];
+  for (let start = 0; ; start += CHUNK_WORDS - CHUNK_OVERLAP) {
+    const end = Math.min(start + CHUNK_WORDS, tokens.length);
+    spans.push({ startByte: tokens[start]!.startByte, endByte: tokens[end - 1]!.endByte });
+    if (end === tokens.length) return spans;
+  }
+}
+
+/** Maps `path#chunkIndex` to the one-hot weight the recorded rank gives it. */
+function multiChunkWeights(): Record<string, Map<string, number>> {
+  const pages = multiChunkPaths().length;
+  const weights: Record<string, Map<string, number>> = {};
+  for (const [query, ranking] of Object.entries(multiChunkCorpus.chunkRanking)) {
+    const map = new Map<string, number>();
+    ranking.forEach((key, rank) => {
+      map.set(key, pages - rank);
+    });
+    weights[query] = map;
+  }
+  return weights;
+}
+
+/** One-hot chunk vector: with `replayMultiChunkQueryVector`, cosine order is the recorded order. */
+export function replayMultiChunkChunkVector(key: string): number[] {
+  const weights = multiChunkWeights();
+  if (!Object.values(weights).some((map) => map.has(key)))
+    throw new Error(`no multi-chunk ranking contains ${key}`);
+  const at = key.indexOf("#");
+  if (at < 0) throw new Error(`not a chunk key: ${key}`);
+  const keyPath = key.slice(0, at);
+  const keyIndex = Number(key.slice(at + 1));
+  return multiChunkPaths().flatMap((path) => {
+    const chunks = multiChunkWindows(multiChunkCorpus.documents[path]!).length;
+    return Array.from({ length: chunks }, (_, chunkIndex) =>
+      path === keyPath && chunkIndex === keyIndex ? 1 : 0,
+    );
+  });
+}
+
+/** Query vector weighted by the recorded per-chunk rank (see `replayMultiChunkChunkVector`). */
+export function replayMultiChunkQueryVector(query: string): number[] {
+  const weights = multiChunkWeights();
+  const ranking = weights[query];
+  if (!ranking) throw new Error(`no recorded multi-chunk ranking: ${query}`);
+  return multiChunkPaths().flatMap((path) => {
+    const chunks = multiChunkWindows(multiChunkCorpus.documents[path]!).length;
+    return Array.from(
+      { length: chunks },
+      (_, chunkIndex) => ranking.get(`${path}#${chunkIndex}`) ?? 0,
+    );
+  });
+}
+
+/** Multi-chunk counters; `orderMismatches` is empty only for a green lane. */
+export type MultiChunkScore = {
+  /** Guide queries with an accepted guide page inside the top 3. */
+  guideTop3: number;
+  /** Exact code queries ranking their code page first (hybrid AND lexical). */
+  exactHit1: number;
+  /** Guide queries with at most one hit per page in the default top 10. */
+  uniquePages: number;
+  /** Human-readable order diffs against `expectedOrder`. */
+  orderMismatches: string[];
+};
+
+export type MultiChunkVectors = {
+  dimensions: number;
+  /** Quantization of the vector file the hybrid case fuses (default binary_int8_rescore). */
+  quantization?: IndexQuantization;
+  chunk: (path: string, text: string) => Promise<number[]>;
+  query: (query: string) => Promise<number[]>;
+};
+
+/**
+ * Builds the multi-chunk corpus through the real writer and runs every
+ * query through the real hybrid read task and fusion. Same counters and
+ * order checks as the Rust lane; red until the page-level ranking lands.
+ */
+export async function scoreRetrievalMulti(
+  indexDir: string,
+  vectors: MultiChunkVectors | null,
+): Promise<MultiChunkScore> {
+  const paths = multiChunkPaths();
+  const texts = multiChunkCorpus.documents;
+  const windows = new Map(paths.map((path) => [path, multiChunkWindows(texts[path]!)]));
+  const total = [...windows.values()].reduce((n, list) => n + list.length, 0);
+  if (total !== Object.values(multiChunkCorpus.chunkRanking)[0]!.length)
+    throw new Error(`chunker drift: ${total} windows`);
+  const stored: number[][] = [];
+  if (vectors)
+    for (const path of paths)
+      for (const text of windows.get(path)!) stored.push(await vectors.chunk(path, text));
+  const built = await buildTestIndex({
+    indexDir,
+    documents: paths.map((path) => ({
+      path,
+      chunks: windows.get(path)!,
+      // Real source spans from the production tokenizer (see multiChunkSpans):
+      // the corpus documents are the chunker's input, so a window's byte
+      // span is its first-to-last token range in the source. Loud on drift
+      // instead of writing the bogus spans a text search would produce.
+      spans: multiChunkSpans(texts[path]!).map((span, chunkIndex, all) => {
+        const total = Buffer.byteLength(texts[path]!);
+        const prior = all[chunkIndex - 1];
+        if (
+          span.startByte < 0 ||
+          span.endByte > total ||
+          span.startByte >= span.endByte ||
+          (prior !== undefined && span.startByte <= prior.startByte)
+        )
+          throw new Error(`invalid span ${JSON.stringify(span)} in ${path} chunk ${chunkIndex}`);
+        return span;
+      }),
+    })),
+    ...(vectors
+      ? {
+          dimensions: vectors.dimensions,
+          ...(vectors.quantization ? { quantization: vectors.quantization } : {}),
+          vectorFor: (id: number) => stored[id - 1]!,
+        }
+      : { lexical: true }),
+  });
+  const handle = openIndexReadOnly(indexDir, built.expected);
+  const score: MultiChunkScore = {
+    guideTop3: 0,
+    exactHit1: 0,
+    uniquePages: 0,
+    orderMismatches: [],
+  };
+  try {
+    // Page kinds come from the same body-ratio fallback the writer stores (kindOfBody over the
+    // fixture source), so the harness exercises the production metadata path.
+    const kindByPath = new Map(
+      paths.map((path) => [path, kindOfBody(texts[path]!) as "guide" | "code" | null]),
+    );
+    const textsByPath = new Map(paths.map((path) => [path, windows.get(path)!.join("\n")]));
+    const fused = async (query: string, vector: number[] | null) => {
+      const arms = readHybridTask(
+        handle,
+        {
+          pathPrefix: null,
+          documentId: null,
+          filters: null,
+          text: query,
+          vector,
+          exactPath: null,
+          kindFilter: null,
+          guideReserved: 0,
+        },
+        NO_STOP,
+      );
+      // The production page-level pipeline: fuse by page, then suppress near-duplicates, on the
+      // full bounded candidate list. Identifier queries skip suppression (exact-code counter-test
+      // lanes call the same fusion with identifier = true through their query text).
+      const identifier = isIdentifierQuery(query);
+      const pageFused = fusePageReciprocalRanks(
+        vector ? [arms.vector, arms.fts] : [arms.fts],
+        kindByPath,
+        identifier,
+      );
+      return suppressNearDuplicates(pageFused, textsByPath, kindByPath, identifier);
+    };
+    const note = (label: string, order: string[]) =>
+      score.orderMismatches.push(`${label}: ${order.slice(0, 6).join(" | ")}`);
+    const uniqueInTop10 = (order: string[]) => {
+      const collapsed = order.slice(0, 10).filter((p, at, list) => list[at - 1] !== p);
+      return new Set(collapsed).size === collapsed.length;
+    };
+    for (const { query, accept } of multiChunkCorpus.queries) {
+      const order = (await fused(query, vectors ? await vectors.query(query) : null)).map(
+        (h) => h.path,
+      );
+      const expected = multiChunkCorpus.expectedOrder[query];
+      if (expected && JSON.stringify(order) !== JSON.stringify(expected))
+        note(`${query} (hybrid)`, order);
+      if (order.slice(0, 3).some((path) => accept.includes(path))) score.guideTop3 += 1;
+      if (uniqueInTop10(order)) score.uniquePages += 1;
+    }
+    for (const { query, target } of multiChunkCorpus.exactCode) {
+      const lanes: Array<[string, number[] | null]> = vectors
+        ? [
+            ["hybrid", await vectors.query(query)],
+            ["lexical", null],
+          ]
+        : [["lexical", null]];
+      for (const [lane, vector] of lanes) {
+        const order = (await fused(query, vector)).map((h) => h.path);
+        if (order[0] !== target) note(`${query} (${lane}) first != ${target}`, order);
+        else score.exactHit1 += 1;
+        if (!uniqueInTop10(order)) note(`${query} (${lane}) duplicate page in top 10`, order);
+      }
+    }
+  } finally {
+    closeIndexHandle(handle);
+  }
+  return score;
+}
+
 /** One-hot document vector: with `replayQueryVector`, cosine order is the recorded order. */
 export function replayDocumentVector(path: string): number[] {
   const paths = retrievalPaths();
@@ -332,7 +575,16 @@ export async function scoreRetrieval(
       const vector = vectors ? await vectors.query(query) : null;
       const arms = readHybridTask(
         handle,
-        { pathPrefix: null, documentId: null, filters: null, text: query, vector },
+        {
+          pathPrefix: null,
+          documentId: null,
+          filters: null,
+          text: query,
+          vector,
+          exactPath: null,
+          kindFilter: null,
+          guideReserved: 0,
+        },
         NO_STOP,
       );
       const got = fuseReciprocalRanks(vector ? [arms.vector, arms.fts] : [arms.fts])

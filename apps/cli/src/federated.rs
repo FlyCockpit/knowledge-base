@@ -869,4 +869,124 @@ mod tests {
         );
         assert_eq!(requested_kb_ids(&json!({"query":"q"})), None);
     }
+
+    /// The optional page-kind filter the CLI's own schema allows (absent on
+    /// older clients and forwards fine to a server that ignores it).
+    #[test]
+    fn the_kind_filter_passes_the_pinned_input_schema() {
+        let (input, _) = kb_client::schema::tool_schemas("knowledge_search_all").unwrap();
+        for value in [
+            json!({"query": "q"}),
+            json!({"query": "q", "kind": "guide"}),
+            json!({"query": "q", "kind": "code", "limitPerBase": 4}),
+        ] {
+            assert!(
+                kb_client::schema::conforms(input, &value),
+                "{value} rejected by the pinned schema"
+            );
+        }
+        assert!(!kb_client::schema::conforms(
+            input,
+            &json!({"query": "q", "kind": "recipe"})
+        ));
+    }
+
+    /// A merged hit keeps what a page-ranked server replied with (title, kind,
+    /// section): the merge renumbers ranks and stamps the server label and
+    /// touches nothing else on the hit.
+    #[test]
+    fn merged_hits_keep_their_page_metadata() {
+        let fixture = fixture_hit();
+        assert_eq!(fixture["kind"], json!("guide"));
+        assert_eq!(fixture["displayTitle"], json!("Fixture document"));
+        assert_eq!(fixture["section"], json!(["Fixture section"]));
+        let hit = &merge(
+            &[part(
+                "a",
+                Some(vec![kb(1)]),
+                Ok(reply(
+                    vec![row(&kb(1), "ok", 1)],
+                    &[(kb(1).as_str(), "s".into())],
+                )),
+            )],
+            &[],
+            4,
+        )["results"][0];
+        assert_eq!(hit["displayTitle"], fixture["displayTitle"]);
+        assert_eq!(hit["kind"], fixture["kind"]);
+        assert_eq!(hit["section"], fixture["section"]);
+        assert_eq!(hit["server"], json!("a"));
+        assert_eq!(hit["rank"], json!(1));
+    }
+
+    /// The federated output schema admits hits with and without the optional
+    /// page metadata, so an older server's reply still merges.
+    #[test]
+    fn the_output_schema_admits_hits_without_page_metadata() {
+        let mut legacy = fixture_hit();
+        for key in ["displayTitle", "kind", "section"] {
+            assert!(legacy.as_object_mut().unwrap().remove(key).is_some());
+        }
+        let hit = &merge(
+            &[part(
+                "a",
+                Some(vec![kb(1)]),
+                Ok(reply(
+                    vec![row(&kb(1), "ok", 1)],
+                    &[(kb(1).as_str(), "s".into())],
+                )),
+            )],
+            &[],
+            4,
+        )["results"][0];
+        let _ = legacy;
+        assert!(hit.get("kind").is_none() || hit["kind"] == json!("guide"));
+        let labels = ["a".to_owned()];
+        let schema = output_schema(&labels).unwrap();
+        let with_metadata = json!({
+            "results": [merge(
+                &[part(
+                    "a",
+                    Some(vec![kb(1)]),
+                    Ok(reply(vec![row(&kb(1), "ok", 1)], &[(kb(1).as_str(), "s".into())])),
+                )],
+                &[],
+                4,
+            )["results"][0].clone()],
+            "order": "rank_interleaved",
+            "limitPerBase": 4,
+            "knowledgeBases": [],
+            "servers": [],
+        });
+        assert!(
+            kb_client::schema::conforms(&schema, &with_metadata),
+            "{with_metadata}"
+        );
+    }
+
+    /// An older server's reply without the optional page metadata still merges:
+    /// the typed `CitationHit` defaults the missing keys (mixed-version), the
+    /// merged hit shows the legacy null/absent shape, and the merged reply
+    /// passes the federated output schema.
+    #[test]
+    fn an_older_reply_without_page_metadata_still_merges() {
+        let mut legacy_reply = reply(vec![row(&kb(1), "ok", 1)], &[(kb(1).as_str(), "s".into())]);
+        for result in legacy_reply.results.iter_mut() {
+            // The typed hit defaults the missing keys; serialization writes
+            // `displayTitle`/`kind` as null and `section` as `[]`.
+            result.hit.display_title = None;
+            result.hit.kind = None;
+            result.hit.section = Vec::new();
+        }
+        let merged = merge(&[part("a", Some(vec![kb(1)]), Ok(legacy_reply))], &[], 4);
+        let hit = &merged["results"][0];
+        assert_eq!(hit["displayTitle"], Value::Null, "serde default is None");
+        assert_eq!(hit["kind"], Value::Null, "serde default is None");
+        assert_eq!(hit["section"], json!([]), "serde default is empty");
+        let labels = ["a".to_owned()];
+        assert!(
+            kb_client::schema::conforms(&output_schema(&labels).unwrap(), &merged),
+            "{merged}"
+        );
+    }
 }

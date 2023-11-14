@@ -97,6 +97,9 @@ const hit = (path: string, rowIndex: number): IndexCitationRow => ({
   snippet: "alpha beta",
   documentCitations: [],
   assetRefs: [],
+  kind: null,
+  displayTitle: null,
+  section: [],
 });
 const index = vi.hoisted(() => ({
   activeGenerationId: "g".repeat(24) as string | null,

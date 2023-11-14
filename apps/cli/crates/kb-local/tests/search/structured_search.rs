@@ -189,10 +189,10 @@ async fn shared_filter_and_hybrid_corpus_executes_sqlite() {
     ready(&f).await;
     for kind in ["structured", "hybrid"] {
         for case in v[kind].as_array().expect("valid fixture") {
-            let out = f
-                .filter(case["input"].clone())
-                .await
-                .expect("valid fixture");
+            let out = match f.filter(case["input"].clone()).await {
+                Ok(out) => out,
+                Err(e) => panic!("valid fixture {}: {e:?}", case["name"]),
+            };
             check::<StructuredSearch>(&out);
             assert!(out.next_cursor.is_none());
             let actual=out.items.iter().map(|h|json!({"path":h.path,"chunkIndex":h.chunk_index,"matchedRow":h.matched_row})).collect::<Vec<_>>();

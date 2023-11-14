@@ -26,7 +26,7 @@ import {
   withQueryEmbedding,
 } from "./query-embedding";
 import { prepareEmbeddingQuery } from "./redact-for-embed";
-import type { FusedChunk } from "./rrf";
+import { type FusedChunk, RANKING_POLICY_VERSION } from "./rrf";
 import {
   type ArmSource,
   beginIndexRead,
@@ -125,6 +125,7 @@ export function normalizeStructuredQuery(raw: StructuredSearchInput) {
     query: input.query ?? null,
     filters: normalizeStructuredFilters(input),
     raw: requestFilters(input),
+    kind: input.kind ?? null,
   };
 }
 
@@ -150,12 +151,25 @@ function cursorBinding(
   mode: Mode,
   query: string | null,
   filters: NormalizedStructuredFilters,
+  kind: "guide" | "code" | null = null,
 ) {
   const row = filters.row ? Object.entries(filters.row).sort(([a], [b]) => (a < b ? -1 : 1)) : null;
   return {
     actorKey: actorKeyFor(actor.principal),
     kbId,
-    filterHash: stableFilterHash({ v: 1, op: "structured_search", mode, query, ...filters, row }),
+    // The ranking policy version and kind filter are part of the page order a cursor pages
+    // through: a deploy that changes the policy (or a different kind filter) refuses the stale
+    // cursor cleanly (INVALID_CURSOR) instead of silently paging a differently-ranked order.
+    filterHash: stableFilterHash({
+      v: 1,
+      op: "structured_search",
+      mode,
+      query,
+      kind,
+      rankingPolicy: RANKING_POLICY_VERSION,
+      ...filters,
+      row,
+    }),
   };
 }
 
@@ -166,8 +180,9 @@ export function structuredCursorBinding(
   mode: Mode,
   query: string | null,
   filters: StructuredFilters,
+  kind: "guide" | "code" | null = null,
 ) {
-  return cursorBinding(actor, kbId, mode, query, normalizeStructuredFilters(filters));
+  return cursorBinding(actor, kbId, mode, query, normalizeStructuredFilters(filters), kind);
 }
 
 function readCursor(
@@ -431,11 +446,11 @@ export async function structuredSearchKnowledgeBase(
     ...options,
     deadlineAt: Math.min(options.deadlineAt ?? Infinity, Date.now() + QUERY_DEADLINE_MS),
   };
-  const { input, query, filters, raw: rawFilters } = normalizeStructuredQuery(raw);
+  const { input, query, filters, raw: rawFilters, kind } = normalizeStructuredQuery(raw);
   const mode: Mode = query === null ? "structured" : "hybrid";
   const text = query === null ? null : prepareEmbeddingQuery(query);
   const limit = input.limit ?? STRUCTURED_PAGE_DEFAULT;
-  const binding = cursorBinding(actor, input.kbId, mode, query, filters);
+  const binding = cursorBinding(actor, input.kbId, mode, query, filters, kind);
   const pin = input.cursor ? readCursor(options.cursorSigner, input.cursor, binding) : null;
   if (query === null || text === null) {
     return retryOnceOnMissingFile(() =>
@@ -464,7 +479,7 @@ export async function structuredSearchKnowledgeBase(
     const read = await hybridArms(
       options,
       leased,
-      { kbId: input.kbId, text, limit, pathPrefix: null, documentId: null },
+      { kbId: input.kbId, text, limit, pathPrefix: null, documentId: null, kindFilter: kind },
       stop,
       { filters, raw: rawFilters, after },
       drainRead,

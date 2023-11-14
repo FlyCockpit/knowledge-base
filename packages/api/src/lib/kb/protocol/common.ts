@@ -623,6 +623,12 @@ export const CITATION_SNIPPET_MAX_SCALARS = 240;
 /** CONTRACT: snippet is capped at Unicode scalar values, like every bounded string. */
 const citationSnippetSchema = unicodeBoundedString({ max: CITATION_SNIPPET_MAX_SCALARS });
 
+/** The page kind of a hit's document, from the index metadata (null for a legacy page). */
+export const pageKindSchema = z.enum(["guide", "code"]).nullable();
+
+/** A bounded section breadcrumb: at most 3 heading titles, each at most 120 scalars. */
+export const citationSectionSchema = z.array(unicodeBoundedString({ max: 120 })).max(3);
+
 export const citationHitSchema = closed({
   knowledgeBaseId: kbIdSchema,
   knowledgeBaseName: unicodeBoundedString({ min: 1, max: 120 }),
@@ -634,6 +640,12 @@ export const citationHitSchema = closed({
   chunkIndex: safeIntSchema.min(0),
   span: citationSpanSchema,
   snippet: citationSnippetSchema,
+  /** The page's display title from the index metadata (null for a legacy page). */
+  displayTitle: unicodeBoundedString({ max: 256 }).nullable(),
+  /** The page's kind (null for a legacy page whose metadata has none). */
+  kind: pageKindSchema,
+  /** Bounded section breadcrumb of the chunk's position (at most 3 heading titles). */
+  section: citationSectionSchema,
   score: z.number().finite(),
   mode: z.enum(["hybrid", "structured", "lexical"]),
   indexGenerationId: kbIdSchema,

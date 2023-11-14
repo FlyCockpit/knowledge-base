@@ -233,6 +233,12 @@
     "typeLabel": "Tipo",
     "titleLabel": "El título contiene",
     "tagsLabel": "Etiquetas (separadas por comas)",
+    "kindLabel": "Tipo de página",
+    "kind": {
+      "all": "Todo",
+      "guide": "Guía",
+      "code": "Código"
+    },
     "queryInvalid": "Usa texto Unicode válido con un máximo de 1024 caracteres en la consulta.",
     "typeInvalid": "Usa texto Unicode válido con un máximo de 256 caracteres en el tipo.",
     "titleInvalid": "Usa texto Unicode válido con un máximo de 256 caracteres en el título.",

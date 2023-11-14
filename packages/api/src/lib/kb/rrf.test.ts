@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { comparePaths, fuseReciprocalRanks, normalizedRrfScore, RRF_K } from "./rrf";
+import {
+  CODE_PAGE_MULTIPLIER,
+  comparePaths,
+  type FusedChunk,
+  fusePageReciprocalRanks,
+  fuseReciprocalRanks,
+  isPageLevelSearch,
+  normalizedRrfScore,
+  RRF_K,
+  suppressNearDuplicates,
+} from "./rrf";
 
 const k = (path: string, chunkIndex = 0) => ({ path, chunkIndex });
 
@@ -62,5 +72,127 @@ describe("golden search fixture", () => {
     ]).map((hit) => normalizedRrfScore(hit.score, 2));
     expect(fused).toEqual([...fused].sort((a, b) => b - a));
     expect(fused.every((score) => score > 0 && score <= 1)).toBe(true);
+  });
+});
+
+describe("page-level fusion", () => {
+  it("collapses each arm to its pages, re-ranks 1..n and fuses by page", () => {
+    // The guide's chunks 0/1 split across the vector arm; the code page floods it.
+    const fused = fusePageReciprocalRanks(
+      [
+        [k("code/a.ts.md"), k("guide/b.md", 0), k("guide/b.md", 1), k("code/a.ts.md", 1)],
+        [k("guide/b.md", 0), k("code/a.ts.md")],
+      ],
+      new Map([
+        ["code/a.ts.md", "code" as const],
+        ["guide/b.md", "guide" as const],
+      ]),
+      false,
+    );
+    // Page ranks in arm 1 (vector): guide 1, code 2. Arm 2 (fts): code 1, guide 2.
+    // Guide 1/61 + 1/62; code 1/62 + 1/61 — the guide wins the tie by path bytes (guide < code),
+    // with no boost, and the returned chunk is the page's best single-arm chunk (vector rank 1).
+    expect(fused[0]).toEqual({ path: "guide/b.md", chunkIndex: 0, score: 1 / 61 + 1 / 62 });
+    expect(fused[1]!.path).toBe("code/a.ts.md");
+    expect(fused[1]!.chunkIndex).toBe(0);
+  });
+
+  it("multiplies a code page by the gentle penalty and never boosts a guide above 1", () => {
+    const arms = [[k("c.ts.md")]] as const;
+    const kinds = new Map([["c.ts.md", "code" as const]]);
+    const fused = fusePageReciprocalRanks(arms, kinds, false);
+    expect(fused[0]!.score).toBeCloseTo((1 / 61) * CODE_PAGE_MULTIPLIER, 15);
+    // Identifier queries neutralize the multiplier.
+    expect(fusePageReciprocalRanks(arms, kinds, true)[0]!.score).toBe(1 / 61);
+    // A page without stored kind (legacy metadata) is never penalized.
+    expect(fusePageReciprocalRanks(arms, new Map(), false)[0]!.score).toBe(1 / 61);
+    const normalized = normalizedRrfScore(fused[0]!.score, 1);
+    expect(normalized).toBeGreaterThan(0);
+    expect(normalized).toBeLessThanOrEqual(1);
+  });
+
+  it("returns the page's best single-arm chunk, ties preferring the vector arm then chunkIndex", () => {
+    const fused = fusePageReciprocalRanks(
+      [[k("p.md", 3), k("p.md", 1)], [k("p.md", 2)]],
+      new Map(),
+      false,
+    );
+    // Vector arm rank 1 was chunk 3; the fts arm rank 1 was chunk 2. Best single-arm rank is a
+    // tie (both rank 1): the vector arm wins, so chunk 3 is the representative.
+    expect(fused).toEqual([{ path: "p.md", chunkIndex: 3, score: 1 / 61 + 1 / 61 }]);
+    const sameArm = fusePageReciprocalRanks([[k("p.md", 3), k("p.md", 1)]], new Map(), false);
+    // Inside one arm the better (earlier) rank wins; an equal-rank duplicate cannot exist, so
+    // the smaller chunkIndex of the best rank is chunk 3 (its rank-1 position).
+    expect(sameArm).toEqual([{ path: "p.md", chunkIndex: 3, score: 1 / 61 }]);
+  });
+
+  it("keeps chunk-level fusion available for documentId, exact-file and row-filtered searches", () => {
+    expect(isPageLevelSearch({ documentId: null, pathPrefix: null, rowFiltered: false })).toBe(
+      true,
+    );
+    expect(isPageLevelSearch({ documentId: "d1", pathPrefix: null, rowFiltered: false })).toBe(
+      false,
+    );
+    expect(isPageLevelSearch({ documentId: null, pathPrefix: "code/", rowFiltered: false })).toBe(
+      false,
+    );
+    expect(isPageLevelSearch({ documentId: null, pathPrefix: null, rowFiltered: true })).toBe(
+      false,
+    );
+  });
+});
+
+describe("near-duplicate suppression", () => {
+  const hits = (order: string[]): FusedChunk[] =>
+    order.map((path, at) => ({ path, chunkIndex: 0, score: 1 / (61 + at) }));
+
+  it("drops a later page whose 5-word shingles overlap a kept page at least 0.6 of the smaller set", () => {
+    const kept = hits(["a.md", "b.md"]);
+    const texts = new Map([
+      [
+        "a.md",
+        "replace the furnace filter every ninety days because the blower struggles in winter",
+      ],
+      [
+        "b.md",
+        "replace the furnace filter every ninety days because the blower struggles in summer",
+      ],
+    ]);
+    const out = suppressNearDuplicates(kept, texts, new Map(), false);
+    expect(out.map((hit) => hit.path)).toEqual(["a.md"]);
+    // Order independence of the direction: the same pair reversed also collapses to one.
+    const reversed = suppressNearDuplicates(hits(["b.md", "a.md"]), texts, new Map(), false);
+    expect(reversed.map((hit) => hit.path)).toEqual(["b.md"]);
+  });
+
+  it("keeps pages below the overlap threshold and skips suppression for identifier queries", () => {
+    const kept = hits(["a.md", "b.md"]);
+    const texts = new Map([
+      ["a.md", "water tomato plants deeply in the morning sun"],
+      ["b.md", "totally unrelated prose about mountain biking trails today"],
+    ]);
+    expect(suppressNearDuplicates(kept, texts, new Map(), false)).toHaveLength(2);
+    // Two near-identical pages are kept verbatim when the query is an identifier.
+    const near = new Map([
+      ["a.md", "retry the checkout payment with the same card token"],
+      ["b.md", "retry the checkout payment with the same card token now"],
+    ]);
+    expect(suppressNearDuplicates(kept, near, new Map(), true)).toHaveLength(2);
+  });
+
+  it("never lets a code page suppress a guide page", () => {
+    const kept = hits(["code.md", "guide.md"]);
+    const texts = new Map([
+      ["code.md", "export function retryCheckoutPayment with the same idempotency key"],
+      ["guide.md", "export function retryCheckoutPayment with the same idempotency key"],
+    ]);
+    const kinds = new Map([
+      ["code.md", "code" as const],
+      ["guide.md", "guide" as const],
+    ]);
+    expect(suppressNearDuplicates(kept, texts, kinds, false).map((hit) => hit.path)).toEqual([
+      "code.md",
+      "guide.md",
+    ]);
   });
 });

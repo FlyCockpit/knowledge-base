@@ -9,6 +9,7 @@ import { type CitationHit, type CitationSourceRow, projectCitationHit } from "./
 import { IndexFileMissingError, KbDomainError } from "./errors";
 import type { IndexActor } from "./generations";
 import { gitReadOptions, kbBareRepoPath, runGitAsync } from "./git-read";
+import { isIdentifierQuery } from "./index-file/format";
 import { getIndexReader } from "./index-file/pool";
 import type { HybridTaskResult, IndexCitationRow } from "./index-file/reader";
 import { servedFreshness } from "./index-status";
@@ -25,7 +26,15 @@ import {
   withQueryEmbedding,
 } from "./query-embedding";
 import { prepareEmbeddingQuery } from "./redact-for-embed";
-import { type FusedChunk, fuseReciprocalRanks, normalizedRrfScore } from "./rrf";
+import {
+  type FusedChunk,
+  fusePageReciprocalRanks,
+  fuseReciprocalRanks,
+  GUIDE_CANDIDATES_PER_ARM,
+  isPageLevelSearch,
+  normalizedRrfScore,
+  suppressNearDuplicates,
+} from "./rrf";
 import type { NormalizedStructuredFilters, StructuredFilters } from "./structured";
 
 export const SEARCH_DEFAULT_LIMIT = 6;
@@ -64,7 +73,12 @@ function unavailable(): KbDomainError {
   return new KbDomainError("INDEX_UNAVAILABLE", "Index unavailable");
 }
 
-type Filters = { pathPrefix: string | null; documentId: string | null };
+type Filters = {
+  pathPrefix: string | null;
+  documentId: string | null;
+  /** Optional page-kind filter ("guide" | "code"); null/undefined = no kind filter. */
+  kindFilter?: "guide" | "code" | null;
+};
 /** knowledge_structured_search: exact filters inside both arms, then a keyset page of the fusion. */
 export type HybridStructured = {
   filters: NormalizedStructuredFilters;
@@ -177,15 +191,22 @@ export function hitRelevance(
   const find = (arm: readonly ArmHitLike[]) => {
     const seen = new Set<string>();
     let rank = 0;
+    // Page-best rank: the best rank any chunk of the hit's page holds in this arm (ties prefer
+    // the returned chunk, i.e. the first key match), so a page cited at its representative
+    // chunk reports the rank the page actually earned there.
+    let pageBest: { rank: number; score: number; chunkIndex: number } | null = null;
     for (const candidate of arm) {
       const key = `${candidate.chunkIndex}\0${candidate.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
       rank += 1;
-      if (candidate.path === hit.path && candidate.chunkIndex === hit.chunkIndex)
-        return { rank, score: candidate.score };
+      if (candidate.path !== hit.path) continue;
+      if (pageBest === null || rank < pageBest.rank)
+        pageBest = { rank, score: candidate.score, chunkIndex: candidate.chunkIndex };
     }
-    return null;
+    if (pageBest === null) return null;
+    if (pageBest.chunkIndex !== hit.chunkIndex) return null;
+    return { rank: pageBest.rank, score: pageBest.score };
   };
   const vector = find(arms.vector);
   const fts = find(arms.fts);
@@ -242,6 +263,35 @@ export function stoppedRead(status: "aborted" | "deadline"): KbDomainError {
     : new KbDomainError("CANCELLED", "Cancelled");
 }
 
+/**
+ * The exact document path a query names (basename or full path with a known extension), or null.
+ * Decided on the raw text BEFORE `ftsUnits` tokenization so `checkout-retry.ts` is one lookup,
+ * never three AND-ed terms.
+ */
+function exactPathQuery(text: string): string | null {
+  if (!isIdentifierQuery(text)) return null;
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > 256) return null;
+  const candidate = trimmed.split(/\s+/u).at(-1)!;
+  return /(^|[/\\])[\w.@-]+\.[A-Za-z0-9]+$/.test(candidate) ? candidate : null;
+}
+
+/**
+ * Citation text per page (chunk texts concatenated in chunk order), the near-duplicate
+ * suppression input. Bounded: only rows the reader already projected (the fused candidates).
+ */
+function pageTexts(rows: readonly IndexCitationRow[]): Map<string, string> {
+  const texts = new Map<string, { text: string; end: number }>();
+  for (const row of rows) {
+    const prior = texts.get(row.path);
+    if (prior && prior.end <= row.span.startByte) {
+      prior.text += ` ${row.snippet}`;
+      prior.end = row.span.endByte;
+    } else if (!prior) texts.set(row.path, { text: row.snippet, end: row.span.endByte });
+  }
+  return new Map([...texts].map(([path, entry]) => [path, entry.text]));
+}
+
 /** Projects one leased-file citation row (reader thread output) for the reply. */
 export function citationSource(
   kbId: string,
@@ -265,6 +315,9 @@ export function citationSource(
     documentCitations: row.documentCitations,
     assetRefs: row.assetRefs,
     matchedRow: row.matchedRow,
+    kind: row.kind,
+    displayTitle: row.displayTitle,
+    section: row.section,
   };
 }
 
@@ -326,6 +379,9 @@ async function readHybrid(
           filters: structured?.raw ?? null,
           text: input.text,
           vector: lexical ? null : leased.vector,
+          exactPath: exactPathQuery(input.text),
+          kindFilter: input.kindFilter ?? null,
+          guideReserved: GUIDE_CANDIDATES_PER_ARM,
         },
       },
       expected: {
@@ -355,13 +411,41 @@ async function readHybrid(
     throw error;
   }
   await q("COMMIT");
-  const { page: fused, hasMore } = pageAfterHybrid(
-    fuseReciprocalRanks([result.vector, result.fts]),
-    structured?.after ?? null,
-    input.limit,
-  );
-  const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
   const rowFiltered = structured?.filters.row != null;
+  const pageLevel = isPageLevelSearch({
+    documentId: input.documentId,
+    pathPrefix: input.pathPrefix,
+    rowFiltered,
+  });
+  const kindByPath = new Map<string, "guide" | "code" | null>(
+    Object.entries(result.pageKinds).map(([path, kind]) => [
+      path,
+      kind === "guide" || kind === "code" ? kind : null,
+    ]),
+  );
+  const identifier = isIdentifierQuery(input.text);
+  // Page-level policy on the FULL bounded candidate list, before any cursor slicing: fuse by
+  // page, suppress near-duplicates, then cut to the page. Depth is independent of the limit.
+  const fusedFull = pageLevel
+    ? suppressNearDuplicates(
+        fusePageReciprocalRanks([result.vector, result.fts], kindByPath, identifier),
+        pageTexts(result.rows),
+        kindByPath,
+        identifier,
+      )
+    : fuseReciprocalRanks([result.vector, result.fts]);
+  // Deterministic exact basename/path hit ahead of the fused order (identifier queries only).
+  const exactAhead: FusedChunk[] = [];
+  if (result.exactChunks.length > 0) {
+    const fusedKeys = new Set(fusedFull.map((hit) => `${hit.chunkIndex}\0${hit.path}`));
+    for (const chunk of result.exactChunks) {
+      if (fusedKeys.has(`${chunk.chunkIndex}\0${chunk.path}`)) continue;
+      exactAhead.push({ path: chunk.path, chunkIndex: chunk.chunkIndex, score: 0 });
+    }
+  }
+  const ordered = [...exactAhead, ...fusedFull];
+  const { page: fused, hasMore } = pageAfterHybrid(ordered, structured?.after ?? null, input.limit);
+  const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
   const hits = fused.map((hit) => {
     const row = byKey.get(`${hit.chunkIndex}\0${hit.path}`);
     if (!row) throw unavailable();
@@ -370,7 +454,10 @@ async function readHybrid(
       generationId: leased.generationId,
       commitSha: generation.commitSha,
       freshness: servedFreshness(leased.index, leased.generationId),
-      score: normalizedRrfScore(hit.score, lexical ? 1 : 2),
+      // The fused score already carries the code-page multiplier (applied once inside
+      // `fusePageReciprocalRanks`); the reply score normalizes the same value, never re-applies
+      // the penalty.
+      score: hit.score === 0 ? 1 : normalizedRrfScore(hit.score, lexical ? 1 : 2),
       matchedRow: rowFiltered ? row.matchedRow : null,
       ...(lexical ? { mode: "lexical" as const } : {}),
     });
@@ -615,6 +702,7 @@ async function searchKnowledgeBaseRanked(
         limit: input.limit ?? SEARCH_DEFAULT_LIMIT,
         pathPrefix: input.pathPrefix ?? null,
         documentId: input.documentId ?? null,
+        kindFilter: input.kind ?? null,
       },
       stop,
       undefined,

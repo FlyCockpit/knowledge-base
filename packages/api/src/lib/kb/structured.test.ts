@@ -5,6 +5,7 @@ import { parseMarkdownDocument } from "./parse-markdown";
 import {
   extractStructuredDocument,
   extractTableRows,
+  kindOfBody,
   matchStructuredDocument,
   STRUCTURED_LIMITS,
   structuredRowsForChunks,
@@ -50,6 +51,8 @@ describe("structured Markdown extraction", () => {
       type: null,
       title: null,
       titleFolded: null,
+      kind: "guide",
+      displayTitle: null,
       tags: [],
       timestamp,
       rows: [],
@@ -136,6 +139,38 @@ describe("structured Markdown extraction", () => {
       ]);
     expect(matchStructuredDocument(value, { type: "report" })).toEqual([]);
     expect(matchStructuredDocument(value, { tags: ["work"] })).toEqual([]);
+  });
+  it("parses the front-matter kind: NFC-trimmed, lowercased, only guide|code, independent of type", () => {
+    const declared = (kind: string) =>
+      document(`---\ntype: reference\nkind: ${kind}\n---\nplain prose body`);
+    expect(declared("Guide").kind).toBe("guide");
+    expect(declared("  CODE  ").kind).toBe("code");
+    expect(declared("Reference").kind).toBe("guide"); // unknown names fall back
+    expect(declared("42").kind).toBe("guide");
+    // Independent of type: a reference-typed page with kind: code is code.
+    expect(document("---\ntype: guide\nkind: code\n---\nplain prose body").kind).toBe("code");
+    expect(document("---\ntype: code\nkind: guide\n---\nplain prose body").kind).toBe("guide");
+  });
+  it("falls back to the body's fenced-byte ratio on the original Markdown before chunking", () => {
+    const fence = "```ts\nconst x = 1;\n```\n";
+    // Mostly fence: code.
+    expect(kindOfBody(`${fence.repeat(4)}one line of prose\n`)).toBe("code");
+    // Mostly prose: guide.
+    expect(kindOfBody(`${"prose line\n".repeat(20)}\`\`\`\nx\n\`\`\`\n`)).toBe("guide");
+    // Tilde fences count as fences too.
+    expect(kindOfBody("~~~\nselect 1;\n~~~\n")).toBe("code");
+    // Blank/empty bodies are guides, never code.
+    expect(kindOfBody("")).toBe("guide");
+    expect(kindOfBody("\n\n   \n")).toBe("guide");
+    // A closed fence stops counting; mostly prose stays a guide.
+    expect(kindOfBody("```\nabc\n```\nmore prose than fence here, much more prose\n")).toBe(
+      "guide",
+    );
+  });
+  it("resolves the display title from the front matter and body", () => {
+    expect(document("---\ntitle: Win Title\n---\n# Body Title\n").displayTitle).toBe("Win Title");
+    expect(document("# Body Title\n").displayTitle).toBe("Body Title");
+    expect(document("```sh\n# not a title\n```\n").displayTitle).toBeNull();
   });
   it("uses inclusive after/exclusive before, nanoseconds, and rejects invalid/inverted ranges", () => {
     const value = document("body");

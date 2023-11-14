@@ -30,6 +30,7 @@ fn lexical_notice(f: &Fixture, detail: LexicalOnlyReason) -> Vec<IndexNotice> {
 mod builtin;
 mod degradation;
 mod external;
+mod kind_filter;
 mod lexical;
 mod ranking;
 mod repair;

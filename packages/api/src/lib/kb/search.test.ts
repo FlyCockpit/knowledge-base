@@ -67,22 +67,29 @@ const actor = { principal: { kind: "browser" as const, userId: "reader" } };
 const row = (path: string, id: number): IndexCitationRow => ({
   id,
   path,
+  // Distinct per-page text: near-duplicate suppression drops a page whose text overlaps an
+  // already-kept page's, and this fixture's two pages are unrelated.
+  snippet: path === "a.md" ? "alpha beta" : "gamma delta epsilon",
   chunkIndex: 0,
   documentId: null,
   commitSha,
   blobSha: "b".repeat(40),
   contentHash: `sha256:${"c".repeat(64)}`,
   span: { startToken: 0, endToken: 2, startByte: 0, endByte: 9 },
-  snippet: "alpha beta",
   documentCitations: [],
   assetRefs: [],
   rowIndex: -1,
   matchedRow: null,
+  kind: null,
+  displayTitle: null,
+  section: [],
 });
 const hybrid: HybridTaskResult = {
   vector: [{ id: 2, path: "b.md", chunkIndex: 0, score: 0.1 }],
   fts: [{ id: 1, path: "a.md", chunkIndex: 0, score: -1.5 }],
   rows: [row("a.md", 1), row("b.md", 2)],
+  pageKinds: {},
+  exactChunks: [],
 };
 const generation = {
   dimensions: 2,
@@ -311,7 +318,7 @@ describe("hybrid search service", () => {
     expect(result.results.map((h) => [h.path, h.score, h.mode, h.snippet])).toEqual([
       // First of one arm, absent from the other: half the two-arm maximum.
       ["a.md", 0.5, "hybrid", "alpha beta"],
-      ["b.md", 0.5, "hybrid", "alpha beta"],
+      ["b.md", 0.5, "hybrid", "gamma delta epsilon"],
     ]);
     const sql = statements();
     expect(sql).toContain("BEGIN ISOLATION LEVEL REPEATABLE READ");
@@ -332,6 +339,9 @@ describe("hybrid search service", () => {
           filters: null,
           text: "alpha",
           vector: [0.6, 0.8],
+          exactPath: null,
+          kindFilter: null,
+          guideReserved: 40,
         },
       },
       expected: {

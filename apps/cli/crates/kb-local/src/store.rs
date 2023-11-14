@@ -570,6 +570,10 @@ impl Store {
             store.recover(&guard)?;
             store.reconcile_builtin_runtime(&guard)?;
             store.recover_completed_indexes(&guard)?;
+            // One-time page-metadata sweep: an index written before the page
+            // kind existed gets one vector-reusing rebuild (bounded, once per
+            // open per KB until the metadata is present).
+            store.schedule_kind_rebuilds()?;
             store.pending_index_recovery.set(false);
             drop(guard);
         }

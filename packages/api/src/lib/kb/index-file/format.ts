@@ -238,6 +238,37 @@ const STOPWORDS: ReadonlySet<string> = new Set([...stopwords["en-US"], ...stopwo
 const isStopword = (run: string) => STOPWORDS.has(run.toLowerCase());
 
 /**
+ * Whether `raw` is an exact identifier-style query, decided BEFORE any FTS parsing: a
+ * snake_case run (`retry_checkout_payment`), an inner-camelCase run (`retryCheckoutPayment`),
+ * a `::`-qualified path, a `token()` call shape, or a filename/path with a known extension.
+ * Ordinary prose is never an identifier query: capitalized acronyms (AI, JSON, Next.js),
+ * file types without code semantics (.docx), hyphenated words (e-mail), a hyphen inside an
+ * unknown run (checkout-retry without an extension), and quoted phrases all return false.
+ */
+export function isIdentifierQuery(raw: string): boolean {
+  const query = raw.trim();
+  if (query.length === 0 || query.length > 1024) return false;
+  if (query.includes("::")) return true;
+  // `token(...)` call shape: a run of identifier characters followed by a parenthesized group.
+  if (/[A-Za-z0-9_$]\s*\([^()]*\)/.test(query)) return true;
+  const wordRun = /[A-Za-z0-9_$]+/gu;
+  for (const match of query.matchAll(wordRun)) {
+    const run = match[0];
+    // Inner camelCase: a lowercase letter directly followed by an uppercase one, or a digit
+    // boundary inside a word (`err4xx`). A leading run of capitals followed by lowercase
+    // (AI, JSON) is an acronym, not an identifier.
+    if (/[a-z0-9][A-Z]/.test(run) || /[a-zA-Z][0-9]/.test(run)) return true;
+    if (run.includes("_") && run.length > 1) return true;
+  }
+  // A filename/path with a known (code or document) extension: `README.md`, `checkout-retry.ts`,
+  // `nested/dir/file.rs`. The extension must actually start the token (not `note.docx prose`).
+  const last = query.split(/\s+/u).at(-1)!;
+  return /(^|[/\\])[\w.@-]+\.(ts|tsx|js|jsx|mjs|cjs|rs|py|rb|go|java|kt|swift|c|h|cpp|hpp|cs|php|sh|bash|zsh|sql|md|markdown|json|ya?ml|toml|html|css|scss|vue|svelte)$/i.test(
+    last,
+  );
+}
+
+/**
  * The lexical arm's query units (shared corpus `fixtures/fts-query.json`, CLI
  * `fts_units`), each an FTS5 MATCH expression:
  * - text between a pair of ASCII double quotes (curly quotes count as straight ones) is one

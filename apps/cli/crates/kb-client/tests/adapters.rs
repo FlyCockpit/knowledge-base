@@ -296,6 +296,7 @@ fn hit_json(commit: &str, blob: &str, hash: &str) -> Value {
         "indexGenerationId": GEN, "freshness": "stale",
         "documentCitations": [{"label": "episode", "target": "cockpit://episode/1"}],
         "assetRefs": [], "matchedRow": null,
+        "displayTitle": "Alpha", "kind": "guide", "section": [],
     })
 }
 
@@ -475,6 +476,20 @@ fn structured_filters_map_exactly_to_the_shared_contract() {
         empty.to_input(kb(KB_A), None).unwrap_err(),
         SnapshotError::InvalidFilters
     );
+    // A page-kind filter stands alone and maps to the wire `kind`; the host's
+    // legacy `type` alias stays the input's `type` filter.
+    let page_kind: StructuredFilters =
+        serde_json::from_value(json!({"kind": "code"})).expect("test fixture");
+    assert_eq!(
+        serde_json::to_value(page_kind.to_input(kb(KB_A), None).expect("valid"))
+            .expect("test fixture"),
+        json!({"kbId": KB_A, "kind": "code"})
+    );
+    let both: StructuredFilters =
+        serde_json::from_value(json!({"kind": "guide", "type": "note"})).expect("test fixture");
+    let input = both.to_input(kb(KB_A), None).expect("valid");
+    assert_eq!(input.kind, Some(kb_client::types::PageKind::Guide));
+    assert_eq!(input.r#type.as_deref(), Some("note"));
     // Non-scalar equals and unknown filter keys are rejected.
     assert!(
         serde_json::from_value::<StructuredFilters>(

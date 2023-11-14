@@ -54,7 +54,14 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const UNFILTERED: Eligibility = { filtered: false, rowFiltered: false, chunks: -1 };
+const UNFILTERED: Eligibility = {
+  filtered: false,
+  rowFiltered: false,
+  chunks: -1,
+  kindByPath: new Map(),
+  guideIds: [],
+  pageKindByPath: new Map(),
+};
 const sideFiles = (path: string) =>
   readdirSync(dirname(path)).filter((name) => /-(journal|wal|shm)$/.test(name));
 
@@ -63,7 +70,16 @@ function hybrid(
   vector: number[] | null,
   extra: Partial<Parameters<typeof readHybridTask>[1]> = {},
 ) {
-  return { text, vector, pathPrefix: null, documentId: null, filters: null, ...extra };
+  return {
+    text,
+    vector,
+    pathPrefix: null,
+    documentId: null,
+    filters: null,
+    exactPath: null,
+    kindFilter: null,
+    ...extra,
+  };
 }
 
 function tableRow(
@@ -520,6 +536,179 @@ describe("tasks", () => {
     const source = readFileSync(new URL("./reader.ts", import.meta.url), "utf8");
     expect(source).not.toContain(".iterate(");
     expect(source.match(/new Database\(/g)).toHaveLength(1);
+  });
+});
+
+describe("guide-reserved arm and page metadata projection", () => {
+  /** A long code page plus a short guide page sharing the word `checkout`. */
+  async function guideIndex() {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      documents: [
+        {
+          path: "code/retry.ts.md",
+          chunks: [
+            "checkout retry helper import block starts here",
+            "export async function retryCheckoutPayment with idempotency key",
+            "export const err_payment_declined thrown when the checkout fails",
+          ],
+          metadata: {
+            type: null,
+            title: "Retry",
+            titleFolded: "retry",
+            kind: "code",
+            displayTitle: "Retry helper",
+            headings: [{ b: 0, l: 1, t: "Retry helper" }],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "guides/checkout.md",
+          chunks: ["checkout guide short walkthrough", "finish the checkout flow safely"],
+          metadata: {
+            type: null,
+            title: null,
+            titleFolded: null,
+            kind: "guide",
+            displayTitle: "Checkout guide",
+            headings: [
+              { b: 0, l: 1, t: "Checkout guide" },
+              { b: 34, l: 2, t: "Finish safely" },
+            ],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          // Legacy document: no kind in its metadata. Never guide-reserved, never penalized.
+          path: "legacy/note.md",
+          chunks: ["checkout legacy note without kind metadata stored"],
+          metadata: {
+            type: null,
+            title: "Legacy",
+            titleFolded: "legacy",
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+    });
+    return { indexDir, ...built };
+  }
+
+  it("a guide-only second run reserves guide pages that miss the general pool", async () => {
+    const { indexDir, expected } = await guideIndex();
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      const input = hybrid("checkout", testVector(5, 8));
+      const general = readHybridTask(handle, { ...input, guideReserved: 0 }, NO_STOP);
+      const reserved = readHybridTask(handle, { ...input, guideReserved: 40 }, NO_STOP);
+      // The reserved arm is the guide-only run PREPENDED to the unchanged general run, so its
+      // suffix is exactly the general arm and its head is guide-only. A duplicated general run
+      // (the general query re-run as the "reserved" pass) fails the head check — the earlier
+      // vacuous whole-list prefix assertion let that through.
+      const reservedVector = reserved.vector;
+      expect(reservedVector.slice(-general.vector.length)).toEqual(general.vector);
+      const vectorHead = reservedVector.slice(0, reservedVector.length - general.vector.length);
+      expect(vectorHead.length).toBeGreaterThan(0);
+      for (const hit of vectorHead) expect(hit.path).toBe("guides/checkout.md");
+      const reservedFts = reserved.fts;
+      expect(reservedFts.slice(-general.fts.length)).toEqual(general.fts);
+      const ftsHead = reservedFts.slice(0, reservedFts.length - general.fts.length);
+      expect(ftsHead.length).toBeGreaterThan(0);
+      for (const hit of ftsHead) expect(hit.path).toBe("guides/checkout.md");
+      // The temp guide table is dropped when the task ends.
+      expect(
+        (handle.db.prepare("SELECT count(*) AS n FROM temp.sqlite_master").get() as { n: number })
+          .n,
+      ).toBe(0);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("reserved slots are off for identifier queries and a code kind filter", async () => {
+    const { indexDir, expected } = await guideIndex();
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      const vector = testVector(5, 8);
+      const exact = readHybridTask(
+        handle,
+        {
+          ...hybrid("checkout-retry.ts", vector),
+          // The raw query token (codec applied by exactPathQuery), not the stored path:
+          // the stored document path is `code/retry.ts.md`.
+          exactPath: "code/retry.ts",
+          guideReserved: 40,
+        },
+        NO_STOP,
+      );
+      expect(exact.exactChunks).toEqual([{ path: "code/retry.ts.md", chunkIndex: 0 }]);
+      // An exact-path query disables the reserved slots: with the budget on, the arms are exactly
+      // the general ones (guide pages never ride a reserved run for an identifier query).
+      const withBudget = readHybridTask(
+        handle,
+        {
+          ...hybrid("checkout-retry.ts", vector),
+          exactPath: "code/retry.ts",
+          guideReserved: 40,
+        },
+        NO_STOP,
+      );
+      const noBudget = readHybridTask(
+        handle,
+        { ...hybrid("checkout-retry.ts", vector), exactPath: "code/retry.ts", guideReserved: 0 },
+        NO_STOP,
+      );
+      expect(
+        [...withBudget.vector, ...withBudget.fts].map((hit) => `${hit.path}#${hit.chunkIndex}`),
+      ).toEqual(
+        [...noBudget.vector, ...noBudget.fts].map((hit) => `${hit.path}#${hit.chunkIndex}`),
+      );
+      const codeOnly = readHybridTask(
+        handle,
+        { ...hybrid("checkout", vector), kindFilter: "code", guideReserved: 40 },
+        NO_STOP,
+      );
+      expect(
+        new Set([...codeOnly.vector, ...codeOnly.fts].map((hit) => hit.path)).has(
+          "guides/checkout.md",
+        ),
+      ).toBe(false);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("projects page kind, display title and a bounded section breadcrumb per citation row", async () => {
+    const { indexDir, expected } = await guideIndex();
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      const result = readHybridTask(handle, hybrid("checkout", testVector(5, 8)), NO_STOP);
+      const byPath = new Map(result.rows.map((row) => [row.path, row]));
+      expect(byPath.get("guides/checkout.md")).toMatchObject({
+        kind: "guide",
+        displayTitle: "Checkout guide",
+      });
+      // The breadcrumb has at most 3 levels and excludes fenced-code headings (none here).
+      const section = byPath.get("guides/checkout.md")!.section;
+      expect(section.length).toBeLessThanOrEqual(3);
+      expect(section.length).toBeGreaterThan(0);
+      expect(byPath.get("code/retry.ts.md")).toMatchObject({
+        kind: "code",
+        displayTitle: "Retry helper",
+      });
+      // A legacy document without kind metadata stays null on every page field.
+      expect(byPath.get("legacy/note.md")).toMatchObject({
+        kind: null,
+        displayTitle: null,
+        section: [],
+      });
+    } finally {
+      closeIndexHandle(handle);
+    }
   });
 });
 

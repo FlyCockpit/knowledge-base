@@ -38,9 +38,9 @@ const ROOT_RULES: Record<string, RootRule> = {
     description: "Send at least one of name or description.",
   },
   knowledge_structured_search: {
-    removed: "654c2c09c0224105d4369d99825dfcca12a1e22d16ee5a90729c97ef299ee14f",
+    removed: "25ac5a93e25d8720b27949c6ccefaea8848aef3c9f467c5528eb7cbf6a318bd5",
     description:
-      "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.",
+      "Send at least one filter: query, kind (guide or code), type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.",
   },
   knowledge_changes_apply: {
     removed: "e1457778b05bdb0643303f2e914beeecbdc4ada259250569ea0a0c87c221447a",

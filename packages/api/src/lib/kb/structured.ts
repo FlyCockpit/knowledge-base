@@ -1,4 +1,5 @@
 import { type SourceChunk, type SourceSpan, sourceTokens } from "./chunk";
+import { documentListTitle } from "./documents-read";
 import { KbDomainError } from "./errors";
 import type { ParsedMarkdown } from "./parse-markdown";
 import { casefoldPathKey } from "./paths";
@@ -13,12 +14,22 @@ export const STRUCTURED_LIMITS = {
 } as const;
 export type Scalar = string | number | boolean | null;
 export type StructuredRow = { rowIndex: number; values: Record<string, Scalar>; span: SourceSpan };
+export type PageKind = "guide" | "code";
 export type StructuredDocument = {
   type: string | null;
   title: string | null;
   titleFolded: string | null;
+  /**
+   * The page's kind, always resolved: an explicit front-matter `kind` when it
+   * names guide or code (case-normalized, independent of `type`), else the
+   * body-ratio fallback, else `guide`. Legacy indexes store no kind and are
+   * never treated as a guide without this fallback.
+   */
+  kind: PageKind;
   tags: string[];
   timestamp: string;
+  /** Display title (see `documentListTitle`), null when the document has none. */
+  displayTitle: string | null;
   rows: StructuredRow[];
 };
 export type StructuredFilters = {
@@ -30,6 +41,44 @@ export type StructuredFilters = {
 };
 const normalize = (value: string) => value.normalize("NFC").trim();
 const trimCell = (value: string) => value.replace(/^[ \t]+|[ \t]+$/g, "");
+
+/**
+ * Body-only kind fallback over the ORIGINAL Markdown, before chunking: the share
+ * of fenced-code bytes (backtick and tilde fences, tracked exactly like
+ * `extractTableRows`) among the body's nonblank UTF-8 bytes. >= 0.6 is code,
+ * anything else (including a body with no nonblank bytes) is a guide.
+ */
+export function kindOfBody(body: string): PageKind {
+  let fenced = 0;
+  let total = 0;
+  let fence = "";
+  let fenceLength = 0;
+  for (const match of body.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
+    const line = match[0];
+    if (!line.length) continue;
+    const text = line.replace(/[\r\n]+$/, "");
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fence) {
+      if (marker?.[1]?.[0] === fence && marker[1].length >= fenceLength && !marker[2]!.trim())
+        fence = "";
+    } else if (marker) {
+      fence = marker[1]![0]!;
+      fenceLength = marker[1]!.length;
+    }
+    const bytes = Buffer.byteLength(text.replace(/[\s]+/g, ""));
+    if (bytes) total += bytes;
+    if (fence) fenced += bytes;
+  }
+  if (total === 0) return "guide";
+  return fenced / total >= 0.6 ? "code" : "guide";
+}
+
+/** Front-matter `kind`: NFC-trimmed and lowercased, only guide|code, else null. */
+function declaredKind(value: unknown): PageKind | null {
+  if (typeof value !== "string") return null;
+  const kind = normalize(value).toLowerCase();
+  return kind === "guide" || kind === "code" ? kind : null;
+}
 function invalid(): never {
   throw new KbDomainError("INVALID_ARGUMENT", "Invalid structured document or filter");
 }
@@ -255,10 +304,12 @@ export function extractStructuredDocument(
       : commitTimestamp;
   if (parseIsoUtcParts(timestamp) === null) invalid();
   const title = typeof fm.title === "string" ? normalize(fm.title) : null;
+  const displayTitle = documentListTitle(fm, parsed.body);
   return {
     type: typeof fm.type === "string" ? normalize(fm.type) : null,
     title,
     titleFolded: title === null ? null : casefoldPathKey(title),
+    kind: declaredKind(fm.kind) ?? kindOfBody(parsed.body),
     tags: Array.isArray(fm.tags)
       ? [
           ...new Set(
@@ -270,6 +321,7 @@ export function extractStructuredDocument(
         ]
       : [],
     timestamp,
+    displayTitle,
     rows: extractTableRows(parsed.body),
   };
 }

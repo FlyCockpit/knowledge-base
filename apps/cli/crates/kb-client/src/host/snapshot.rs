@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use crate::tools::{DocumentsGet, KnowledgeSearch, StructuredSearch};
 use crate::types::{
-    CitationHit, ContentHash, Document, DocumentsGetInput, Freshness, IndexNotice, KbId,
+    CitationHit, ContentHash, Document, DocumentsGetInput, Freshness, IndexNotice, KbId, PageKind,
     SearchInput, Sha, StructuredCondition, StructuredSearchInput, TimestampRange,
 };
 use crate::{CallControl, ClientError, McpClient};
@@ -227,8 +227,13 @@ pub async fn retrieve_structured(
 pub struct StructuredFilters {
     #[serde(default)]
     pub query: Option<String>,
+    /// The host's legacy `type` filter alias (`self.r#type` on the input;
+    /// the wire `kind` page-kind filter is the separate field below).
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    /// The optional page-kind filter (`kind` on the wire, on the input too).
+    #[serde(default, rename = "kind")]
+    pub page_kind: Option<PageKind>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -258,13 +263,17 @@ impl StructuredFilters {
             limit: self.limit,
             cursor: cursor.map(Some),
             query: self.query.clone(),
+            // `self.page_kind` is the wire `kind` (page-kind filter);
+            // `self.kind` is the legacy `type` filter alias of this host shape.
+            kind: self.page_kind,
             r#type: self.kind.clone(),
             title: self.title.clone(),
             tags: (!self.tags.is_empty()).then(|| self.tags.clone()),
             timestamp,
             structured: (!self.structured.is_empty()).then(|| self.structured.clone()),
         };
-        let filtered = input.r#type.is_some()
+        let filtered = input.kind.is_some()
+            || input.r#type.is_some()
             || input.title.is_some()
             || input.tags.is_some()
             || input.timestamp.is_some()

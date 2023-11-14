@@ -442,6 +442,7 @@ fn encode_input_enforces_scalar_and_utf8_limits_beyond_serde_shape() {
         limit: Some(20),
         path_prefix: None,
         document_id: None,
+        kind: None,
     };
     let encoded = encode_input::<KnowledgeSearch>(&ok).expect("1024 scalars accepted");
     assert_eq!(encoded["query"].as_str().unwrap().chars().count(), 1024);

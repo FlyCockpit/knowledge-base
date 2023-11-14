@@ -6,6 +6,7 @@ mod retrieval;
 #[path = "../support/search_fixture.rs"]
 mod search_support;
 use kb_client::types::SearchMode;
+use kb_local::index_format::IndexQuantization;
 use search_support::Fixture;
 
 fn assert_lane(score: &retrieval::Score, c: &serde_json::Value, lane: &str) {
@@ -54,4 +55,64 @@ async fn lexical_only_keyword_queries_rank_their_note_first() {
     )
     .await;
     assert_lane(&score, &c, "lexical");
+}
+
+// Multi-chunk corpus (`multiChunk` fixture section; TS twin
+// `index-file/retrieval-quality.test.ts` "multi-chunk corpus"). Both lanes are
+// RED on today's chunk-level RRF: it splits a page across chunks, lets chunks
+// of the long code/locale pages crowd the top 10, and returns more than one
+// hit per page. They go green with the page-level ranking (subtasks 2-4).
+async fn multi_chunk_lane(f: &Fixture, mc: &retrieval::MultiChunk) -> retrieval::MultiChunkScore {
+    let job = f.set("retrieval-profile-0001");
+    f.settle_companion(&job.generation_id).await;
+    let a = f
+        .store
+        .claim_generation(&job.generation_id, std::time::Duration::from_secs(600))
+        .expect("claim");
+    let b = f
+        .store
+        .build_generation(
+            a,
+            async |_, texts| {
+                texts
+                    .iter()
+                    .map(|t| mc.replay_chunk_text(t))
+                    .collect::<Result<Vec<_>, _>>()
+            },
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("build");
+    assert!(f.store.activate_built(b).expect("activate"));
+    mc.score(f, async |_, q| Ok(mc.multi_chunk_query(q))).await
+}
+
+#[tokio::test]
+async fn multi_chunk_hybrid_keeps_an_accepted_guide_in_the_top_3_with_one_hit_per_page() {
+    // Both quantizations of the shared vector file must reproduce the recorded
+    // order: one-hot replay vectors are unit vectors, so int8 rounding must
+    // not reorder them (the TS twin asserts both lanes over one built index).
+    for q in [
+        IndexQuantization::Int8,
+        IndexQuantization::BinaryInt8Rescore,
+    ] {
+        let c = retrieval::retrieval_corpus();
+        let mc = retrieval::MultiChunk::new(&c);
+        let f = Fixture::new(mc.chunk_count());
+        f.store.set_index_quantization_for_tests(q);
+        retrieval::publish_multi_chunk(&f, &mc);
+        let score = multi_chunk_lane(&f, &mc).await;
+        score.assert_green(&mc, true, q.as_str());
+    }
+}
+
+#[tokio::test]
+async fn multi_chunk_lexical_ranks_exact_code_pages_first() {
+    let c = retrieval::retrieval_corpus();
+    let mc = retrieval::MultiChunk::new(&c);
+    let f = Fixture::new(2);
+    retrieval::publish_multi_chunk(&f, &mc);
+    retrieval::build_lexical_only(&f).await;
+    let score = mc.score_lexical(&f).await;
+    score.assert_green(&mc, false, "lexical");
 }

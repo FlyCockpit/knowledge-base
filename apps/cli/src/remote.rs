@@ -719,13 +719,27 @@ fn route(
     }
 }
 
+/// The per-server `knowledge_search_all` arguments: the shared query, the
+/// per-base limit each server was sent, the optional page-kind filter of the
+/// federated input (`kind`; a server without it just ignores the key) and the
+/// kbIds this server has shown.
+fn search_all_arguments(
+    query: &Value,
+    limit: u64,
+    input: &Value,
+    sent: &Option<Vec<String>>,
+) -> Value {
+    let mut arguments = json!({"query": query, "limitPerBase": limit});
+    if let Some(kind) = input.get("kind") {
+        arguments["kind"] = kind.clone();
+    }
+    if let Some(ids) = sent {
+        arguments["kbIds"] = json!(ids);
+    }
+    arguments
+}
+
 /// `knowledge_search_all` without `server`, after stdio checked the input
-/// against the pinned schema: every server that takes part (lists the tool,
-/// not opted out with `search_all = false`) is called at once under the
-/// call's one deadline and cancel token, each in one of its in-flight slots,
-/// and their validated replies are merged ([`crate::federated::merge`]). A
-/// server's failure is its own status; only cancellation fails the call.
-/// Every call is joined before the reply, so nothing outlives it.
 fn search_everywhere(
     members: &[Member],
     handle: &tokio::runtime::Handle,
@@ -808,10 +822,7 @@ fn search_everywhere(
         if !asked(member, &sent) {
             continue;
         }
-        let mut arguments = json!({"query": query, "limitPerBase": limit});
-        if let Some(ids) = &sent {
-            arguments["kbIds"] = json!(ids);
-        }
+        let arguments = search_all_arguments(&query, limit, input, &sent);
         // `--tools`, as for a call that names the server.
         let refusal = up.scope.as_ref().and_then(|scope| {
             admit(scope, &up.uploads, ToolName::KnowledgeSearchAll, &arguments).err()
@@ -1516,5 +1527,30 @@ mod tests {
             ["k1", "k2", "k1"]
         );
         assert_eq!(kb_ids(&json!({"query":"q"})).count(), 0);
+    }
+
+    /// Each asked server gets the shared query, its own per-base limit, the
+    /// federated input's optional page-kind filter and only the kbIds it has
+    /// shown; no `kind` key when the caller sent none (older clients).
+    #[test]
+    fn per_server_search_all_arguments_carry_the_kind_filter() {
+        let sent = Some(vec!["k1".to_owned(), "k2".to_owned()]);
+        let plain = search_all_arguments(&json!("q"), 4, &json!({"query": "q"}), &None);
+        assert_eq!(
+            plain,
+            json!({"query": "q", "limitPerBase": 4}),
+            "no filter, no kbIds"
+        );
+        let filtered = search_all_arguments(
+            &json!("q"),
+            2,
+            &json!({"query": "q", "kind": "guide", "limitPerBase": 9}),
+            &sent,
+        );
+        assert_eq!(
+            filtered,
+            json!({"query": "q", "limitPerBase": 2, "kind": "guide", "kbIds": ["k1", "k2"]}),
+            "the server's own limit wins; kind is forwarded verbatim"
+        );
     }
 }

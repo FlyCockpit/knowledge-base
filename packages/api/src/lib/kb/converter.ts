@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chunkBody } from "./chunk";
+import { bodyHeadings, chunkBody } from "./chunk";
 import { resolveMarkdownAssetReferences } from "./documents-read";
 import { KbDomainError } from "./errors";
 import { KB_TREE_LIMITS } from "./limits";
@@ -70,7 +70,10 @@ export function convertSource(input: ConversionInput) {
               .map((entry) => ({ ...entry })),
     },
     ...chunkBody(parsed.body),
-    structured: extractStructuredDocument(parsed, input.commitTimestamp),
+    structured: {
+      ...extractStructuredDocument(parsed, input.commitTimestamp),
+      headings: bodyHeadings(parsed.body),
+    },
   };
 }
 
