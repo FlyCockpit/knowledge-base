@@ -111,6 +111,9 @@ describe("retrieval quality on the multi-chunk corpus", () => {
         ? [`guideTop3 ${score.guideTop3}/${multiChunkCorpus.queries.length}`]
         : []),
       ...(score.exactHit1 < exactRuns ? [`exactHit1 ${score.exactHit1}/${exactRuns}`] : []),
+      ...(score.contextHit1 < multiChunkCorpus.contextQueries.length
+        ? [`contextHit1 ${score.contextHit1}/${multiChunkCorpus.contextQueries.length}`]
+        : []),
       ...(hybrid && score.uniquePages < multiChunkCorpus.queries.length
         ? [`uniquePages ${score.uniquePages}/${multiChunkCorpus.queries.length}`]
         : []),

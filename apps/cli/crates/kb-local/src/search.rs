@@ -961,8 +961,15 @@ impl Store {
             vector_rows = None;
         }
         // The lexical arm of a hybrid ranking keeps majority matches only.
-        let fts = fts_arm(conn, text, vector_rows.is_some(), eligible, guide_reserved)
-            .map_err(GenerationReadError::ReadFailed)?;
+        let fts = fts_arm(
+            conn,
+            pin.lease.meta(),
+            text,
+            vector_rows.is_some(),
+            eligible,
+            guide_reserved,
+        )
+        .map_err(GenerationReadError::ReadFailed)?;
         let mut ids = BTreeMap::new();
         let mut arms = vec![];
         let mut arm = |rows: Vec<ArmRow>| {
@@ -2187,6 +2194,7 @@ pub fn coverage_floor(units: usize, hybrid: bool) -> usize {
 /// scan and eligibility is a membership test (`+rowid`).
 fn fts_arm(
     conn: &Connection,
+    meta: &index_format::FileMeta,
     text: &str,
     hybrid: bool,
     eligible: &Eligibility,
@@ -2197,6 +2205,16 @@ fn fts_arm(
         return Ok(vec![]);
     }
     let floor = coverage_floor(units.len(), hybrid) as i64;
+    // Format 2 ranks bm25(text, context) with the shared fixture weight; a format 1 file has
+    // no context column and keeps the plain one-column bm25 (TS twin `ftsArm`).
+    let bm25 = if meta.format >= 2 {
+        format!(
+            "bm25(chunk_fts,1.0,{}",
+            index_format::fts_context_weight().expect("weight")
+        ) + ")"
+    } else {
+        "bm25(chunk_fts)".to_string()
+    };
     // Coverage: one posting scan per unit counts, in a request-scoped temp
     // table of this lease's connection, the distinct units each chunk
     // matches; every unit of the query takes part (no compound-select or
@@ -2216,7 +2234,7 @@ fn fts_arm(
     // `temp.eligible` only when an eligibility temp table exists.
     let run = |table: Option<&str>, depth: i64| -> Result<Vec<ArmRow>, StoreError> {
         let sql = format!(
-            "SELECT c.id,c.path,c.chunk_index FROM chunk_fts {} JOIN chunks c ON c.id=chunk_fts.rowid WHERE chunk_fts MATCH ?1 {} {} ORDER BY {} bm25(chunk_fts),c.path,c.chunk_index LIMIT ?3",
+            "SELECT c.id,c.path,c.chunk_index FROM chunk_fts {} JOIN chunks c ON c.id=chunk_fts.rowid WHERE chunk_fts MATCH ?1 {} {} ORDER BY {} {},c.path,c.chunk_index LIMIT ?3",
             if counted {
                 "JOIN temp.fts_coverage v ON v.id=chunk_fts.rowid"
             } else {
@@ -2227,6 +2245,7 @@ fn fts_arm(
                 "AND +chunk_fts.rowid IN (SELECT id FROM {t})"
             )),
             if counted { "v.n DESC," } else { "" },
+            bm25,
         );
         let args: [&dyn rusqlite::ToSql; 3] = [&fts_match(&units), &floor, &depth];
         let rows = conn
@@ -2269,6 +2288,7 @@ fn fts_arm(
 #[cfg(test)]
 mod sqlite_control_tests {
     use super::*;
+    use crate::index::chunk_context_text;
     /// The test eligibility: a filtered run over the inserted chunks, no
     /// temp tables (the membership SQL is exercised directly below).
     fn test_eligibility(chunks: i64) -> Eligibility {
@@ -2323,7 +2343,7 @@ mod sqlite_control_tests {
             db.execute_batch("CREATE TEMP TABLE eligible(id INTEGER PRIMARY KEY,path TEXT NOT NULL,chunk_index INTEGER NOT NULL); CREATE TEMP TABLE eligible_guide(id INTEGER PRIMARY KEY);")
                 .expect("temp tables");
             let mut insert = db
-                .prepare("INSERT INTO chunks VALUES(?1,?2,?3,0,1,0,1,'t','s')")
+                .prepare("INSERT INTO chunks VALUES(?1,?2,?3,0,1,0,1,'t','s','')")
                 .expect("insert");
             let mut add_eligible = db
                 .prepare("INSERT INTO eligible VALUES(?1,?2,?3)")
@@ -2358,6 +2378,7 @@ mod sqlite_control_tests {
                 document_count: 2,
                 chunk_count: 101,
                 host_snapshot: String::new(),
+                format: 2,
             };
             // The production hybrid default: the UNFILTERED lane (no temp
             // `eligible` membership for the general run; only the reserved run
@@ -2428,7 +2449,7 @@ mod sqlite_control_tests {
             for (i, unit) in units.iter().enumerate() {
                 let id = i as u64 + 1;
                 db.execute(
-                    "INSERT INTO chunks VALUES(?1,'a.md',?2,0,1,0,1,'t','s')",
+                    "INSERT INTO chunks VALUES(?1,'a.md',?2,0,1,0,1,'t','s','')",
                     (id as i64, i as i64),
                 )
                 .expect("chunk");
@@ -2453,6 +2474,7 @@ mod sqlite_control_tests {
                 document_count: 1,
                 chunk_count: 5,
                 host_snapshot: String::new(),
+                format: 2,
             };
             let ids = vector_arm(&db, &meta, &query, &test_eligibility(4), 0)
                 .expect("vector arm")
@@ -2488,7 +2510,7 @@ mod sqlite_control_tests {
             // 100 identical vectors: every distance ties.
             for id in 1..=100u64 {
                 db.execute(
-                    "INSERT INTO chunks VALUES(?1,'a.md',?2,0,1,0,1,'t','s')",
+                    "INSERT INTO chunks VALUES(?1,'a.md',?2,0,1,0,1,'t','s','')",
                     (id as i64, id as i64 - 1),
                 )
                 .expect("chunk");
@@ -2510,6 +2532,7 @@ mod sqlite_control_tests {
                 document_count: 1,
                 chunk_count: 100,
                 host_snapshot: String::new(),
+                format: 2,
             };
             let ids = vector_arm(&db, &meta, &unit, &test_eligibility(100), 0)
                 .expect("vector arm")
@@ -2554,25 +2577,54 @@ mod sqlite_control_tests {
             .expect("documents");
         let mut paths = documents.keys().collect::<Vec<_>>();
         paths.sort();
+        // The context each document stores: production `chunk_context_text` (the same helper
+        // the writer uses) over the corpus title, path tokens and breadcrumb — so the twin
+        // can never drift from what `index.rs` actually writes.
+        let context_of = |path: &str| -> String {
+            let doc = &documents[path];
+            let metadata = serde_json::json!({
+                "displayTitle": doc.get("displayTitle"),
+                "title": doc.get("title"),
+                "headings": doc.get("headings"),
+            });
+            chunk_context_text(path, &metadata, &citation::section_of(&metadata, 0))
+        };
+        let mut insert_fts = db
+            .prepare("INSERT INTO chunk_fts(rowid, text, context) VALUES(?1,?2,?3)")
+            .expect("fts insert");
         for (at, path) in paths.iter().enumerate() {
+            let text = documents[*path]
+                .get("text")
+                .and_then(|t| t.as_str())
+                .expect("text");
             db.execute(
                 "INSERT INTO chunks VALUES(?1,?2,0,?3)",
-                (
-                    at as i64 + 1,
-                    path.as_str(),
-                    documents[*path].as_str().expect("text"),
-                ),
+                (at as i64 + 1, path.as_str(), text),
             )
             .expect("chunk");
+            insert_fts
+                .execute((at as i64 + 1, text, context_of(path)))
+                .expect("fts row");
             db.execute("INSERT INTO eligible VALUES(?1)", [at as i64 + 1])
                 .expect("eligible");
         }
-        db.execute("INSERT INTO chunk_fts(chunk_fts) VALUES('rebuild')", [])
-            .expect("rebuild");
+        let meta = index_format::FileMeta {
+            generation_id: String::new(),
+            kb_id: String::new(),
+            commit_sha: String::new(),
+            fingerprint: None,
+            dimensions: None,
+            quantization: None,
+            int8_scale: None,
+            document_count: 1,
+            chunk_count: paths.len() as u64,
+            host_snapshot: String::new(),
+            format: 2,
+        };
         for case in corpus["ranking"]["cases"].as_array().expect("cases") {
             let query = case["query"].as_str().expect("query");
             for (key, hybrid) in [("expected", false), ("hybrid", true)] {
-                let paths = fts_arm(&db, query, hybrid, &test_eligibility(0), 0)
+                let paths = fts_arm(&db, &meta, query, hybrid, &test_eligibility(0), 0)
                     .expect("arm")
                     .into_iter()
                     .map(|(_, p, _)| p)

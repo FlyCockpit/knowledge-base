@@ -37,8 +37,9 @@ pub(crate) struct Context<'a> {
 /// 3 levels), from the document's redacted metadata. A heading inside a fenced
 /// code block is never stored, and the values are already redacted at write
 /// time. Legacy documents without headings get an empty list (TS twin
-/// `sectionOf` in `index-file/reader.ts`).
-fn section_of(meta: &serde_json::Value, start_byte: u64) -> Vec<String> {
+/// `sectionBreadcrumb` in `index-file/format.ts`, shared with the writer's
+/// `chunkContextText` through the index build).
+pub(crate) fn section_of(meta: &serde_json::Value, start_byte: u64) -> Vec<String> {
     let Some(headings) = meta.get("headings").and_then(|h| h.as_array()) else {
         return vec![];
     };

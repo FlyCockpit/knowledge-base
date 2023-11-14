@@ -12,8 +12,10 @@ import {
   binaryBits,
   bitDimensions,
   calibrationIds,
+  chunkContextText,
   chunkTextHash,
   exactPathQuery,
+  FTS_CONTEXT_WEIGHT,
   float32Bytes,
   ftsMatch,
   ftsUnits,
@@ -29,10 +31,14 @@ import {
   quantizeInt8,
   READABLE_INDEX_FORMATS,
   renderIndexDdl,
+  renderLegacyFormat1Ddl,
+  renderLexicalIndexDdl,
   rescoreK,
   rowBytes,
+  sectionBreadcrumb,
   sliceBounds,
   sliceOf,
+  splitPathTokens,
   unitVector,
   VECTOR_REUSE_MIN_FRACTION,
   vectorBytesPerChunk,
@@ -225,16 +231,87 @@ describe("quantization", () => {
   });
 });
 
-describe("format 1 chunk hashes", () => {
+describe("format 2 chunk hashes", () => {
   it("hashes the stored chunk text exactly as the shared cases (CLI twin)", () => {
     for (const { text, sha256Hex } of cases.chunkHashCases)
       expect(chunkTextHash(text).toString("hex")).toBe(sha256Hex);
-    expect(INDEX_FORMAT).toBe(1);
-    expect(READABLE_INDEX_FORMATS).toEqual([1]);
+    expect(INDEX_FORMAT).toBe(2);
+    expect(READABLE_INDEX_FORMATS).toEqual([1, 2]);
     expect(VECTOR_REUSE_MIN_FRACTION).toBe(0.5);
+    expect(FTS_CONTEXT_WEIGHT).toBe(2.5);
     expect(
       renderIndexDdl("int8", 4).some((sql) => sql.startsWith("CREATE TABLE chunk_hash(")),
     ).toBe(true);
+    // Format 2's FTS5 table carries the weighted structural context column under the porter
+    // tokenizer; the exact format 1 DDL stays under `legacyFormat1` for upgrade tests only.
+    expect(renderIndexDdl("int8", 4).find((sql) => sql.includes("USING fts5"))).toContain(
+      "tokenize='porter unicode61 remove_diacritics 2'",
+    );
+    expect(renderIndexDdl("int8", 4).find((sql) => sql.includes("USING fts5"))).toContain(
+      "fts5(text, context, content='chunks'",
+    );
+    const legacy = renderLegacyFormat1Ddl();
+    expect(legacy.find((sql) => sql.includes("USING fts5"))).toBe(
+      "CREATE VIRTUAL TABLE chunk_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2')",
+    );
+    expect(legacy.some((sql) => sql.includes("CHECK(format=1)"))).toBe(true);
+    expect(legacy.every((sql) => !sql.includes("context"))).toBe(true);
+    expect(renderLexicalIndexDdl().some((sql) => sql.includes("CHECK(format=2)"))).toBe(true);
+    expect(renderLegacyFormat1Ddl().some((sql) => sql.includes("CHECK(format=1)"))).toBe(true);
+  });
+});
+
+describe("sectionBreadcrumb / chunkContextText", () => {
+  it("keeps the last heading per level, deepest last, at most 3 levels", () => {
+    const headings = [
+      { b: 0, l: 1, t: "Install" },
+      { b: 10, l: 2, t: "Linux" },
+      { b: 20, l: 3, t: "Toolchains" },
+      { b: 30, l: 3, t: "Rustup" },
+      { b: 40, l: 1, t: "Deploy" },
+    ];
+    expect(sectionBreadcrumb(headings, 5)).toEqual(["Install"]);
+    expect(sectionBreadcrumb(headings, 25)).toEqual(["Install", "Linux", "Toolchains"]);
+    expect(sectionBreadcrumb(headings, 35)).toEqual(["Install", "Linux", "Rustup"]);
+    expect(sectionBreadcrumb(headings, 50)).toEqual(["Deploy"]);
+    // A heading inside a fenced code block is never stored; a legacy document has none at all.
+    expect(sectionBreadcrumb([], 0)).toEqual([]);
+    expect(sectionBreadcrumb(null, 0)).toEqual([]);
+    expect(sectionBreadcrumb(undefined, 0)).toEqual([]);
+  });
+
+  it("splits paths at separators and camel/digit boundaries", () => {
+    expect(splitPathTokens("guides/ordered-edits.md")).toEqual([
+      "guides",
+      "ordered",
+      "edits",
+      "md",
+    ]);
+    expect(splitPathTokens("src/retryCheckoutPayment.rs")).toEqual([
+      "src",
+      "retry",
+      "Checkout",
+      "Payment",
+      "rs",
+    ]);
+    expect(splitPathTokens("err4xx-handler.ts")).toEqual(["err", "4", "xx", "handler", "ts"]);
+    expect(splitPathTokens("guide.es-MX.md")).toEqual(["guide", "es", "MX", "md"]);
+    expect(splitPathTokens("")).toEqual([]);
+    expect(splitPathTokens("---")).toEqual([]);
+  });
+
+  it("builds the stored context from title, path tokens and breadcrumb; empty when nothing contributes", () => {
+    expect(
+      chunkContextText(
+        "guides/ordered-edits.md",
+        { displayTitle: "Ordered edits", title: "ignored when a display title exists" },
+        ["Editing", "Reorder"],
+      ),
+    ).toBe("Ordered edits guides ordered edits md Editing Reorder");
+    expect(chunkContextText("note.md", { title: "Furnace care" }, [])).toBe("Furnace care note md");
+    // No title and no headings: the context is the empty string, never a bare separator.
+    expect(chunkContextText("a/b.md", {}, [])).toBe("a b md");
+    expect(chunkContextText("", {}, [])).toBe("");
   });
 });
 
@@ -244,7 +321,7 @@ describe("ftsUnits / ftsArm", () => {
     expect(ftsMatch([])).toBe('""');
   });
 
-  it("ranks by units matched then bm25, with the hybrid majority floor, exactly as the shared corpus (CLI twin)", () => {
+  it("ranks by units matched then weighted bm25 over text + context, with the hybrid majority floor, exactly as the shared corpus (CLI twin)", () => {
     const Database = loadSqlite();
     const db = new Database(":memory:");
     try {
@@ -255,15 +332,32 @@ describe("ftsUnits / ftsArm", () => {
       db.exec(fts);
       const insert = db.prepare("INSERT INTO chunks VALUES(?,?,0,?)");
       const paths = Object.keys(ftsCorpus.ranking.documents).sort();
+      // The context each document stores (chunkContextText): title, split path tokens, breadcrumb.
+      const contextOf = (path: string): string => {
+        const doc = ftsCorpus.ranking.documents[path as keyof typeof ftsCorpus.ranking.documents];
+        const parts = [doc.title, ...splitPathTokens(path)];
+        let trail: Array<{ l: number; t: string }> = [];
+        for (const heading of doc.headings) {
+          const level = typeof heading.l === "number" ? heading.l : 1;
+          const last = trail.at(-1);
+          if (last && last.l === level) trail[trail.length - 1] = { l: level, t: heading.t };
+          else if (last && last.l > level) {
+            while (trail.length > 0 && trail.at(-1)!.l >= level) trail.pop();
+            trail.push({ l: level, t: heading.t });
+          } else trail.push({ l: level, t: heading.t });
+        }
+        parts.push(...trail.slice(-3).map((entry) => entry.t));
+        return parts.filter((part) => part.trim().length > 0).join(" ");
+      };
+      const insertFts = db.prepare("INSERT INTO chunk_fts(rowid, text, context) VALUES(?,?,?)");
       paths.forEach((path, at) => {
-        insert.run(
-          at + 1,
-          path,
-          ftsCorpus.ranking.documents[path as keyof typeof ftsCorpus.ranking.documents],
-        );
+        const doc = ftsCorpus.ranking.documents[path as keyof typeof ftsCorpus.ranking.documents];
+        insert.run(at + 1, path, doc.text);
+        insertFts.run(at + 1, doc.text, contextOf(path));
       });
-      db.exec("INSERT INTO chunk_fts(chunk_fts) VALUES('rebuild')");
-      const meta = { chunkCount: paths.length } as Parameters<typeof ftsArm>[1];
+      const meta = { chunkCount: paths.length, format: 2 } as unknown as Parameters<
+        typeof ftsArm
+      >[1];
       const unfiltered = { filtered: false, rowFiltered: false, chunks: paths.length };
       for (const { query, expected, hybrid } of ftsCorpus.ranking.cases) {
         expect(

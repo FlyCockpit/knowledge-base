@@ -596,3 +596,240 @@ async fn contended_open_defers_kind_rebuild_sweep_until_write_lock() {
         after_epoch
     );
 }
+
+/// The format-upgrade trigger (TS twin: the injected `inspectFormatUpgrade`
+/// seam in `apps/worker`): an active file written in an older index format
+/// schedules the same one vector-reusing rebuild as the kind backfill — the
+/// sweep runs once per open, its rebuild carries `desired_epoch + 1`, and a
+/// current-format file never schedules one. The file is rebuilt from the
+/// legacy format 1 DDL (the fixture's `legacyFormat1` statements) because the
+/// writers only ever write the current format.
+#[tokio::test]
+async fn format_upgrade_schedules_one_rebuild_for_a_legacy_format_file() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        vec![("guide.md", Some("# Guide\n\nhello world\n".into()))],
+        "format-upgrade-sweep-001",
+    );
+    ready(&f).await;
+
+    // Rebuild the active index file at format 1: same rows, legacy layout.
+    let active_id = f
+        .store
+        .kb(&f.kb)
+        .unwrap()
+        .unwrap()
+        .active_generation_id
+        .unwrap();
+    let index_path = f.store.paths().index_file(&f.kb, &active_id);
+    let meta_json = {
+        let conn = rusqlite::Connection::open_with_flags(
+            &index_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open active index");
+        let meta: String = conn
+            .query_row(
+                "SELECT json_object('generationId',generation_id,'kbId',kb_id,'commitSha',commit_sha,'fingerprint',fingerprint,'dimensions',dimensions,'quantization',quantization,'documentCount',document_count,'chunkCount',chunk_count) FROM meta LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("meta row");
+        meta
+    };
+    let meta: serde_json::Value = serde_json::from_str(&meta_json).expect("meta json");
+    let quantization = meta["quantization"].as_str().expect("quantization");
+    let dims = meta["dimensions"].as_i64().expect("dimensions") as usize;
+    // The legacy DDL for the stored layout (it already carries the
+    // format-independent vector tables of that quantization).
+    let legacy_ddl: Vec<String> = kb_local::index_format::render_legacy_format1_ddl(
+        kb_local::index_format::IndexQuantization::parse(quantization).expect("quantization"),
+        dims,
+    )
+    .expect("legacy DDL");
+    // Copy every row of the format 2 file into a fresh format 1 file, minus
+    // the context column the legacy chunks table does not have.
+    {
+        let tmp = index_path.with_extension("sqlite.format1-test");
+        std::fs::remove_file(&tmp).ok();
+        let conn = rusqlite::Connection::open(&tmp).expect("open temp");
+        conn.pragma_update(None, "journal_mode", "DELETE")
+            .expect("journal");
+        for sql in &legacy_ddl {
+            conn.execute_batch(sql).expect("legacy DDL");
+        }
+        let source = rusqlite::Connection::open_with_flags(
+            &index_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open active index");
+        #[allow(clippy::type_complexity)]
+        let doc_rows: Vec<(String, String, String, Option<String>, String, i64, String, String, String)> = source
+            .prepare("SELECT path,blob_sha,content_hash,document_id,state,original_window_count,source_json,metadata_json,rows_json FROM documents ORDER BY path")
+            .expect("documents")
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            })
+            .expect("documents")
+            .collect::<Result<_, _>>()
+            .expect("documents");
+        for row in doc_rows {
+            conn.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)", row)
+                .expect("document");
+        }
+        #[allow(clippy::type_complexity)]
+        let chunk_rows: Vec<(i64, String, i64, i64, i64, i64, i64, String, String)> = source
+            .prepare("SELECT id,path,chunk_index,start_token,end_token,start_byte,end_byte,text,snippet FROM chunks ORDER BY id")
+            .expect("chunks")
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            })
+            .expect("chunks")
+            .collect::<Result<_, _>>()
+            .expect("chunks");
+        for (id, path, chunk_index, start_token, end_token, start_byte, end_byte, text, snippet) in
+            chunk_rows
+        {
+            conn.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    id,
+                    path,
+                    chunk_index,
+                    start_token,
+                    end_token,
+                    start_byte,
+                    end_byte,
+                    text,
+                    snippet
+                ],
+            )
+            .expect("chunk");
+            conn.execute(
+                "INSERT INTO chunk_fts(rowid, text) VALUES(?,?)",
+                rusqlite::params![id, text],
+            )
+            .expect("fts");
+            conn.execute(
+                "INSERT INTO chunk_fts(rowid, text) VALUES(?,?)",
+                rusqlite::params![id, text],
+            )
+            .expect("fts");
+            let hash: Vec<u8> = source
+                .query_row("SELECT h FROM chunk_hash WHERE id=?1", [id], |r| r.get(0))
+                .expect("hash");
+            conn.execute(
+                "INSERT INTO chunk_hash(id, h) VALUES(?,?)",
+                rusqlite::params![id, hash],
+            )
+            .expect("hash");
+        }
+        // Vector rows are format-independent: copy the stored bytes.
+        if quantization == "binary_int8_rescore" {
+            let bits: Vec<(i64, Vec<u8>)> = source
+                .prepare("SELECT id,b FROM chunk_bits ORDER BY id")
+                .expect("bits")
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("bits")
+                .collect::<Result<_, _>>()
+                .expect("bits");
+            for (id, b) in bits {
+                conn.execute(
+                    "INSERT INTO chunk_bits(id,b) VALUES(?,?)",
+                    rusqlite::params![id, b],
+                )
+                .expect("bits");
+            }
+            let int8: Vec<(i64, Vec<u8>)> = source
+                .prepare("SELECT id,e FROM chunk_int8 ORDER BY id")
+                .expect("int8")
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("int8")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("int8");
+            for (id, e) in int8 {
+                conn.execute(
+                    "INSERT INTO chunk_int8(id,e) VALUES(?,?)",
+                    rusqlite::params![id, e],
+                )
+                .expect("int8");
+            }
+        } else {
+            let vecs: Vec<(i64, i64, Vec<u8>)> = source
+                .prepare("SELECT rowid,slice,embedding FROM chunk_vec ORDER BY rowid")
+                .expect("vectors")
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .expect("vectors")
+                .collect::<Result<_, _>>()
+                .expect("vectors");
+            for (rowid, slice, embedding) in vecs {
+                conn.execute(
+                    "INSERT INTO chunk_vec(rowid,slice,embedding) VALUES(?,?,?)",
+                    rusqlite::params![rowid, slice, embedding],
+                )
+                .expect("vectors");
+            }
+        }
+        conn.execute(
+            "INSERT INTO meta(format,generation_id,kb_id,commit_sha,fingerprint,dimensions,quantization,int8_scale,document_count,chunk_count,vec_version,host_snapshot) VALUES(1,?,?,?,?,?,?,?,?,?,?,?)",
+            rusqlite::params![
+                meta["generationId"].as_str().expect("gen"),
+                meta["kbId"].as_str().expect("kb"),
+                meta["commitSha"].as_str().expect("commit"),
+                meta["fingerprint"].as_str().expect("fp"),
+                dims as i64,
+                quantization,
+                source
+                    .query_row::<f64, _, _>("SELECT int8_scale FROM meta LIMIT 1", [], |r| r.get(0))
+                    .expect("scale"),
+                meta["documentCount"].as_i64().expect("docs"),
+                meta["chunkCount"].as_i64().expect("chunks"),
+                kb_local::index_format::vec_version().expect("vec version"),
+                "{}"
+            ],
+        )
+        .expect("legacy meta");
+        drop(source);
+        conn.close().expect("close temp");
+        std::fs::remove_file(&index_path).expect("replace active file");
+        std::fs::rename(&tmp, &index_path).expect("install legacy file");
+    }
+
+    let before_epoch = f.store.kb(&f.kb).unwrap().unwrap().desired_epoch;
+    // A fresh open defers the sweep to its first write lock (the contended
+    // open path); taking it runs the sweep once over the legacy file.
+    let second = kb_local::Store::open(f.store.root()).expect("second open");
+    let guard = second.lock_write(&[]).expect("write lock");
+    drop(guard);
+    let after_epoch = second.kb(&f.kb).unwrap().unwrap().desired_epoch;
+    assert_eq!(
+        after_epoch,
+        before_epoch + 1,
+        "the format-upgrade sweep must schedule exactly one rebuild for a format 1 file"
+    );
+    // A second sweep over the same (still format 1) file must not schedule
+    // another rebuild: the pending desired generation now owns the upgrade.
+    let guard2 = second.lock_write(&[]).expect("second write lock");
+    drop(guard2);
+    assert_eq!(
+        second.kb(&f.kb).unwrap().unwrap().desired_epoch,
+        after_epoch,
+        "the format-upgrade sweep must not schedule twice"
+    );
+
+    // Sanity: the sweep's format predicate alone (same read-only query) says
+    // the legacy file is stale and a current file is not.
+    let stale = rusqlite::Connection::open_with_flags(
+        &index_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open legacy file")
+    .query_row(
+        "SELECT (SELECT format FROM meta LIMIT 1) < ?1",
+        [kb_local::index_format::format_version().expect("format")],
+        |r| r.get::<_, bool>(0),
+    )
+    .expect("stale check");
+    assert!(stale, "the legacy file must read as format-stale");
+}

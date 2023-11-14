@@ -25,6 +25,7 @@ import { comparePaths } from "../rrf";
 import {
   attemptTempPath,
   bitDimensions,
+  chunkContextText,
   chunkTextHash,
   EMPTY_INDEX_INT8_SCALE,
   float32Bytes,
@@ -38,6 +39,7 @@ import {
   quantizeInt8,
   renderIndexDdl,
   renderLexicalIndexDdl,
+  sectionBreadcrumb,
   sliceOf,
   unitVector,
 } from "./format";
@@ -81,6 +83,17 @@ export type IndexChunkInput = {
   span: SourceSpan;
   text: string;
   snippet: string;
+};
+
+/**
+ * The stored `chunks.context` of one chunk: `chunkContextText` over the document's path, its
+ * redacted page metadata (display title / title) and the chunk's section breadcrumb. Never part
+ * of `chunk_hash`, so a rebuild of an unchanged body reuses 100% of the stored vectors.
+ */
+export type ContextInput = {
+  path: string;
+  metadata: Record<string, unknown>;
+  headings: unknown;
 };
 
 /** The stored vector bytes of an unchanged chunk, copied from a file of the same layout and int8 scale. */
@@ -178,8 +191,8 @@ export class IndexWriter {
       : renderLexicalIndexDdl();
     for (const sql of ddl) db.exec(sql);
     this.insertDocument = db.prepare("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)");
-    this.insertChunk = db.prepare("INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)");
-    this.insertFts = db.prepare("INSERT INTO chunk_fts(rowid, text) VALUES(?,?)");
+    this.insertChunk = db.prepare("INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?,?)");
+    this.insertFts = db.prepare("INSERT INTO chunk_fts(rowid, text, context) VALUES(?,?,?)");
     this.insertHash = db.prepare("INSERT INTO chunk_hash(id, h) VALUES(?,?)");
     this.selectChunkTexts = db.prepare(
       "SELECT id, text FROM chunks WHERE id IN (SELECT value FROM json_each(?))",
@@ -285,6 +298,20 @@ export class IndexWriter {
       previous = chunk.chunkIndex;
     }
     const firstId = this.chunkCount + 1;
+    // The structural context of every chunk (format 2 `chunks.context`): the document's title,
+    // split path tokens and the chunk's section breadcrumb, all already redacted (the caller's
+    // metadata comes from the redaction the index build stored). Never hashed into `chunk_hash`.
+    const context = {
+      path: document.path,
+      metadata: document.metadata,
+      headings: document.metadata.headings,
+    };
+    const contextOf = (chunk: { span: SourceSpan }): string =>
+      chunkContextText(
+        context.path,
+        context.metadata,
+        sectionBreadcrumb(context.headings, chunk.span.startByte),
+      );
     this.db.transaction(() => {
       this.insertDocument.run(
         document.path,
@@ -309,11 +336,12 @@ export class IndexWriter {
           chunk.span.endByte,
           chunk.text,
           chunk.snippet,
+          contextOf(chunk),
         );
         id += 1;
       }
       chunks.forEach((chunk, at) => {
-        this.insertFts.run(firstId + at, chunk.text);
+        this.insertFts.run(firstId + at, chunk.text, contextOf(chunk));
         this.insertHash.run(firstId + at, chunkTextHash(chunk.text));
       });
     })();
@@ -339,7 +367,7 @@ export class IndexWriter {
     });
   }
 
-  /** Reuse key of each chunk id, in the order given (format 1 `chunk_hash`). */
+  /** Reuse key of each chunk id, in the order given (`chunk_hash`). */
   chunkHashes(ids: readonly number[]): Buffer[] {
     this.assertOpen();
     if (ids.length === 0) return [];

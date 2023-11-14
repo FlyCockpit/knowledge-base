@@ -121,7 +121,7 @@ async fn profileless_kb_builds_activates_and_searches_a_lexical_generation() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .expect("meta");
-    assert_eq!(meta, (None, None, None, None, 1));
+    assert_eq!(meta, (None, None, None, None, 2));
     let vector_tables: i64 = file
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE name IN ('chunk_vec','chunk_bits','chunk_int8')",

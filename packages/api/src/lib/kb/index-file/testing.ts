@@ -1,16 +1,28 @@
 /** Test support: deterministic index files built through the real writer. Never imported by app code. */
 
+import { closeSync, mkdirSync, openSync, unlinkSync } from "node:fs";
+import { dirname } from "node:path";
 import { CHUNK_OVERLAP, CHUNK_WORDS, sourceTokens } from "../chunk";
 import retrieval from "../fixtures/retrieval-quality.json" with { type: "json" };
 import { fusePageReciprocalRanks, fuseReciprocalRanks, suppressNearDuplicates } from "../rrf";
 import { kindOfBody } from "../structured";
 import {
   calibrationIds,
+  chunkTextHash,
+  EMPTY_INDEX_INT8_SCALE,
+  float32Bytes,
   generationFilePath,
   type IndexedRow,
   type IndexQuantization,
+  indexPragmas,
+  int8Bytes,
   int8Scale,
   isIdentifierQuery,
+  pad8,
+  quantizeInt8,
+  renderIndexDdl,
+  renderLegacyFormat1Ddl,
+  sliceOf,
   unitVector,
 } from "./format";
 import { configureIndexReader, createIndexReaderPool, type IndexReaderPool } from "./pool";
@@ -290,11 +302,23 @@ const retrievalPaths = () => Object.keys(retrieval.documents).sort();
  */
 export const multiChunkCorpus = retrieval.multiChunk as {
   documents: Record<string, string>;
+  /** Real write-time page metadata per document (displayTitle/title, headings). */
+  metadata: Record<string, { displayTitle?: string; title?: string; headings: unknown }>;
   chunkRanking: Record<string, string[]>;
   queries: Array<{ query: string; accept: string[] }>;
   exactCode: Array<{ query: string; target: string }>;
+  /** Format 2 lexical cases: stemming, Spanish, title/heading and path-only matches. */
+  contextQueries: Array<{ query: string; target: string }>;
   expectedOrder: Record<string, string[]>;
   description: string;
+};
+
+/** The corpus pages a recorded per-chunk ranking covers (drift check in `scoreRetrievalMulti`). */
+const multiChunkRankedPaths = (): ReadonlySet<string> => {
+  const ranked = new Set<string>();
+  for (const ranking of Object.values(multiChunkCorpus.chunkRanking))
+    for (const key of ranking) ranked.add(key.slice(0, key.lastIndexOf("#")));
+  return ranked;
 };
 
 const multiChunkPaths = () => Object.keys(multiChunkCorpus.documents).sort();
@@ -349,13 +373,14 @@ function multiChunkWeights(): Record<string, Map<string, number>> {
 
 /** One-hot chunk vector: with `replayMultiChunkQueryVector`, cosine order is the recorded order. */
 export function replayMultiChunkChunkVector(key: string): number[] {
-  const weights = multiChunkWeights();
-  if (!Object.values(weights).some((map) => map.has(key)))
-    throw new Error(`no multi-chunk ranking contains ${key}`);
   const at = key.indexOf("#");
   if (at < 0) throw new Error(`not a chunk key: ${key}`);
   const keyPath = key.slice(0, at);
   const keyIndex = Number(key.slice(at + 1));
+  // A chunk no recorded ranking covers (the analog guide's windows — its
+  // queries are lexical context cases) still needs a unit vector: one-hot at
+  // its own position, orthogonal to every recorded chunk's vector, so it can
+  // never rank in the vector arm of a recorded query.
   return multiChunkPaths().flatMap((path) => {
     const chunks = multiChunkWindows(multiChunkCorpus.documents[path]!).length;
     return Array.from({ length: chunks }, (_, chunkIndex) =>
@@ -384,6 +409,8 @@ export type MultiChunkScore = {
   guideTop3: number;
   /** Exact code queries ranking their code page first (hybrid AND lexical). */
   exactHit1: number;
+  /** Format 2 context queries (stemming/Spanish/title/path) ranking their page first. */
+  contextHit1: number;
   /** Guide queries with at most one hit per page in the default top 10. */
   uniquePages: number;
   /** Human-readable order diffs against `expectedOrder`. */
@@ -410,9 +437,15 @@ export async function scoreRetrievalMulti(
   const paths = multiChunkPaths();
   const texts = multiChunkCorpus.documents;
   const windows = new Map(paths.map((path) => [path, multiChunkWindows(texts[path]!)]));
-  const total = [...windows.values()].reduce((n, list) => n + list.length, 0);
-  if (total !== Object.values(multiChunkCorpus.chunkRanking)[0]!.length)
-    throw new Error(`chunker drift: ${total} windows`);
+  // The frozen per-chunk vector ranking covers the replayed corpus pages (the
+  // analog guide contributes windows but no recorded ranking keys — its
+  // queries are lexical context cases, never embedded).
+  const ranked = multiChunkRankedPaths();
+  const replayed = paths
+    .filter((path) => ranked.has(path))
+    .reduce((n, path) => n + windows.get(path)!.length, 0);
+  if (replayed !== Object.values(multiChunkCorpus.chunkRanking)[0]!.length)
+    throw new Error(`chunker drift: replayed ${replayed} windows`);
   const stored: number[][] = [];
   if (vectors)
     for (const path of paths)
@@ -422,6 +455,17 @@ export async function scoreRetrievalMulti(
     documents: paths.map((path) => ({
       path,
       chunks: windows.get(path)!,
+      // Real write-time page metadata from the fixture, so the writer derives
+      // the format 2 structural context (title + path tokens + section
+      // breadcrumb) exactly as a real build does.
+      metadata: {
+        type: null,
+        title: multiChunkCorpus.metadata[path]?.title ?? null,
+        titleFolded: null,
+        tags: [],
+        timestamp: "2026-01-01T00:00:00Z",
+        ...(multiChunkCorpus.metadata[path] ?? {}),
+      },
       // Real source spans from the production tokenizer (see multiChunkSpans):
       // the corpus documents are the chunker's input, so a window's byte
       // span is its first-to-last token range in the source. Loud on drift
@@ -451,6 +495,7 @@ export async function scoreRetrievalMulti(
   const score: MultiChunkScore = {
     guideTop3: 0,
     exactHit1: 0,
+    contextHit1: 0,
     uniquePages: 0,
     orderMismatches: [],
   };
@@ -516,6 +561,16 @@ export async function scoreRetrievalMulti(
         else score.exactHit1 += 1;
         if (!uniqueInTop10(order)) note(`${query} (${lane}) duplicate page in top 10`, order);
       }
+    }
+    // Format 2 lexical cases (stemming, Spanish, title/heading and path-only
+    // matches): the vector arm cannot rank a query it never embedded, so
+    // these run in the lexical lane (their single FTS arm is the fusion) in
+    // both lanes' harnesses.
+    for (const { query, target } of multiChunkCorpus.contextQueries) {
+      const order = (await fused(query, null)).map((h) => h.path);
+      if (order[0] !== target) note(`${query} (context) first != ${target}`, order);
+      else score.contextHit1 += 1;
+      if (!uniqueInTop10(order)) note(`${query} (context) duplicate page in top 10`, order);
     }
   } finally {
     closeIndexHandle(handle);
@@ -601,4 +656,155 @@ export async function scoreRetrieval(
     closeIndexHandle(handle);
   }
   return score;
+}
+
+/**
+ * Builds a real legacy format 1 index file (`meta.format = 1`, no `chunks.context` column,
+ * unweighted one-column FTS5): the exact `legacyFormat1` fixture DDL through `loadSqlite`,
+ * because the production writer only renders the current format. Chunk texts and hashes go
+ * through the same `chunkTextHash` the writer hashes with, so a format 2 rebuild of the same
+ * documents can prove its `chunk_hash` rows and stored vector bytes byte-identical. The result
+ * mirrors the tail of `buildTestIndex` and opens through the normal readers, which branch it by
+ * stored format.
+ */
+export function buildLegacyFormat1Index(options: {
+  indexDir: string;
+  kbId?: string;
+  generationId?: string;
+  commitSha?: string;
+  fingerprint?: string;
+  documents: Array<{
+    path: string;
+    state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED" | "SKIPPED_ERROR";
+    chunks: Array<{ text: string; span: { startByte: number; endByte: number } }>;
+    metadata: Record<string, unknown>;
+    source: Record<string, unknown>;
+  }>;
+  quantization: IndexQuantization;
+  dimensions: number;
+  vectorFor: (id: number, dims: number) => number[];
+}): { path: string; int8Scale: number | null; expected: ExpectedIndexMeta } {
+  const kbId = options.kbId ?? TEST_KB_ID;
+  const generationId = options.generationId ?? TEST_GENERATION_ID;
+  const commitSha = options.commitSha ?? TEST_COMMIT;
+  const fingerprint = options.fingerprint ?? TEST_FINGERPRINT;
+  const { quantization, dimensions } = options;
+  const path = generationFilePath(options.indexDir, kbId, generationId);
+  mkdirSync(dirname(path), { recursive: true });
+  // An empty final file first (`wx`): the builder writes the final name directly (never a real
+  // attempt's temp), so callers open it through the normal read path.
+  closeSync(openSync(path, "wx", 0o600));
+  const Database = loadSqlite();
+  const db = new Database(path, { fileMustExist: true });
+  try {
+    loadVec(db);
+    for (const pragma of indexPragmas()) db.exec(pragma);
+    for (const sql of renderLegacyFormat1Ddl("hybrid")) db.exec(sql);
+    // Vector tables are format-independent (same DDL in both formats, `{dims}` substituted).
+    for (const sql of renderIndexDdl(quantization, dimensions))
+      if (/chunk_vec|chunk_bits|chunk_int8/.test(sql)) db.exec(sql);
+    const insertDocument = db.prepare("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)");
+    const insertChunk = db.prepare("INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)");
+    const insertFts = db.prepare("INSERT INTO chunk_fts(rowid, text) VALUES(?,?)");
+    const insertHash = db.prepare("INSERT INTO chunk_hash(id, h) VALUES(?,?)");
+    let chunkCount = 0;
+    let documentCount = 0;
+    for (const document of options.documents) {
+      insertDocument.run(
+        document.path,
+        "b".repeat(40),
+        `sha256:${"c".repeat(64)}`,
+        null,
+        document.state,
+        document.chunks.length,
+        JSON.stringify(document.source),
+        JSON.stringify(document.metadata),
+        JSON.stringify([]),
+      );
+      for (const [chunkIndex, chunk] of document.chunks.entries()) {
+        const id = chunkCount + 1;
+        insertChunk.run(
+          id,
+          document.path,
+          chunkIndex,
+          chunkIndex,
+          chunkIndex + 1,
+          chunk.span.startByte,
+          chunk.span.endByte,
+          chunk.text,
+          chunk.text.slice(0, 40),
+        );
+        insertFts.run(id, chunk.text);
+        insertHash.run(id, chunkTextHash(chunk.text));
+        chunkCount += 1;
+      }
+      documentCount += 1;
+    }
+    const scale =
+      chunkCount > 0
+        ? int8Scale(
+            calibrationIds(chunkCount).map((id) =>
+              unitVector(options.vectorFor(id, dimensions), dimensions),
+            ),
+          )
+        : null;
+    if (quantization === "int8") {
+      const insertVector = db.prepare(
+        "INSERT INTO chunk_vec(rowid, slice, embedding) VALUES(?,?,vec_int8(?))",
+      );
+      for (let id = 1; id <= chunkCount; id++) {
+        const unit = unitVector(options.vectorFor(id, dimensions), dimensions);
+        insertVector.run(BigInt(id), BigInt(sliceOf(id)), int8Bytes(quantizeInt8(unit, scale!)));
+      }
+    } else {
+      const insertBits = db.prepare(
+        "INSERT INTO chunk_bits(id, b) VALUES(?, vec_quantize_binary(vec_f32(?)))",
+      );
+      const insertInt8 = db.prepare("INSERT INTO chunk_int8(id, e) VALUES(?,?)");
+      for (let id = 1; id <= chunkCount; id++) {
+        const unit = unitVector(options.vectorFor(id, dimensions), dimensions);
+        insertBits.run(id, float32Bytes(pad8(unit)));
+        insertInt8.run(id, int8Bytes(quantizeInt8(unit, scale!)));
+      }
+    }
+    db.prepare(
+      "INSERT INTO meta(format,generation_id,kb_id,commit_sha,fingerprint,dimensions,quantization,int8_scale,document_count,chunk_count,vec_version,host_snapshot) VALUES(1,?,?,?,?,?,?,?,?,?,?,?)",
+    ).run(
+      generationId,
+      kbId,
+      commitSha,
+      fingerprint,
+      dimensions,
+      quantization,
+      scale ?? EMPTY_INDEX_INT8_SCALE,
+      documentCount,
+      chunkCount,
+      loadVec(db),
+      "{}",
+    );
+    if (db.pragma("journal_mode", { simple: true }) !== "delete")
+      throw new Error("journal mode is not delete");
+    db.close();
+    return {
+      path,
+      int8Scale: scale,
+      expected: {
+        generationId,
+        kbId,
+        commitSha,
+        fingerprint,
+        dimensions,
+        chunkCount,
+        documentCount,
+      },
+    };
+  } catch (error) {
+    db.close();
+    try {
+      unlinkSync(path);
+    } catch {
+      /* nothing to clean */
+    }
+    throw error;
+  }
 }

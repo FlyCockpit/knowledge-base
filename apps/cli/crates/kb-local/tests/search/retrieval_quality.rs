@@ -84,7 +84,20 @@ async fn multi_chunk_lane(f: &Fixture, mc: &retrieval::MultiChunk) -> retrieval:
         .await
         .expect("build");
     assert!(f.store.activate_built(b).expect("activate"));
-    mc.score(f, async |_, q| Ok(mc.multi_chunk_query(q))).await
+    // The context queries never entered the frozen vector ranking (the analog
+    // guide's queries are lexical cases); their embed returns a zero vector,
+    // which the search degrades to the lexical arm only — exactly the lane
+    // that can rank a query the vector arm never embedded.
+    let ranked: std::collections::BTreeSet<&str> =
+        mc.chunk_ranking.iter().map(|(q, _)| q.as_str()).collect();
+    mc.score(f, async |_, q| {
+        if ranked.contains(q) {
+            Ok(mc.multi_chunk_query(q))
+        } else {
+            Ok(vec![0.; mc.chunk_count()])
+        }
+    })
+    .await
 }
 
 #[tokio::test]

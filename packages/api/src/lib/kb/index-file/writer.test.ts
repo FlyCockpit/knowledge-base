@@ -21,10 +21,13 @@ import {
   generationFilePath,
   INDEX_QUANTIZATIONS,
   renderIndexDdl,
+  renderLegacyFormat1Ddl,
 } from "./format";
 import { PROBE_EXPECTED, PROBE_FTS_TERM, PROBE_INDEX_GZIP_BASE64 } from "./probe-fixture";
 import {
   closeIndexHandle,
+  ftsArm,
+  indexFileNeedsFormatUpgrade,
   NO_STOP,
   openIndexReadOnly,
   probeIndexHandle,
@@ -33,7 +36,9 @@ import {
 } from "./reader";
 import { loadSqlite } from "./sqlite";
 import {
+  buildLegacyFormat1Index,
   buildTestIndex,
+  readStoredVector,
   TEST_COMMIT,
   TEST_FINGERPRINT,
   TEST_GENERATION_ID,
@@ -463,6 +468,257 @@ describe("empty indexes", () => {
   it("the empty-index scale is the shared fixture value", () => {
     expect(EMPTY_INDEX_INT8_SCALE).toBe(cases.emptyIndexInt8Scale);
     expect(EMPTY_INDEX_INT8_SCALE).toBeGreaterThan(0);
+  });
+});
+
+describe("format 2 stored context and unchanged reuse keys", () => {
+  it("stores the context column per chunk and leaves chunk_hash = SHA256(text) only", async () => {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      documents: [
+        {
+          path: "guides/ordered-edits.md",
+          chunks: ["Ordered edits body text.", "Second chunk body."],
+          metadata: {
+            type: null,
+            title: "Ordered edits",
+            titleFolded: "ordered edits",
+            displayTitle: "Ordered edits guide",
+            headings: [
+              { b: 0, l: 1, t: "Editing" },
+              { b: 10, l: 2, t: "Reordering" },
+            ],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+    });
+    const Database = loadSqlite();
+    const db = new Database(built.path, { readonly: true });
+    try {
+      const rows = db.prepare("SELECT id, context FROM chunks ORDER BY id").all() as Array<{
+        id: number;
+        context: string;
+      }>;
+      expect(rows).toEqual([
+        // displayTitle + split path tokens + breadcrumb (both headings at byte 0..10 <= 0? only b<=0)
+        { id: 1, context: "Ordered edits guide guides ordered edits md Editing" },
+        { id: 2, context: "Ordered edits guide guides ordered edits md Editing Reordering" },
+      ]);
+      // chunk_hash stays the text hash exactly (TS `chunkTextHash`), so a rebuild of an
+      // unchanged body reuses 100% of the stored vectors.
+      const hashes = db
+        .prepare("SELECT h.id, h.h FROM chunk_hash h JOIN chunks c ON c.id = h.id ORDER BY h.id")
+        .all() as Array<{ id: number; h: Buffer }>;
+      const texts = db.prepare("SELECT id, text FROM chunks ORDER BY id").all() as Array<{
+        id: number;
+        text: string;
+      }>;
+      expect(hashes.map(({ id, h }) => ({ id, hex: h.toString("hex") }))).toEqual(
+        texts.map(({ id, text }) => ({ id, hex: chunkTextHash(text).toString("hex") })),
+      );
+    } finally {
+      db.close();
+    }
+    const handle = openIndexReadOnly(indexDir, built.expected);
+    try {
+      // The stored context is searchable with a weighted bm25 over text + context.
+      const hits = ftsArm(
+        handle.db,
+        handle.meta,
+        "ordered edits guide",
+        { filtered: false, rowFiltered: false, chunks: 2 },
+        NO_STOP,
+      );
+      expect(hits.map((hit) => hit.path)).toEqual([
+        "guides/ordered-edits.md",
+        "guides/ordered-edits.md",
+      ]);
+      expect(hits.map((hit) => hit.chunkIndex)).toEqual([0, 1]);
+      expect(hits.every((hit) => Number.isFinite(hit.score))).toBe(true);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("rebuilds with identical chunk_hash and vector bytes (zero re-embedding)", async () => {
+    const indexDir = tempDir();
+    const documents = [
+      { path: "a.md", chunks: ["alpha body one", "alpha body two"] },
+      { path: "b.md", chunks: ["beta body three"] },
+    ];
+    const first = await buildTestIndex({ indexDir, documents, quantization: "int8" });
+    const firstHashes = (first as unknown as { expected: { chunkCount: number } }).expected
+      .chunkCount;
+    expect(firstHashes).toBe(3);
+    const firstVectors = [1, 2, 3].map((id) => readStoredVector(first.path, id));
+    // A rebuild (new generation, same bodies, richer context) copies the stored vectors
+    // byte for byte: the reuse key never sees the context column.
+    const second = await buildTestIndex({
+      indexDir,
+      documents,
+      kbId: TEST_KB_ID,
+      generationId: "rebuildgenrebuildgenrebuild",
+      quantization: "int8",
+    });
+    const secondVectors = [1, 2, 3].map((id) => readStoredVector(second.path, id));
+    expect(secondVectors).toEqual(firstVectors);
+    const Database = loadSqlite();
+    const hashes = (path: string) => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return (
+          db.prepare("SELECT id, hex(h) AS hex FROM chunk_hash ORDER BY id").all() as Array<{
+            id: number;
+            hex: string;
+          }>
+        ).map((row) => row.hex.toLowerCase());
+      } finally {
+        db.close();
+      }
+    };
+    expect(hashes(second.path)).toEqual(hashes(first.path));
+  });
+
+  it("upgrades a legacy format 1 file: identical chunk_hash and vector bytes, v2 schema", async () => {
+    const indexDir = tempDir();
+    const documents = [
+      {
+        path: "guides/repeat.md",
+        chunks: ["repeating edits body one", "repeat edits body two"],
+        metadata: {
+          type: null,
+          title: "Repeating edits",
+          tags: [],
+          timestamp: "2026-01-01T00:00:00Z",
+        } as Record<string, unknown>,
+      },
+      {
+        path: "notes/plain.md",
+        chunks: ["unrelated body three"],
+        metadata: {
+          type: null,
+          title: null,
+          tags: [],
+          timestamp: "2026-01-01T00:00:00Z",
+        } as Record<string, unknown>,
+      },
+    ];
+    // The same documents, chunk order and vector inputs as the format 2 build below.
+    const legacyChunks = (texts: string[]) =>
+      texts.map((text, chunkIndex) => ({
+        text,
+        span: { startByte: chunkIndex * 10, endByte: chunkIndex * 10 + text.length },
+      }));
+    const legacy = buildLegacyFormat1Index({
+      indexDir,
+      generationId: "legacygenlegacygenlegacygen1",
+      quantization: "int8",
+      dimensions: 8,
+      vectorFor: testVector,
+      documents: documents.map((document) => ({
+        path: document.path,
+        state: "INDEXED" as const,
+        chunks: legacyChunks(document.chunks),
+        metadata: document.metadata,
+        source: { commitSha: TEST_COMMIT, documentCitations: [], assetRefs: [] },
+      })),
+    });
+    const Database = loadSqlite();
+    // DDL of the app tables only: vec0's lazily created shadow tables (chunk_vec_*, on the
+    // first insert) and sqlite_sequence are internal, as in the probe fixture check.
+    const schemaOf = (path: string) => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return (
+          db
+            .prepare(
+              "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'chunk_fts_%' AND name NOT LIKE 'chunk_vec_%' AND name != 'sqlite_sequence' ORDER BY rowid",
+            )
+            .all() as { sql: string }[]
+        ).map((row) => row.sql);
+      } finally {
+        db.close();
+      }
+    };
+    // The legacy file really is format 1: its schema is the exact legacy DDL (plus the
+    // format-independent vector tables), and its FTS5 table has no context column.
+    expect(schemaOf(legacy.path).sort()).toEqual(
+      [...renderLegacyFormat1Ddl("hybrid"), ...renderIndexDdl("int8", 8).slice(-1)].sort(),
+    );
+    const legacyDb = new Database(legacy.path, { readonly: true });
+    try {
+      expect(
+        legacyDb
+          .prepare("SELECT 1 FROM pragma_table_xinfo('chunk_fts') WHERE name='context'")
+          .get(),
+      ).toBeUndefined();
+      expect(legacyDb.prepare("SELECT format FROM meta").get()).toEqual({ format: 1 });
+    } finally {
+      legacyDb.close();
+    }
+
+    // The upgrade: the same documents rebuilt by the current writer (format 2).
+    const current = await buildTestIndex({
+      indexDir,
+      documents,
+      generationId: "upgradedgenupgradedgenup1",
+      quantization: "int8",
+      dimensions: 8,
+      vectorFor: testVector,
+    });
+    // Same kb/commit/fingerprint/dimensions and the same chunk and document counts (only the
+    // generation id differs: an upgrade is a new generation of the same KB).
+    expect(current.expected).toEqual({
+      ...legacy.expected,
+      generationId: current.expected.generationId,
+    });
+    // The rebuild's schema is exactly the format 2 DDL (probe-style check).
+    expect(schemaOf(current.path).sort()).toEqual(renderIndexDdl("int8", 8).sort());
+    // Zero re-embedding on upgrade: the context column changed nothing hashed or stored.
+    const hashes = (path: string) => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return (
+          db.prepare("SELECT id, hex(h) AS hex FROM chunk_hash ORDER BY id").all() as Array<{
+            id: number;
+            hex: string;
+          }>
+        ).map((row) => row.hex.toLowerCase());
+      } finally {
+        db.close();
+      }
+    };
+    expect(hashes(current.path)).toEqual(hashes(legacy.path));
+    expect(hashes(current.path)).toEqual(
+      ["repeating edits body one", "repeat edits body two", "unrelated body three"].map((text) =>
+        chunkTextHash(text).toString("hex"),
+      ),
+    );
+    const vectors = [1, 2, 3].map((id) => readStoredVector(current.path, id));
+    expect(vectors).toEqual([1, 2, 3].map((id) => readStoredVector(legacy.path, id)));
+    // The context column is populated on the format 2 side (title + path tokens present).
+    const contexts = new Database(current.path, { readonly: true });
+    try {
+      expect(
+        (
+          contexts.prepare("SELECT context FROM chunks ORDER BY id").all() as Array<{
+            context: string;
+          }>
+        ).map((row) => row.context),
+      ).toEqual([
+        "Repeating edits guides repeat md",
+        "Repeating edits guides repeat md",
+        "notes plain md",
+      ]);
+    } finally {
+      contexts.close();
+    }
+    // Both files open through the normal readers; only the legacy one needs an upgrade.
+    expect(indexFileNeedsFormatUpgrade(legacy.path)).toBe(true);
+    expect(indexFileNeedsFormatUpgrade(current.path)).toBe(false);
   });
 });
 

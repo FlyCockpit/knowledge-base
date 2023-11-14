@@ -1,5 +1,5 @@
 /**
- * Shared SQLite index file format v1 (server writer/reader; the CLI reads the same
+ * Shared SQLite index file format (server writer/reader; the CLI reads the same
  * fixture). Pure: no SQLite, no filesystem access beyond path construction.
  */
 import { createHash } from "node:crypto";
@@ -13,7 +13,7 @@ import { redactForEmbed } from "../redact-for-embed";
 import { containsKnownCredentialPatterns } from "../sensitive-text";
 import type { Scalar, StructuredRow } from "../structured";
 
-/** The single format written by every writer, including `chunk_hash`. */
+/** The single format written by every writer; readers accept `READABLE_INDEX_FORMATS`. */
 export const INDEX_FORMAT = spec.format;
 /** The single format every reader accepts. */
 export const READABLE_INDEX_FORMATS: readonly number[] = spec.readableFormats;
@@ -27,6 +27,12 @@ export const VECTOR_REUSE_MIN_FRACTION = spec.vectorReuse.minReusedFraction;
 export function chunkTextHash(text: string): Buffer {
   return createHash("sha256").update(text, "utf8").digest();
 }
+/**
+ * bm25 weight of the `context` column relative to the body `text` column (format 2 only; format 1
+ * files have no context column and rank with plain `bm25(chunk_fts)`). Consumed by the TS reader
+ * and the Rust CLI from this one fixture value (`fts_context_weight`), so the two arms cannot drift.
+ */
+export const FTS_CONTEXT_WEIGHT = spec.ftsContextWeight;
 export const VEC_VERSION = spec.vecVersion;
 /** vec0 partition / hamming slice size: `slice = (id - 1) >> 16`. */
 export const SLICE_ROWS = spec.sliceRows;
@@ -82,6 +88,24 @@ export function renderIndexDdl(quantization: IndexQuantization, dims: number): s
 export function renderLexicalIndexDdl(): string[] {
   return spec.statements.map((sql) =>
     sql.startsWith("CREATE TABLE meta(") ? spec.lexicalMetaStatement : sql,
+  );
+}
+
+/**
+ * The exact format 1 DDL, kept only so tests can build a real format 1 file and prove the
+ * readers still branch it (and that a rebuild upgrades it). Never written by any writer.
+ * `meta` picks the stored meta row's profile: `"hybrid"` (fingerprint/dimensions/quantization
+ * set, the fixture's own `CHECK(format=1)` meta statement) or `"lexical"` (profile columns
+ * null, the fixture's lexical meta statement).
+ */
+export function renderLegacyFormat1Ddl(meta: "hybrid" | "lexical" = "lexical"): string[] {
+  const legacy = spec.legacyFormat1 as {
+    statements: string[];
+    lexicalMetaStatement: string;
+  };
+  const lexicalMeta = legacy.lexicalMetaStatement;
+  return legacy.statements.map((sql) =>
+    sql.startsWith("CREATE TABLE meta(") ? (meta === "lexical" ? lexicalMeta : sql) : sql,
   );
 }
 
@@ -338,9 +362,81 @@ export function ftsMatch(units: readonly string[]): string {
   return units.length === 0 ? '""' : units.join(" OR ");
 }
 
+/**
+ * The stored `chunks.context` of one chunk (format 2; CLI twin `chunk_context_text` in
+ * `kb-local/src/index.rs`): the document's display title (or plain title), its path split at
+ * every non-alphanumeric run and inside camelCase/digit boundaries, and the chunk's section
+ * breadcrumb (`sectionBreadcrumb`, at most 3 levels), joined with single spaces. Empty when the
+ * document contributes nothing (never a bare separator), so a chunk of a title-less document
+ * without headings stores `''`. Every input is already redacted at write time; nothing is hashed
+ * into `chunk_hash`, so a format-2 rebuild reuses 100% of the stored vectors.
+ */
+export function chunkContextText(
+  path: string,
+  metadata: { displayTitle?: unknown; title?: unknown },
+  breadcrumb: readonly string[],
+): string {
+  const parts: string[] = [];
+  const title =
+    typeof metadata.displayTitle === "string" && metadata.displayTitle.trim().length > 0
+      ? metadata.displayTitle
+      : typeof metadata.title === "string" && metadata.title.trim().length > 0
+        ? metadata.title
+        : null;
+  if (title !== null) parts.push(title.trim());
+  for (const token of splitPathTokens(path)) parts.push(token);
+  for (const heading of breadcrumb) if (heading.trim().length > 0) parts.push(heading.trim());
+  return parts.join(" ");
+}
+
+/** Path tokens: every non-alphanumeric run splits, then camelCase/digit boundaries split (CLI twin `path_tokens`). */
+export function splitPathTokens(path: string): string[] {
+  const out: string[] = [];
+  for (const run of path.split(/[^[\p{Alphabetic}\p{N}]+/u)) {
+    if (run.length === 0) continue;
+    for (const token of run.split(
+      /(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/u,
+    ))
+      if (token.length > 0) out.push(token);
+  }
+  return out;
+}
 /** FTS5 MATCH text of a query: any of its units. */
 export function ftsQuery(text: string): string {
   return ftsMatch(ftsUnits(text));
+}
+
+/**
+ * Section breadcrumb of a chunk (CLI twin `citation::section_of`): the stored body headings whose
+ * byte offset is <= the chunk's start (the last one at each distinct level, deepest first, at most
+ * 3 levels), from the document's redacted metadata. A heading inside a fenced code block is never
+ * stored, and the values are already redacted at write time. Legacy documents without headings get
+ * an empty list. `reader.ts`'s citation projection and the writer's `chunkContextText` share it.
+ */
+export function sectionBreadcrumb(headings: unknown, startByte: number): string[] {
+  if (!Array.isArray(headings)) return [];
+  const atOrBefore = headings.filter(
+    (heading): heading is { b?: unknown; t?: unknown } =>
+      typeof heading === "object" &&
+      heading !== null &&
+      typeof (heading as { b?: unknown }).b === "number" &&
+      (heading as { b: number }).b <= startByte &&
+      typeof (heading as { t?: unknown }).t === "string" &&
+      (heading as { t: string }).t.length > 0,
+  );
+  const trail: Array<{ level: number; title: string }> = [];
+  for (const heading of atOrBefore) {
+    const level: number =
+      typeof (heading as { l?: unknown }).l === "number" ? (heading as { l: number }).l : 1;
+    const title: string = (heading as { t: string }).t;
+    const last = trail.at(-1);
+    if (last && last.level === level) trail[trail.length - 1] = { level, title };
+    else if (last && last.level > level) {
+      while (trail.length > 0 && trail.at(-1)!.level >= level) trail.pop();
+      trail.push({ level, title });
+    } else trail.push({ level, title });
+  }
+  return trail.slice(-3).map((entry) => entry.title);
 }
 
 /**

@@ -7,6 +7,7 @@ use crate::generations::{
     ProfileSnapshot, Serve, completion_permit, decode, json, kb_permit, ms, phase, read_permit,
     serve_rank_sql, states_sql,
 };
+use crate::index_format;
 use crate::{Store, StoreError, locks, paths, state};
 use kb_client::types::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -121,7 +122,11 @@ impl Store {
     /// generation). Bounded by the live-KB keyset walk; a KB already
     /// carrying a pending desired generation is left alone, and the
     /// metadata is read from the KB's own active index file so nothing is
-    /// rewritten when every document already carries it.
+    /// rewritten when every document already carries it. The same sweep
+    /// also schedules the one rebuild an active file in an older index
+    /// format is owed (the format-upgrade trigger; vectors are reused, no
+    /// re-embedding), and one read-only pass over each active file
+    /// decides both reasons together.
     pub(crate) fn schedule_kind_rebuilds(&self) -> Result<(), StoreError> {
         let mut after = None;
         loop {
@@ -158,14 +163,24 @@ impl Store {
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
                 );
                 let Ok(conn) = conn else { continue };
-                let missing = conn.query_row(
-                    "SELECT count(*) FROM documents WHERE json_type(metadata_json,'$.kind') IS NULL",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                );
-                let Ok(missing) = missing else { continue };
+                // One read-only pass over the active file decides both rebuild
+                // reasons: legacy documents still missing their page kind, and
+                // an index file written in an older format than the current
+                // one (a format upgrade rebuilds once, reusing every stored
+                // vector). A file whose meta row is unreadable is skipped like
+                // any other unreadable file.
+                let (missing, stale_format) = match conn
+                    .query_row(
+                        "SELECT (SELECT count(*) FROM documents WHERE json_type(metadata_json,'$.kind') IS NULL), \
+                         (SELECT (SELECT format FROM meta LIMIT 1) < ?1)",
+                        [index_format::format_version().unwrap_or(i64::MAX)],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+                    ) {
+                    Ok(pair) => pair,
+                    Err(_) => continue,
+                };
                 drop(conn);
-                if missing == 0 {
+                if missing == 0 && !stale_format {
                     continue;
                 }
                 let tx = self.conn.unchecked_transaction()?;
