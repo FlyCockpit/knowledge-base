@@ -79,6 +79,28 @@ mod js_number {
     }
 }
 
+/// Nullable output key carrying a finite JS number: present, `null` → `None`,
+/// integral values serialized without `.0` like JavaScript.
+mod nullable_js_number {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(value: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(number) => js_number::serialize(number, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+        let value = Option::<f64>::deserialize(d)?;
+        if value.is_none_or(f64::is_finite) {
+            Ok(value)
+        } else {
+            Err(D::Error::custom("non-finite number"))
+        }
+    }
+}
+
 // ── Scalars ─────────────────────────────────────────────────────────────────
 
 /// A scalar failed its kb/1 format. Never carries the rejected text.
@@ -381,6 +403,27 @@ pub enum Freshness {
     Unavailable,
 }
 
+/// Stage of the build a progress sample describes: converting documents, then
+/// embedding chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IndexProgressPhase {
+    Converting,
+    Embedding,
+}
+
+/// Bounded progress of the build running for the desired generation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexBuildProgress {
+    pub phase: IndexProgressPhase,
+    pub done: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub total: Option<i64>,
+    #[serde(with = "nullable_js_number")]
+    pub percent: Option<f64>,
+}
+
 /// What a `knowledge_embedding_profile_set` left in place: `Pending` = a
 /// semantic generation of that profile is scheduled or building; `Current` =
 /// the active one already serves that exact profile at the head, so nothing
@@ -635,6 +678,9 @@ pub struct IndexStatus {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    /// Progress of the live build while one runs; null otherwise.
+    #[serde(deserialize_with = "nullable")]
+    pub progress: Option<IndexBuildProgress>,
     #[serde(deserialize_with = "nullable")]
     pub rebuild_pending: Option<RebuildPendingReason>,
 }
@@ -1269,6 +1315,50 @@ mod tests {
             format!("{token:?} {cloned}"),
             "SecretToken([redacted]) [redacted]"
         );
+    }
+
+    #[test]
+    fn build_progress_round_trips_and_keeps_js_number_shape() {
+        for wire in [
+            serde_json::json!({
+                "phase": "embedding",
+                "done": 32,
+                "total": 128,
+                "percent": 0.25
+            }),
+            serde_json::json!({
+                "phase": "converting",
+                "done": 8,
+                "total": null,
+                "percent": null
+            }),
+            // An integral percent serializes without a trailing `.0`, like JS.
+            serde_json::json!({
+                "phase": "embedding",
+                "done": 4,
+                "total": 4,
+                "percent": 1
+            }),
+        ] {
+            let decoded: IndexBuildProgress =
+                serde_json::from_value(wire.clone()).expect("progress");
+            assert_eq!(
+                decoded.phase,
+                if wire["phase"] == "embedding" {
+                    IndexProgressPhase::Embedding
+                } else {
+                    IndexProgressPhase::Converting
+                }
+            );
+            assert_eq!(serde_json::to_value(&decoded).expect("encode"), wire);
+        }
+        // A phase outside the two build stages, and an unknown key, both fail.
+        for bad in [
+            serde_json::json!({"phase":"calibrating","done":1,"total":2,"percent":0.5}),
+            serde_json::json!({"phase":"embedding","done":1,"total":2,"percent":0.5,"extra":1}),
+        ] {
+            assert!(serde_json::from_value::<IndexBuildProgress>(bad).is_err());
+        }
     }
 
     #[test]

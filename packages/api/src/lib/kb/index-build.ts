@@ -383,6 +383,27 @@ export async function runIndexBuildDelivery(db: PrismaClient, options: BuildOpti
 type Fenced = <T>(run: (query: LockQuery) => Promise<T>) => Promise<T>;
 
 /**
+ * Bounded build progress on the live BUILDING attempt: written inside the fenced
+ * transaction that already holds the attempt epoch CAS, so a superseded attempt
+ * cannot report it. Publish, failure and the next attempt's reset clear it.
+ */
+async function writeBuildProgress(
+  query: LockQuery,
+  generationId: string,
+  attemptEpoch: number,
+  phase: "converting" | "embedding",
+  done: number,
+  total: number | null,
+): Promise<void> {
+  const updated = await query(
+    `UPDATE index_generation SET "progressPhase"=$2::"BuildProgressPhase","progressDone"=$3,"progressTotal"=$4
+    WHERE id=$1 AND attempt=$5 AND state='BUILDING'`,
+    [generationId, phase, done, total, attemptEpoch],
+  );
+  if (updated.rowCount !== 1) throw new DurableJobFenceError();
+}
+
+/**
  * Long synchronous build loops (vector reuse, hashing, scans of the previous file) yield to
  * the event loop every this many rows, so the attempt heartbeat keeps the lease alive, and
  * recheck the attempt fence every `REUSE_FENCE_ROWS`, so a lost attempt stops promptly.
@@ -548,6 +569,7 @@ async function embedPass(
   topUp: (query: LockQuery, projected: number) => Promise<void>,
   signal: AbortSignal,
   indexDir: string,
+  attemptEpoch: number,
 ): Promise<void> {
   const source = chunkCount > 0 ? await openReuseSource(indexDir, snapshot, fenced, signal) : null;
   try {
@@ -565,14 +587,32 @@ async function embedPass(
       let hits = 0;
       for (const hash of hashes.values()) if (source.byHash.has(hash)) hits += 1;
       if (hits >= VECTOR_REUSE_MIN_FRACTION * chunkCount) {
-        await reusePass(file, snapshot, embedder, kind, chunkCount, fenced, topUp, signal, {
-          source,
-          hashes,
-        });
+        await reusePass(
+          file,
+          snapshot,
+          embedder,
+          kind,
+          chunkCount,
+          fenced,
+          topUp,
+          signal,
+          { source, hashes },
+          attemptEpoch,
+        );
         return;
       }
     }
-    await freshPass(file, snapshot, embedder, kind, chunkCount, fenced, topUp, signal);
+    await freshPass(
+      file,
+      snapshot,
+      embedder,
+      kind,
+      chunkCount,
+      fenced,
+      topUp,
+      signal,
+      attemptEpoch,
+    );
   } finally {
     if (source) closeIndexHandle(source.handle);
   }
@@ -589,24 +629,44 @@ async function reusePass(
   topUp: (query: LockQuery, projected: number) => Promise<void>,
   signal: AbortSignal,
   reuse: { source: ReuseSource; hashes: Map<number, string> },
+  attemptEpoch: number,
 ): Promise<void> {
   const perChunk = vectorBytesPerChunk(snapshot.quantization, snapshot.dimensions);
-  await fenced((query) =>
-    topUp(query, file.sizeBytes() + chunkCount * perChunk + INDEX_SLACK_BYTES),
-  );
+  let known = 0;
+  await fenced(async (query) => {
+    await topUp(query, file.sizeBytes() + chunkCount * perChunk + INDEX_SLACK_BYTES);
+    await writeBuildProgress(
+      query,
+      snapshot.generationId,
+      attemptEpoch,
+      "embedding",
+      0,
+      chunkCount,
+    );
+  });
   file.setInt8Scale(reuse.source.scale);
   const batchSize = kind === "SYSTEM_BUILTIN" ? 1 : 32;
   const pending: number[] = [];
   const embedPending = async () => {
     if (pending.length === 0) return;
     const ids = pending.splice(0);
-    // A revoked or retargeted profile stops spending at the next batch.
-    await fenced((query) =>
-      usableIndexProfile(query, snapshot.providerId, snapshot.revision, "build"),
-    );
+    // A revoked or retargeted profile stops spending at the next batch; the batch
+    // boundary is also where the live build reports its embedding progress.
+    await fenced(async (query) => {
+      await usableIndexProfile(query, snapshot.providerId, snapshot.revision, "build");
+      await writeBuildProgress(
+        query,
+        snapshot.generationId,
+        attemptEpoch,
+        "embedding",
+        known,
+        chunkCount,
+      );
+    });
     const vectors = await embedder.embed(file.chunkTexts(ids), { purpose: "document", signal });
     if (vectors.length !== ids.length) throw new Error("Embedding count");
     file.appendVectors(ids.map((id, i) => ({ id, vector: vectors[i]! })));
+    known += ids.length;
   };
   const stored: Array<{ id: number; stored: StoredVector }> = [];
   for (let id = 1; id <= chunkCount; id++) {
@@ -615,7 +675,17 @@ async function reusePass(
       file.appendStored(stored.splice(0));
       await yieldToHeartbeat(signal);
     }
-    if (id % REUSE_FENCE_ROWS === 0) await fenced(async () => {});
+    if (id % REUSE_FENCE_ROWS === 0)
+      await fenced((query) =>
+        writeBuildProgress(
+          query,
+          snapshot.generationId,
+          attemptEpoch,
+          "embedding",
+          known,
+          chunkCount,
+        ),
+      );
     const old = reuse.source.byHash.get(reuse.hashes.get(id)!);
     if (old === undefined) {
       pending.push(id);
@@ -633,6 +703,7 @@ async function reusePass(
       continue;
     }
     stored.push({ id, stored: copied });
+    known += 1;
   }
   file.appendStored(stored.splice(0));
   await embedPending();
@@ -648,17 +719,37 @@ async function freshPass(
   fenced: Fenced,
   topUp: (query: LockQuery, projected: number) => Promise<void>,
   signal: AbortSignal,
+  attemptEpoch: number,
 ): Promise<void> {
   const perChunk = vectorBytesPerChunk(snapshot.quantization, snapshot.dimensions);
-  await fenced((query) =>
-    topUp(query, file.sizeBytes() + chunkCount * perChunk + INDEX_SLACK_BYTES),
-  );
-  const batchSize = kind === "SYSTEM_BUILTIN" ? 1 : 32;
-  const embed = async (ids: number[]) => {
-    // A revoked or retargeted profile stops spending at the next batch.
-    await fenced((query) =>
-      usableIndexProfile(query, snapshot.providerId, snapshot.revision, "build"),
+  await fenced(async (query) => {
+    await topUp(query, file.sizeBytes() + chunkCount * perChunk + INDEX_SLACK_BYTES);
+    await writeBuildProgress(
+      query,
+      snapshot.generationId,
+      attemptEpoch,
+      "embedding",
+      0,
+      chunkCount,
     );
+  });
+  const batchSize = kind === "SYSTEM_BUILTIN" ? 1 : 32;
+  /** Chunks of this build that already have a vector (the calibration sample counted). */
+  let done = 0;
+  const embed = async (ids: number[]) => {
+    // A revoked or retargeted profile stops spending at the next batch; the batch
+    // boundary is also where the live build reports how many chunks are embedded.
+    await fenced(async (query) => {
+      await usableIndexProfile(query, snapshot.providerId, snapshot.revision, "build");
+      await writeBuildProgress(
+        query,
+        snapshot.generationId,
+        attemptEpoch,
+        "embedding",
+        done,
+        chunkCount,
+      );
+    });
     const vectors = await embedder.embed(file.chunkTexts(ids), {
       purpose: "document",
       signal,
@@ -679,6 +770,7 @@ async function freshPass(
       batch.forEach((id, i) => {
         sampled.set(id, Float64Array.from(vectors[i]!));
       });
+      done += batch.length;
     }
     file.setInt8Scale(
       int8Scale([...sampled.values()].map((raw) => unitVector(raw, snapshot.dimensions))),
@@ -690,15 +782,24 @@ async function freshPass(
     for (let id = first; id <= Math.min(chunkCount, first + batchSize - 1); id++) ids.push(id);
     const missing = ids.filter((id) => !sampled.has(id));
     const vectors = missing.length > 0 ? await embed(missing) : [];
-    const embedded = new Map(missing.map((id, i) => [id, vectors[i]!]));
-    file.appendVectors(ids.map((id) => ({ id, vector: sampled.get(id) ?? embedded.get(id)! })));
+    const fresh = new Map(missing.map((id, i) => [id, vectors[i]!]));
+    file.appendVectors(ids.map((id) => ({ id, vector: sampled.get(id) ?? fresh.get(id)! })));
     for (const id of ids) sampled.delete(id);
+    done += missing.length;
     batches += 1;
     if (batches % SIZE_CHECK_EVERY_BATCHES === 0) {
       const remaining = Math.min(SIZE_CHECK_EVERY_BATCHES * batchSize, chunkCount - first);
-      await fenced((query) =>
-        topUp(query, file.sizeBytes() + remaining * perChunk * 1.25 + INDEX_SLACK_BYTES),
-      );
+      await fenced(async (query) => {
+        await topUp(query, file.sizeBytes() + remaining * perChunk * 1.25 + INDEX_SLACK_BYTES);
+        await writeBuildProgress(
+          query,
+          snapshot.generationId,
+          attemptEpoch,
+          "embedding",
+          done,
+          chunkCount,
+        );
+      });
     }
   }
 }
@@ -728,7 +829,8 @@ export async function buildAttempt(
         ).rows[0]?.ids ?? [];
       if (prior.length > 0) await releaseQuota({ transactionQuery: query }, prior);
       const reset = await query(
-        `UPDATE index_generation SET state='BUILDING',attempt=$2,"documentCount"=0,"chunkCount"=0,"errorCode"=NULL,"quotaReservationIds"='{}'
+        `UPDATE index_generation SET state='BUILDING',attempt=$2,"documentCount"=0,"chunkCount"=0,"errorCode"=NULL,"quotaReservationIds"='{}',
+          "progressPhase"='converting',"progressDone"=0,"progressTotal"=NULL
         WHERE id=$1 AND state NOT IN ('COMPLETE','SUPERSEDED')`,
         [snapshot.generationId, attempt.epoch],
       );
@@ -867,8 +969,9 @@ export async function buildAttempt(
           );
         }
         const counted = await query(
-          `UPDATE index_generation SET "documentCount"=$2,"chunkCount"=$3 WHERE id=$1 AND attempt=$4 AND state='BUILDING'`,
-          [snapshot.generationId, documentCount, chunkCount, attempt.epoch],
+          `UPDATE index_generation SET "documentCount"=$2,"chunkCount"=$3,"progressPhase"='converting',"progressDone"=$5,"progressTotal"=NULL
+          WHERE id=$1 AND attempt=$4 AND state='BUILDING'`,
+          [snapshot.generationId, documentCount, chunkCount, attempt.epoch, documentCount],
         );
         if (counted.rowCount !== 1) throw new DurableJobFenceError();
         const size = file.sizeBytes();
@@ -1021,6 +1124,7 @@ export async function buildAttempt(
         topUp,
         signal,
         options.indexDir,
+        attempt.epoch,
       );
 
     // Finalize: meta last, close, fsync, rollback-journal header and no side file.
@@ -1048,7 +1152,8 @@ export async function buildAttempt(
       await options.afterLink?.();
       if (row.ids.length > 0) await releaseQuota({ transactionQuery: query }, row.ids);
       const moved = await query(
-        `UPDATE index_generation SET state='INDEXING',"quotaReservationIds"='{}' WHERE id=$1 AND attempt=$2 AND state='BUILDING'`,
+        `UPDATE index_generation SET state='INDEXING',"quotaReservationIds"='{}',"progressPhase"=NULL,"progressDone"=NULL,"progressTotal"=NULL
+        WHERE id=$1 AND attempt=$2 AND state='BUILDING'`,
         [snapshot.generationId, attempt.epoch],
       );
       if (moved.rowCount !== 1) throw new DurableJobFenceError();
@@ -1080,7 +1185,8 @@ export async function buildAttempt(
         ).rows[0]?.ids ?? [];
       if (ids.length > 0) await releaseQuota({ transactionQuery: query }, ids);
       await query(
-        `UPDATE index_generation SET state='FAILED',"errorCode"=$3,"quotaReservationIds"='{}' WHERE id=$1 AND attempt=$2 AND state IN ('PENDING','BUILDING','INDEXING')`,
+        `UPDATE index_generation SET state='FAILED',"errorCode"=$3,"quotaReservationIds"='{}',"progressPhase"=NULL,"progressDone"=NULL,"progressTotal"=NULL
+        WHERE id=$1 AND attempt=$2 AND state IN ('PENDING','BUILDING','INDEXING')`,
         [snapshot.generationId, attempt.epoch, reasonCode],
       );
       await recordAuditEvent(query, {

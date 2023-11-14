@@ -33,7 +33,26 @@ export const FIXTURE_INDEX_STATUS = {
   fingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   freshness: "current" as const,
   errorCode: null,
+  progress: null,
   rebuildPending: null,
+};
+
+/**
+ * A build that is embedding chunks: the sample progress every consumer must
+ * accept (a converting-phase sample with an unknown total is a fixture variant).
+ */
+export const FIXTURE_BUILDING_INDEX_STATUS = {
+  ...FIXTURE_INDEX_STATUS,
+  activeState: "BUILDING" as const,
+  desiredState: "BUILDING" as const,
+  indexedCommitSha: null,
+  freshness: "building" as const,
+  progress: {
+    phase: "embedding" as const,
+    done: 32,
+    total: 128,
+    percent: 0.25,
+  },
 };
 
 export const FIXTURE_FAILED_INDEX_STATUS = {

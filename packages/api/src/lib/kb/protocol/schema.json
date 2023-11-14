@@ -1057,6 +1057,61 @@
                   }
                 ]
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "done": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "maximum": 1,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "phase": {
+                        "enum": [
+                          "converting",
+                          "embedding"
+                        ],
+                        "type": "string"
+                      },
+                      "total": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "phase",
+                      "done",
+                      "total",
+                      "percent"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "rebuildPending": {
                 "anyOf": [
                   {
@@ -1085,6 +1140,7 @@
               "fingerprint",
               "freshness",
               "errorCode",
+              "progress",
               "rebuildPending"
             ],
             "type": "object"
@@ -3390,6 +3446,61 @@
                   }
                 ]
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "done": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "maximum": 1,
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "phase": {
+                        "enum": [
+                          "converting",
+                          "embedding"
+                        ],
+                        "type": "string"
+                      },
+                      "total": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "phase",
+                      "done",
+                      "total",
+                      "percent"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "rebuildPending": {
                 "anyOf": [
                   {
@@ -3418,6 +3529,7 @@
               "fingerprint",
               "freshness",
               "errorCode",
+              "progress",
               "rebuildPending"
             ],
             "type": "object"
@@ -4451,6 +4563,61 @@
               }
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "done": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "percent": {
+                    "anyOf": [
+                      {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "phase": {
+                    "enum": [
+                      "converting",
+                      "embedding"
+                    ],
+                    "type": "string"
+                  },
+                  "total": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "phase",
+                  "done",
+                  "total",
+                  "percent"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "rebuildPending": {
             "anyOf": [
               {
@@ -4479,6 +4646,7 @@
           "fingerprint",
           "freshness",
           "errorCode",
+          "progress",
           "rebuildPending"
         ],
         "type": "object"

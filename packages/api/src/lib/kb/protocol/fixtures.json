@@ -1017,6 +1017,7 @@
               "freshness": "current",
               "headSha": "0000000000000000000000000000000000000000",
               "indexedCommitSha": "0000000000000000000000000000000000000000",
+              "progress": null,
               "rebuildPending": null
             },
             "kb": {
@@ -1056,6 +1057,7 @@
               "freshness": "current",
               "headSha": "0000000000000000000000000000000000000000",
               "indexedCommitSha": "0000000000000000000000000000000000000000",
+              "progress": null,
               "rebuildPending": null
             },
             "kb": {
@@ -1098,6 +1100,7 @@
           "freshness": "current",
           "headSha": "0000000000000000000000000000000000000000",
           "indexedCommitSha": "0000000000000000000000000000000000000000",
+          "progress": null,
           "rebuildPending": null
         },
         "kb": {
@@ -3944,6 +3947,7 @@
               "freshness": "current",
               "headSha": "0000000000000000000000000000000000000000",
               "indexedCommitSha": "0000000000000000000000000000000000000000",
+              "progress": null,
               "rebuildPending": null
             }
           }
@@ -3971,6 +3975,7 @@
               "freshness": "current",
               "headSha": "0000000000000000000000000000000000000000",
               "indexedCommitSha": "0000000000000000000000000000000000000000",
+              "progress": null,
               "rebuildPending": null
             },
             "profile": null
@@ -3994,6 +3999,7 @@
           "freshness": "current",
           "headSha": "0000000000000000000000000000000000000000",
           "indexedCommitSha": "0000000000000000000000000000000000000000",
+          "progress": null,
           "rebuildPending": null
         },
         "profile": null
@@ -4014,6 +4020,7 @@
               "freshness": "current",
               "headSha": "0000000000000000000000000000000000000000",
               "indexedCommitSha": "0000000000000000000000000000000000000000",
+              "progress": null,
               "rebuildPending": null
             },
             "profile": {
@@ -4643,6 +4650,7 @@
             "freshness": "current",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
             "rebuildPending": null
           }
         },
@@ -4660,6 +4668,7 @@
             "freshness": "current",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
             "rebuildPending": null
           }
         },
@@ -4677,6 +4686,7 @@
             "freshness": "current",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
             "rebuildPending": null
           }
         },
@@ -4695,6 +4705,7 @@
             "freshness": "current",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
             "rebuildPending": null
           }
         },
@@ -4713,6 +4724,7 @@
             "freshness": "failed",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
             "rebuildPending": null
           }
         },
@@ -4731,6 +4743,70 @@
             "freshness": "failed",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "progress-percent-above-one",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "BUILDING",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "BUILDING",
+            "dimensions": 1024,
+            "errorCode": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "building",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": null,
+            "progress": {
+              "done": 32,
+              "percent": 1.5,
+              "phase": "embedding",
+              "total": 128
+            },
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "progress-missing",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "BUILDING",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "BUILDING",
+            "dimensions": 1024,
+            "errorCode": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "building",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": null,
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "progress-unknown-phase",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "BUILDING",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "BUILDING",
+            "dimensions": 1024,
+            "errorCode": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "building",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": null,
+            "progress": {
+              "done": 32,
+              "percent": 0.25,
+              "phase": "calibrating",
+              "total": 128
+            },
             "rebuildPending": null
           }
         }
@@ -4751,6 +4827,7 @@
         "freshness": "current",
         "headSha": "0000000000000000000000000000000000000000",
         "indexedCommitSha": "0000000000000000000000000000000000000000",
+        "progress": null,
         "rebuildPending": null
       },
       "validOutputVariants": [
@@ -4769,6 +4846,53 @@
             "freshness": "failed",
             "headSha": "0000000000000000000000000000000000000000",
             "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "progress": null,
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "building-with-progress",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "BUILDING",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "BUILDING",
+            "dimensions": 1024,
+            "errorCode": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "building",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": null,
+            "progress": {
+              "done": 32,
+              "percent": 0.25,
+              "phase": "embedding",
+              "total": 128
+            },
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "converting-unknown-total",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "BUILDING",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "BUILDING",
+            "dimensions": 1024,
+            "errorCode": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "building",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": null,
+            "progress": {
+              "done": 8,
+              "percent": null,
+              "phase": "converting",
+              "total": null
+            },
             "rebuildPending": null
           }
         }

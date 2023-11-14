@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  type IndexBuildProgress,
+  type IndexProgressPhase,
   type IndexRebuildReason,
   type IndexState,
   type IndexStatus,
@@ -34,7 +36,30 @@ type StatusRow = {
   profileProviderId: string | null;
   profileVersion: number | null;
   jobState: string | null;
+  progressPhase: IndexProgressPhase | null;
+  progressDone: number | null;
+  progressTotal: number | null;
 };
+
+/** Bounded 0..1 share of the current phase; null while its denominator is unknown. */
+function progressPercent(done: number, total: number | null): number | null {
+  if (total === null || total <= 0) return null;
+  return Math.min(1, Math.max(0, done / total));
+}
+
+/**
+ * Progress of the one live build, or null: only a running job's BUILDING
+ * attempt reports it, and the guard trigger clears it on every other row.
+ */
+function projectProgress(row: StatusRow, building: boolean): IndexBuildProgress | null {
+  if (!building || row.progressPhase === null || row.progressDone === null) return null;
+  return {
+    phase: row.progressPhase,
+    done: row.progressDone,
+    total: row.progressTotal,
+    percent: progressPercent(row.progressDone, row.progressTotal),
+  };
+}
 /**
  * Effective query availability, the one predicate search admission uses: can this profile
  * embed a query right now? Not while a built-in runtime is reloading under an exclusive probe claim or serves another model (a lexical-only
@@ -130,6 +155,7 @@ export function projectIndexStatus(
           : !usable && !building
             ? "INDEX_UNAVAILABLE"
             : null,
+    progress: projectProgress(row, building),
     rebuildPending,
   };
 }
@@ -244,7 +270,8 @@ export async function loadIndexStatus(query: LockQuery, kbId: string) {
     await query<StatusRow>(
       `SELECT k."activeGenerationId",g.id AS "desiredGenerationId",k."desiredEpoch"::text,
     a.state AS "activeState",g.state AS "desiredState",a."commitSha" AS "indexedCommitSha",k."headSha",a.dimensions,a.fingerprint,g."errorCode",
-    a."providerId" AS "activeProviderId",a."providerVersion" AS "activeVersion",k."profileProviderId",k."profileVersion",j.state AS "jobState"
+    a."providerId" AS "activeProviderId",a."providerVersion" AS "activeVersion",k."profileProviderId",k."profileVersion",j.state AS "jobState",
+    g."progressPhase",g."progressDone",g."progressTotal"
     FROM knowledge_base k LEFT JOIN index_generation a ON a.id=k."activeGenerationId"
     LEFT JOIN index_generation g ON g."kbId"=k.id AND g.epoch=k."desiredEpoch"
     LEFT JOIN durable_job j ON j.id=g."jobId" WHERE k.id=$1`,

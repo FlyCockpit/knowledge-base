@@ -228,6 +228,17 @@ The CLI walks this table in `tests/index/index/state_machine.rs`
 `generations.integration.test.ts`, both including an active older hybrid plus
 a new head.
 
+**Bounded progress.** While a build runs, the status read (`status` on both
+sides, `knowledge_index_status` for agents) also reports `progress`: the stage
+(`converting` documents, then `embedding` chunks), the units finished (`done`),
+the phase total when its denominator is known (it is unknown while documents
+are still being converted, since the chunk count only exists once they are),
+and the bounded 0..1 `percent` (null with an unknown total). Only a RUNNING
+job's BUILDING attempt carries it: leaving BUILDING for any outcome (COMPLETE,
+FAILED, SUPERSEDED, PENDING) clears the field, so a settled build never reports
+progress and no reader has to ignore a stale value. The web profile status
+shows the bar and counter only in that state.
+
 **Serve invariant.** One definition on each side (`Store::serve` in the
 CLI's `generations.rs`; `serveRankSql` and `lexicalServesSql` in the server's
 `generations.ts`) decides what serves a KB: the best activatable generation in

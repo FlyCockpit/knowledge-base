@@ -8,6 +8,7 @@ import { I18nextProvider } from "react-i18next";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  buildNotice,
   confirmDescriptionKey,
   generationView,
   limitRefusalText,
@@ -17,6 +18,7 @@ import {
   parseProfileChoice,
   probeOutcome,
   profileChoices,
+  progressPercent,
   showNoProfileChoices,
 } from "@/components/kb/profile-panel";
 import {
@@ -72,6 +74,7 @@ const index = (over: Record<string, unknown> = {}) => ({
   fingerprint: null,
   freshness: "unavailable" as const,
   errorCode: null,
+  progress: null,
   rebuildPending: null,
   ...over,
 });
@@ -615,5 +618,113 @@ describe("embedding profile layout", () => {
     expect(confirmDescriptionKey(null, "current", false)).toBe(
       "settings.profile.confirmDescription",
     );
+  });
+});
+
+describe("index build progress", () => {
+  const building = (progress: Record<string, unknown> | null) =>
+    index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "BUILDING",
+      freshness: "building",
+      progress,
+    });
+
+  it("shows a bounded bar, the active stage and the counter while the build is running", () => {
+    const html = wrap(
+      <ProfileStatusView
+        profile={summary()}
+        index={building({ phase: "embedding", done: 25, total: 100, percent: 0.25 })}
+      />,
+    );
+    expect(html).toContain('data-testid="profile-progress"');
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuemin="0"');
+    expect(html).toContain('aria-valuemax="100"');
+    expect(html).toContain('aria-valuenow="25"');
+    expect(html).toContain(`aria-label="${enKb.settings.profile.progress.label}"`);
+    expect(html).toContain('style="width:25%"');
+    expect(html).toContain(enKb.settings.profile.progress.phase.embedding);
+    expect(html).toContain("25 of 100");
+    // The phase pill keeps its settled wording beside the bar.
+    expect(html).toContain(enKb.settings.profile.phase.building);
+  });
+
+  it("names the converting stage and omits aria-valuenow while the total is unknown", () => {
+    const html = wrap(
+      <ProfileStatusView
+        profile={summary()}
+        index={building({ phase: "converting", done: 3, total: null, percent: null })}
+      />,
+    );
+    expect(html).toContain(enKb.settings.profile.progress.phase.converting);
+    expect(html).toContain('role="progressbar"');
+    expect(html).not.toContain("aria-valuenow");
+    expect(html).toContain("3 so far");
+    expect(html).toContain('style="width:0%"');
+  });
+
+  it("shows no bar and ignores a stale progress field once the build settles", () => {
+    const settled = [
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        freshness: "current",
+      },
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        desiredGenerationId: "h".repeat(24),
+        desiredState: "FAILED",
+        freshness: "failed",
+      },
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        desiredGenerationId: "h".repeat(24),
+        desiredState: "SUPERSEDED",
+      },
+      { desiredGenerationId: "h".repeat(24), desiredState: "PENDING" },
+    ];
+    for (const over of settled) {
+      const html = wrap(
+        <ProfileStatusView
+          profile={summary()}
+          index={index({
+            ...over,
+            progress: { phase: "embedding", done: 10, total: 10, percent: 1 },
+          })}
+        />,
+      );
+      expect(html).not.toContain('role="progressbar"');
+      expect(html).not.toContain('data-testid="profile-progress"');
+    }
+  });
+
+  it("shows the bar only while building, never with a null progress field", () => {
+    const html = wrap(<ProfileStatusView profile={summary()} index={building(null)} />);
+    expect(html).not.toContain('role="progressbar"');
+    expect(html).toContain(enKb.settings.profile.phase.building);
+  });
+
+  it("projects the bounded percent into a clamped whole percent, or null when unknown", () => {
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 0 } }))).toBe(0);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 0.256 } }))).toBe(26);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 1 } }))).toBe(100);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 1.5 } }))).toBe(100);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: -0.5 } }))).toBe(0);
+    expect(progressPercent(index({ progress: { phase: "converting", percent: null } }))).toBeNull();
+    expect(progressPercent(index({ progress: null }))).toBeNull();
+  });
+
+  it("tells whoever started the build that it queued and later that it settled done", () => {
+    expect(buildNotice("pending", true)).toBe("started");
+    expect(buildNotice("building", true)).toBe("started");
+    expect(buildNotice("current", true)).toBe("done");
+    expect(buildNotice("failed", true)).toBeNull();
+    expect(buildNotice("building", false)).toBeNull();
+    expect(enKb.settings.profile.done.length).toBeGreaterThan(0);
   });
 });

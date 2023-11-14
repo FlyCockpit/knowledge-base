@@ -726,6 +726,20 @@ function servesLexically(index: IndexStatus, profile: ProviderSummary | null): b
   return profile !== null && profile.status !== "ready";
 }
 
+/** Whole-percent fill of an in-flight build, or null while its denominator is unknown. */
+export function progressPercent(index: IndexStatus): number | null {
+  const percent = index.progress?.percent ?? null;
+  if (percent === null) return null;
+  return Math.round(Math.min(1, Math.max(0, percent)) * 100);
+}
+
+/** What to say to whoever started a build: queued while it runs, done once it is current. */
+export function buildNotice(phase: GenerationPhase, requested: boolean): "started" | "done" | null {
+  if (!requested) return null;
+  if (phase === "pending" || phase === "building") return "started";
+  return phase === "current" ? "done" : null;
+}
+
 export function ProfileStatusView({
   profile,
   index,
@@ -742,6 +756,8 @@ export function ProfileStatusView({
   const { t } = useTranslation("kb");
   const view = generationView(index);
   const servesActive = view.keepsActive || view.phase === "current" || view.phase === "stale";
+  const progress = view.phase === "building" ? index.progress : null;
+  const percent = progressPercent(index);
   return (
     <div data-testid="profile-status" data-phase={view.phase} className="space-y-1 text-sm">
       <p>
@@ -761,6 +777,31 @@ export function ProfileStatusView({
         </StatusPill>
         {action}
       </div>
+      {progress && (
+        <div data-testid="profile-progress" className="space-y-1">
+          <p className="text-xs text-muted-foreground">
+            {t(`settings.profile.progress.phase.${progress.phase}`)}
+          </p>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent ?? undefined}
+            aria-label={t("settings.profile.progress.label")}
+            className="h-2 w-full overflow-hidden rounded bg-muted"
+          >
+            <div className="h-full bg-primary" style={{ width: `${percent ?? 0}%` }} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {progress.total === null
+              ? t("settings.profile.progress.countUnknown", { done: progress.done })
+              : t("settings.profile.progress.count", {
+                  done: progress.done,
+                  total: progress.total,
+                })}
+          </p>
+        </div>
+      )}
       {view.keepsActive && (
         <p data-testid="profile-keeps-active" className="text-xs text-muted-foreground">
           {t("settings.profile.keepsActive")}
@@ -870,7 +911,7 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
   const selected = parseProfileChoice(choice);
   const pending = setProfile.isPending || rebuild.isPending;
   const phase = profile.data ? generationView(profile.data.index).phase : "none";
-  const buildInFlight = phase === "pending" || phase === "building";
+  const notice = buildNotice(phase, setProfile.isSuccess || rebuild.isSuccess);
   const error = setProfile.error ?? rebuild.error;
   const limitWait = limitRefusalText(error, t);
   return (
@@ -967,10 +1008,10 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
           ) : (
             <ControlError error={error} />
           )}
-          {/* Only while the queued build has not finished yet. */}
-          {(setProfile.isSuccess || rebuild.isSuccess) && buildInFlight && (
+          {/* The build this visit started: queued while it runs, done once it is current. */}
+          {notice !== null && (
             <p role="status" className="text-sm">
-              {t("settings.profile.started")}
+              {t(`settings.profile.${notice}`)}
             </p>
           )}
         </div>

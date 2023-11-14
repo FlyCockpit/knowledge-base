@@ -85,6 +85,7 @@ export async function failDeadBuildGeneration(
   const settled = await query<{ id: string }>(
     `UPDATE index_generation g
         SET state = 'FAILED', "quotaReservationIds" = '{}',
+            "progressPhase" = NULL, "progressDone" = NULL, "progressTotal" = NULL,
             "errorCode" = COALESCE(g."errorCode",
               CASE (SELECT j.state::text FROM durable_job j WHERE j.id = g."jobId")
                 WHEN 'CANCELLED' THEN 'INDEX_BUILD_CANCELLED' ELSE $3 END)

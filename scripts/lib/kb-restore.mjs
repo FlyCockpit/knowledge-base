@@ -945,6 +945,10 @@ async function resetAuthority(client, metadata, attemptId) {
     await client.query(
       'UPDATE index_generation SET "quotaReservationIds"=\'{}\' WHERE cardinality("quotaReservationIds") > 0',
     );
+    // Build progress belongs only to a live BUILDING attempt; restored rows keep none.
+    await client.query(
+      'UPDATE index_generation SET "progressPhase"=NULL,"progressDone"=NULL,"progressTotal"=NULL WHERE "progressPhase" IS NOT NULL',
+    );
     await client.query(
       'UPDATE durable_job SET state=\'CANCELLED\',"cancelledAt"=now(),"attemptEpoch"="attemptEpoch"+1,"dispatchOwner"=NULL,"dispatchClaimUntil"=NULL,"workerOwner"=NULL,"leaseUntil"=NULL WHERE state NOT IN (\'COMPLETE\',\'FAILED\',\'CANCELLED\')',
     );

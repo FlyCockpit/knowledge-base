@@ -18,6 +18,9 @@ const row: Parameters<typeof projectIndexStatus>[0] = {
   profileProviderId: "e".repeat(24),
   profileVersion: 1,
   jobState: "COMPLETE",
+  progressPhase: null,
+  progressDone: null,
+  progressTotal: null,
 };
 describe("index status projection", () => {
   it("reports unavailable without a usable active embedder", () => {
@@ -128,6 +131,40 @@ describe("index status projection", () => {
       freshness: "unavailable",
       rebuildPending: "EMBEDDING_MODEL_CHANGED",
     });
+  });
+});
+
+describe("build progress projection", () => {
+  it("projects progress only while a build is live", () => {
+    const building = { ...row, desiredState: "BUILDING" as const, jobState: "RUNNING" };
+    expect(
+      projectIndexStatus(
+        { ...building, progressPhase: "converting", progressDone: 8, progressTotal: null },
+        true,
+      ).progress,
+    ).toEqual({ phase: "converting", done: 8, total: null, percent: null });
+    expect(
+      projectIndexStatus(
+        { ...building, progressPhase: "embedding", progressDone: 32, progressTotal: 128 },
+        true,
+      ).progress,
+    ).toEqual({ phase: "embedding", done: 32, total: 128, percent: 0.25 });
+    // A settled or superseded build never reports progress, even if a row carried it.
+    expect(
+      projectIndexStatus(
+        { ...row, progressPhase: "embedding", progressDone: 32, progressTotal: 128 },
+        true,
+      ).progress,
+    ).toBeNull();
+    // A live build with no progress written yet reports null, not a zero.
+    expect(projectIndexStatus(building, true).progress).toBeNull();
+    // Progress cannot exceed a known total.
+    expect(
+      projectIndexStatus(
+        { ...building, progressPhase: "embedding", progressDone: 200, progressTotal: 128 },
+        true,
+      ).progress?.percent,
+    ).toBe(1);
   });
 });
 
