@@ -107,6 +107,83 @@ describe("scanWebSource G10: text scales and stays at least 12px", () => {
   });
 });
 
+describe("scanWebSource G11: nested scroll boxes hand their scroll to the page", () => {
+  it("rejects vertical overscroll containment on a nested scroll box", () => {
+    for (const token of [
+      "overscroll-contain",
+      "overscroll-y-contain",
+      "overscroll-none",
+      "overscroll-y-none",
+      "md:overscroll-contain",
+      "[overscroll-behavior:contain]",
+      "[overscroll-behavior-y:none]",
+      "[overscroll-behavior:auto_contain]",
+    ])
+      rejects("G11", `<div className="max-h-64 overflow-y-auto ${token}" />`);
+    rejects(
+      "G11",
+      '<div className={cn("max-h-64 overflow-y-auto", wide && "overscroll-contain")} />',
+    );
+    rejects("G11", '<div style={{ overscrollBehavior: "contain" }} />');
+    rejects("G11", '<div style={{ overscrollBehaviorY: "none" }} />');
+  });
+  it("accepts the surfaces that own their scroll: the page shell, modal overlays and marked panes", () => {
+    accepts('<main className="min-h-0 overflow-y-auto overflow-x-clip overscroll-contain" />');
+    // The standalone device/OAuth routes are their own shells: their scroller is <main> too.
+    accepts(
+      '<main data-scroll-restoration-id={id} className="relative h-svh min-w-0 overflow-y-auto overflow-x-clip overscroll-contain" />',
+      "apps/web/src/routes/$lang/device.tsx",
+    );
+    accepts('<div data-overscroll-pane="" className="overflow-y-auto overscroll-contain" />');
+    // The app sidebar's shape: the class arrives through a constant binding, the marker is an attribute.
+    accepts(
+      'const ASIDE_CLASS = "min-h-0 overflow-y-auto overscroll-contain"; <aside data-overscroll-pane="" className={cn(ASIDE_CLASS, collapsed && "w-16")} />',
+    );
+    accepts(
+      '<div data-slot="dialog-body" className="min-h-0 overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/dialog.tsx",
+    );
+    accepts(
+      '<div data-slot="sheet-body" className="min-h-0 overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/sheet.tsx",
+    );
+    accepts(
+      '<div data-slot="drawer-content" className="flex flex-col overscroll-contain" />',
+      "packages/ui/src/components/drawer.tsx",
+    );
+    accepts(
+      '<div data-slot="alert-dialog-content" className="overflow-y-auto overscroll-contain" />',
+      "packages/ui/src/components/alert-dialog.tsx",
+    );
+  });
+  it("rejects vertical containment on an overlay-looking element outside the overlay primitives", () => {
+    rejects(
+      "G11",
+      '<div data-slot="dialog-body" className="overflow-y-auto overscroll-contain" />',
+    );
+    rejects(
+      "G11",
+      '<div data-slot="dialog-header" className="overscroll-contain" />',
+      "packages/ui/src/components/dialog.tsx",
+    );
+    rejects(
+      "G11",
+      '<div data-slot="dialog-body" className="overflow-y-auto overscroll-contain" />',
+      "apps/web/src/components/shortcuts-sheet.tsx",
+    );
+  });
+  it("keeps horizontal containment: a horizontal strip contains only its own axis", () => {
+    for (const token of [
+      "overscroll-x-contain",
+      "overscroll-x-none",
+      "[overscroll-behavior-x:contain]",
+      "overscroll-auto",
+    ])
+      accepts(`<div className="overflow-x-auto overflow-y-hidden ${token}" />`);
+    accepts('<div style={{ overscrollBehaviorX: "contain" }} />');
+  });
+});
+
 describe("scanWebSource G9: surfaces follow the app theme", () => {
   it("rejects literal colour classes and prefers-color-scheme in app source", () => {
     for (const token of [
@@ -260,6 +337,27 @@ describe("scanWebCss", () => {
       "main { scrollbar-gutter: auto !important; }",
       ".pane:not(#main-content) { scrollbar-gutter: stable; }",
       ".pane:not(main, #main-content) { scrollbar-gutter: stable; }",
+    ])
+      assert.equal(scanWebCss("apps/web/src/index.css", css).length, 0, css);
+  });
+  it("rejects vertical overscroll containment in a nested CSS block (G11)", () => {
+    for (const css of [
+      ".list { overscroll-behavior: contain; }",
+      ".list { overscroll-behavior: none; }",
+      ".list { overscroll-behavior-y: contain; }",
+      ".list { overscroll-behavior-y: none !important; }",
+      ".list { overscroll-behavior: auto contain; }",
+    ])
+      assert.equal(scanWebCss("apps/web/src/index.css", css)[0]?.rule, "G11", css);
+    for (const css of [
+      ".strip { overscroll-behavior-x: contain; }",
+      ".strip { overscroll-behavior: auto; }",
+      ".strip { overscroll-behavior-x: none; overscroll-behavior-y: auto; }",
+      "html { overscroll-behavior: none; }",
+      "body { overscroll-behavior: none; }",
+      ":root { overscroll-behavior: none; }",
+      "html body { overscroll-behavior: none; }",
+      '[data-overscroll-pane="sidebar"] { overscroll-behavior: contain; }',
     ])
       assert.equal(scanWebCss("apps/web/src/index.css", css).length, 0, css);
   });

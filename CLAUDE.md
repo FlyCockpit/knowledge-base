@@ -93,6 +93,7 @@ Read `apps/cli/AGENTS.md`. Outside the pnpm/turbo graph — no `package.json`. C
 Treat it like a native app.
 
 - Touch targets ≥ 44px on mobile. Don't override global `touch-action: manipulation` / tap-highlight / overscroll in `globals.css`.
+- A nested scroll box must not contain vertical overscroll (`overscroll-contain`, `overscroll-y-contain`, `overscroll-none`): reaching its end then stops the page behind it from scrolling. Only the page's `<main>`, a modal overlay's content/body and a `data-overscroll-pane` standalone pane (the app sidebar) may; `overscroll-x-contain` for a horizontal strip is fine. Rule G11.
 - Don't add a second nav bar. BottomNav hides only when `useMobileKeyboard()` reports a software keyboard.
 - Never use `transition: all` or the `transition-all` utility — list only the properties you animate. Respect `prefers-reduced-motion`.
 - Loading: `<Skeleton>` mirroring the final layout. Spinners only inside a pending button, never as a placeholder. Route loading keeps the shell.

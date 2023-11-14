@@ -84,6 +84,8 @@ describe("sidebar knowledge base list", () => {
     expect(out.match(/data-kb-row="pinned"/g)).toHaveLength(50);
     expect(out).toMatch(/data-testid="sidebar-kb-list"/);
     expect(out).toMatch(/class="max-h-\[min\(24rem,45svh\)\][^"]*overflow-x-clip overflow-y-auto/);
+    // Nested inside the sidebar pane: it hands its scroll on, never contains it.
+    expect(out).not.toContain("overscroll-contain");
   });
 
   it("says what to do with nothing pinned or recent", () => {
