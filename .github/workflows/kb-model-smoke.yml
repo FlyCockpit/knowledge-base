@@ -238,11 +238,29 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/cli -> target
-      - name: macOS CPU prerequisites
-        if: runner.os == 'macOS'
+      # Apple Silicon has a Homebrew llvm bottle; Intel macOS does not (a brew
+      # install there builds LLVM from source and burns the whole job timeout —
+      # see release.yml), so Intel uses the CMake and Xcode libclang already on
+      # the runner image (same split as cli-ci.yml `targets` and release.yml).
+      - name: macOS CPU prerequisites (Apple Silicon)
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        timeout-minutes: 10
         run: |
           brew install llvm cmake
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: macOS CPU prerequisites (Intel, preinstalled CMake and Xcode libclang)
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          clang="$(xcrun --find clang)"
+          libclang="$(cd "${clang%/*}/../lib" && pwd)"
+          test -r "$libclang/libclang.dylib"
+          cmake --version
+          echo "LIBCLANG_PATH=$libclang" >> "$GITHUB_ENV"
       # The shared kb-gguf entry (see the smoke job).
       - name: Restore pinned models
         id: models
