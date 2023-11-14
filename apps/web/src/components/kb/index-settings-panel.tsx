@@ -20,7 +20,11 @@ import { z } from "zod";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Help } from "@/components/help";
 import { InlineRetry } from "@/components/inline-retry";
-import { ControlError, describeControlError } from "@/components/kb/profile-panel";
+import {
+  ControlError,
+  describeControlError,
+  limitRefusalText,
+} from "@/components/kb/profile-panel";
 import { invalidateIndexSettings, useIndexSettingsSync } from "@/hooks/use-index-settings-sync";
 import { useKbMutationSession } from "@/hooks/use-kb-mutation-session";
 import { usePayloadAttemptKey } from "@/hooks/use-payload-attempt-key";
@@ -83,6 +87,14 @@ function SettingsError({ error, max }: { error: unknown; max: number }) {
   const { t } = useTranslation("kb");
   const reason = refusalReasonOf(error);
   if (!error) return null;
+  // A refused quantization change is a rebuild: name the rebuild limit, not a generic retry.
+  const wait = limitRefusalText(error, t);
+  if (wait !== null)
+    return (
+      <p role="alert" data-testid="index-settings-wait" className="text-sm text-destructive">
+        {wait}
+      </p>
+    );
   if (!reason) return <ControlError error={error} />;
   return (
     <p role="alert" data-testid="index-settings-reason" className="text-sm text-destructive">

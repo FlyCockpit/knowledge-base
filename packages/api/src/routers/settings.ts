@@ -36,6 +36,7 @@ function searchAllLimitView(limit: number) {
 function instanceLimitsView(values: Awaited<ReturnType<typeof readInstanceLimits>>) {
   return {
     createsPerHour: { value: values.createsPerHour, ...bounds("createsPerHour") },
+    rebuildsPerHourPerKb: { value: values.rebuildsPerHourPerKb, ...bounds("rebuildsPerHourPerKb") },
     ownedLiveKbs: { value: values.ownedLiveKbs, ...bounds("ownedLiveKbs") },
     childTokensPerApiKey: {
       value: values.childTokensPerApiKey,
@@ -141,6 +142,7 @@ export const settingsRouter = {
       z
         .strictObject({
           createsPerHour: limitValue("createsPerHour"),
+          rebuildsPerHourPerKb: limitValue("rebuildsPerHourPerKb"),
           ownedLiveKbs: limitValue("ownedLiveKbs"),
           childTokensPerApiKey: limitValue("childTokensPerApiKey"),
         })

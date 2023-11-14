@@ -3,6 +3,7 @@ import { z } from "zod";
 import { recordAuditEvent } from "./audit";
 import { KbDomainError } from "./errors";
 import { type IndexActor, scheduleIndexBuild } from "./generations";
+import { readInstanceLimit } from "./instance-limits";
 import { chargeKbMutation, chargeRate, KB_LIMITS } from "./limits";
 import type { LockQuery } from "./lock";
 import {
@@ -391,7 +392,11 @@ export async function setIndexQuantization(
       `UPDATE knowledge_base SET "indexQuantization" = $2::"IndexQuantization" WHERE id = $1`,
       [input.kbId, STORED_QUANTIZATION[input.quantization]],
     );
-    await chargeRate(runtime.ratePort, { kind: "rebuild", key: input.kbId });
+    await chargeRate(runtime.ratePort, {
+      kind: "rebuild",
+      key: input.kbId,
+      limit: await readInstanceLimit(query, "rebuildsPerHourPerKb"),
+    });
     const build = await scheduleIndexBuild(query, input.kbId);
     if (!build) throw new KbDomainError("INDEX_UNAVAILABLE", "Index unavailable");
     const response = { operationId: randomUUID(), ...build };

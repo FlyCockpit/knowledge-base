@@ -19,7 +19,7 @@ import { kbReadToolSchemas } from "../lib/kb/protocol/reads";
 import { kbWriteToolSchemas } from "../lib/kb/protocol/writes";
 import { getKbRuntime } from "../lib/kb/runtime";
 
-async function safe<T>(work: () => Promise<T>): Promise<T> {
+async function safe<T>(work: () => Promise<T>, refusalReason?: LimitRefusalReason): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -34,12 +34,33 @@ async function safe<T>(work: () => Promise<T>): Promise<T> {
       CONFLICT: "CONFLICT",
       RATE_LIMITED: "TOO_MANY_REQUESTS",
     };
+    // A rate refusal says which limit it was and when the caller may retry
+    // (the server turns data.retryAfterSeconds on a 429 into Retry-After).
+    const rateLimited = mapped?.code === "RATE_LIMITED";
+    const data = reason
+      ? { reason }
+      : rateLimited
+        ? {
+            ...(refusalReason ? { reason: refusalReason } : {}),
+            ...(mapped.retryAfterSeconds !== undefined
+              ? { retryAfterSeconds: mapped.retryAfterSeconds }
+              : {}),
+          }
+        : undefined;
     throw new ORPCError(
       mapped ? (codes[mapped.code] ?? "INTERNAL_SERVER_ERROR") : "INTERNAL_SERVER_ERROR",
-      { message: "Index operation unavailable", ...(reason ? { data: { reason } } : {}) },
+      {
+        message: "Index operation unavailable",
+        ...(data && Object.keys(data).length > 0 ? { data } : {}),
+      },
     );
   }
 }
+
+/** Which hourly budget a refused leaf charged: a rebuild (or quantization
+ * change) or an embedding profile switch. */
+type LimitRefusalReason = "REBUILD_LIMIT" | "PROFILE_SET_LIMIT";
+
 export const kbIndexRouter = {
   status: protectedProcedure
     .input(kbReadToolSchemas.knowledge_index_status.input)
@@ -69,23 +90,27 @@ export const kbIndexRouter = {
   rebuild: protectedProcedure
     .input(kbWriteToolSchemas.knowledge_index_rebuild.input)
     .handler(({ context, input }) =>
-      safe(() =>
-        requestIndexBuild(
-          getKbRuntime(),
-          { principal: { kind: "browser", userId: context.session.user.id } },
-          input,
-        ),
+      safe(
+        () =>
+          requestIndexBuild(
+            getKbRuntime(),
+            { principal: { kind: "browser", userId: context.session.user.id } },
+            input,
+          ),
+        "REBUILD_LIMIT",
       ),
     ),
   setProfile: protectedProcedure
     .input(kbWriteToolSchemas.knowledge_embedding_profile_set.input)
     .handler(({ context, input }) =>
-      safe(() =>
-        requestIndexBuild(
-          getKbRuntime(),
-          { principal: { kind: "browser", userId: context.session.user.id } },
-          input,
-        ),
+      safe(
+        () =>
+          requestIndexBuild(
+            getKbRuntime(),
+            { principal: { kind: "browser", userId: context.session.user.id } },
+            input,
+          ),
+        "PROFILE_SET_LIMIT",
       ),
     ),
   /** Index settings: web/oRPC only, never an MCP tool. */
@@ -103,12 +128,14 @@ export const kbIndexRouter = {
   setQuantization: protectedProcedure
     .input(setQuantizationInputSchema)
     .handler(({ context, input }) =>
-      safe(() =>
-        setIndexQuantization(
-          getKbRuntime(),
-          { principal: { kind: "browser", userId: context.session.user.id } },
-          input,
-        ),
+      safe(
+        () =>
+          setIndexQuantization(
+            getKbRuntime(),
+            { principal: { kind: "browser", userId: context.session.user.id } },
+            input,
+          ),
+        "REBUILD_LIMIT",
       ),
     ),
   setChunkLimit: protectedProcedure

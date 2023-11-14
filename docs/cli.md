@@ -435,9 +435,11 @@ in [embeddings](./embeddings.md)).
 Local rate limits are the store's own, far above the server's
 multi-tenant budgets but still bounded so a runaway agent loop stops: 600
 searches per KB per minute (server 30), 60 KB creations per hour (5), 30 index
-rebuilds or profile switches per KB per hour (3), 30 provider probes per minute
-(5), 600 writes per actor and KB per minute (60) and 1 GiB of staged uploads per
-hour (100 MiB). Every hit is a durable `RATE_LIMITED` with `retryAfterSeconds`.
+rebuilds or profile switches per KB per hour (server: 10 rebuilds, which an
+instance admin can change in Admin → Limits, and a separate 10 profile switches
+per KB per hour), 30 provider probes per minute (5), 600 writes per actor and KB
+per minute (60) and 1 GiB of staged uploads per hour (100 MiB). Every hit is a
+durable `RATE_LIMITED` with `retryAfterSeconds`.
 
 A root is a managed multi-KB store, not an arbitrary worktree. `state.sqlite` is
 not disposable: it owns stable store/KB identities, authority, receipts/journals,

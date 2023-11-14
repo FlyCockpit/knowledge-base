@@ -588,9 +588,24 @@ describe("settingsRouter", () => {
       db.$queryRawUnsafe.mockResolvedValue([]);
       await expect(admin().instanceLimits()).resolves.toEqual({
         createsPerHour: { value: 5, default: 5, min: 1, max: 1000 },
+        rebuildsPerHourPerKb: { value: 10, default: 10, min: 1, max: 1000 },
         ownedLiveKbs: { value: 20, default: 20, min: 1, max: 10_000 },
         childTokensPerApiKey: { value: 200, default: 200, min: 1, max: 10_000 },
       });
+    });
+
+    it("writes the rebuild limit through the same admin path", async () => {
+      const stored = new Map<string, string>();
+      db.$queryRawUnsafe.mockImplementation(async (sql: string, ...values: unknown[]) => {
+        if (sql.startsWith("INSERT INTO app_setting"))
+          stored.set(values[0] as string, values[1] as string);
+        if (sql.startsWith("SELECT key, value FROM app_setting"))
+          return [...stored].map(([key, value]) => ({ key, value }));
+        return [];
+      });
+      const result = await admin().setInstanceLimits({ rebuildsPerHourPerKb: 15 });
+      expect(result.rebuildsPerHourPerKb).toEqual({ value: 15, default: 10, min: 1, max: 1000 });
+      expect(stored.get("kb.limits.rebuildsPerHourPerKb")).toBe("15");
     });
 
     it("writes and audits a changed limit in the live-admin transaction", async () => {
@@ -616,6 +631,8 @@ describe("settingsRouter", () => {
     it.each([
       [{ createsPerHour: 0 }],
       [{ createsPerHour: 1001 }],
+      [{ rebuildsPerHourPerKb: 0 }],
+      [{ rebuildsPerHourPerKb: 1001 }],
       [{ ownedLiveKbs: 10_001 }],
       [{ childTokensPerApiKey: 1.5 }],
       [{}],
@@ -638,6 +655,9 @@ describe("settingsRouter", () => {
       });
       await expect(client.instanceLimits()).rejects.toSatisfy(notFound);
       await expect(client.setInstanceLimits({ createsPerHour: 3 })).rejects.toSatisfy(notFound);
+      await expect(client.setInstanceLimits({ rebuildsPerHourPerKb: 5 })).rejects.toSatisfy(
+        notFound,
+      );
       expect(db.$queryRawUnsafe).not.toHaveBeenCalled();
     });
   });

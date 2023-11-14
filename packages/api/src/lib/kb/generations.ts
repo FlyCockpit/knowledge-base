@@ -13,6 +13,7 @@ import {
   embeddingFingerprint,
 } from "./fingerprint";
 import { INDEX_QUANTIZATIONS } from "./index-file/format";
+import { readInstanceLimit } from "./instance-limits";
 import { DurableJobFenceError, enqueueDurableJobOnQuery } from "./jobs";
 import { chargeRate } from "./limits";
 import { SYSTEM_BUILTIN_PROVIDER_ID } from "./local-model";
@@ -600,7 +601,18 @@ export async function requestIndexBuild(
             );
         }
         if (!response) {
-          await chargeRate(runtime.ratePort, { kind: "rebuild", key: input.kbId });
+          // A profile switch has its own bucket so rebuilding never blocks it;
+          // a rebuild (or quantization change) honours the live Admin → Limits
+          // budget. Commit-triggered builds are uncharged.
+          if (profileInput) {
+            await chargeRate(runtime.ratePort, { kind: "profileSet", key: input.kbId });
+          } else {
+            await chargeRate(runtime.ratePort, {
+              kind: "rebuild",
+              key: input.kbId,
+              limit: await readInstanceLimit(query, "rebuildsPerHourPerKb"),
+            });
+          }
           const build = await scheduleIndexBuild(query, input.kbId);
           if (!build) throw new KbDomainError("INDEX_UNAVAILABLE", "Index unavailable");
           response = { operationId: randomUUID(), ...build };

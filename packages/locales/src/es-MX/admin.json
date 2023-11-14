@@ -65,13 +65,17 @@
   },
   "limits": {
     "title": "Límites",
-    "description": "Límites de toda la instancia para crear bases de conocimiento y para las claves de API. Los cambios se aplican desde la siguiente solicitud.",
-    "cardTitle": "Bases de conocimiento y claves de API",
-    "cardDescription": "Cada límite se comprueba en vivo donde se aplica. Reducir un límite nunca elimina lo que ya existe; solo rechaza nuevas creaciones o tokens que lo superen.",
+    "description": "Límites de toda la instancia para crear bases de conocimiento, reconstruir índices y para las claves de API. Los cambios se aplican desde la siguiente solicitud.",
+    "cardTitle": "Bases de conocimiento, reconstrucciones de índice y claves de API",
+    "cardDescription": "Cada límite se comprueba en vivo donde se aplica. Reducir un límite nunca elimina lo que ya existe; solo rechaza nuevas creaciones, reconstrucciones o tokens que lo superen.",
     "fields": {
       "createsPerHour": {
         "label": "Bases de conocimiento creadas por persona por hora",
         "description": "Compartido por la app web, MCP y la API REST."
+      },
+      "rebuildsPerHourPerKb": {
+        "label": "Reconstrucciones de índice por base de conocimiento por hora",
+        "description": "Cuenta las reconstrucciones del índice y los cambios de cuantización. Elegir un proveedor tiene su propio límite, y las reconstrucciones por commit no se cuentan."
       },
       "ownedLiveKbs": {
         "label": "Bases de conocimiento que una persona puede tener",

@@ -15,10 +15,16 @@ import {
 
 const view: InstanceLimitsView = {
   createsPerHour: { value: 5, default: 5, min: 1, max: 1000 },
+  rebuildsPerHourPerKb: { value: 10, default: 10, min: 1, max: 1000 },
   ownedLiveKbs: { value: 30, default: 20, min: 1, max: 10_000 },
   childTokensPerApiKey: { value: 200, default: 200, min: 1, max: 10_000 },
 };
-const values = { createsPerHour: "5", ownedLiveKbs: "30", childTokensPerApiKey: "200" };
+const values = {
+  createsPerHour: "5",
+  rebuildsPerHourPerKb: "10",
+  ownedLiveKbs: "30",
+  childTokensPerApiKey: "200",
+};
 
 const i18n = createInstance();
 beforeAll(async () => {
@@ -34,7 +40,7 @@ beforeAll(async () => {
 });
 
 describe("instance limits admin form", () => {
-  it("renders three numeric fields with the stored values, ranges and defaults", () => {
+  it("renders four numeric fields with the stored values, ranges and defaults", () => {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <I18nextProvider i18n={i18n}>
@@ -42,12 +48,14 @@ describe("instance limits admin form", () => {
         </I18nextProvider>
       </QueryClientProvider>,
     );
-    expect(html.match(/inputMode="numeric"|inputmode="numeric"/g)).toHaveLength(3);
-    expect(html.match(/autoComplete="off"|autocomplete="off"/g)).toHaveLength(3);
+    expect(html.match(/inputMode="numeric"|inputmode="numeric"/g)).toHaveLength(4);
+    expect(html.match(/autoComplete="off"|autocomplete="off"/g)).toHaveLength(4);
     expect(html).toContain('value="30"');
     expect(html).toContain("From 1 to 10,000. Default 20.");
     expect(html).toContain("From 1 to 1,000. Default 5.");
     expect(html).toContain(enAdmin.limits.fields.childTokensPerApiKey.label);
+    expect(html).toContain(enAdmin.limits.fields.rebuildsPerHourPerKb.label);
+    expect(html).toContain("From 1 to 1,000. Default 10.");
     expect(html).toContain(enAdmin.limits.save);
   });
 
@@ -59,14 +67,21 @@ describe("instance limits admin form", () => {
     expect(
       instanceLimitsPatch(view, { ...values, ownedLiveKbs: "20", childTokensPerApiKey: "50" }),
     ).toEqual({ ownedLiveKbs: 20, childTokensPerApiKey: 50 });
+    expect(instanceLimitsPatch(view, { ...values, rebuildsPerHourPerKb: "25" })).toEqual({
+      rebuildsPerHourPerKb: 25,
+    });
   });
 
   it("refuses anything that is not a whole number within bounds", () => {
     for (const raw of ["", "0", "1001", "1.5", "-3", "ten", "1e3"]) {
       expect(parseLimit(raw, view.createsPerHour)).toBeNull();
       expect(instanceLimitsPatch(view, { ...values, createsPerHour: raw })).toBeNull();
+      expect(parseLimit(raw, view.rebuildsPerHourPerKb)).toBeNull();
+      expect(instanceLimitsPatch(view, { ...values, rebuildsPerHourPerKb: raw })).toBeNull();
     }
     expect(parseLimit("1000", view.createsPerHour)).toBe(1000);
     expect(parseLimit("1", view.createsPerHour)).toBe(1);
+    expect(parseLimit("1", view.rebuildsPerHourPerKb)).toBe(1);
+    expect(parseLimit("1000", view.rebuildsPerHourPerKb)).toBe(1000);
   });
 });

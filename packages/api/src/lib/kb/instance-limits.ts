@@ -12,11 +12,20 @@ import type { LockQuery } from "./lock";
  *   MCP and REST create paths (one rate bucket keyed by the owner).
  * - `ownedLiveKbs`: live KBs one user may own (create and ownership transfer).
  * - `childTokensPerApiKey`: live child MCP tokens one REST API key may hold.
+ * - `rebuildsPerHourPerKb`: index rebuilds and quantization changes per KB per
+ *   hour (one rate bucket keyed by the KB). Profile switches have their own
+ *   compiled bucket (`kb:profile-set`) and are never charged here.
  */
 export const INSTANCE_LIMITS = {
   createsPerHour: {
     key: "kb.limits.createsPerHour",
     default: KB_LIMITS.createsPerHourPerUser,
+    min: 1,
+    max: 1000,
+  },
+  rebuildsPerHourPerKb: {
+    key: "kb.limits.rebuildsPerHourPerKb",
+    default: KB_LIMITS.rebuildsPerHourPerKb,
     min: 1,
     max: 1000,
   },

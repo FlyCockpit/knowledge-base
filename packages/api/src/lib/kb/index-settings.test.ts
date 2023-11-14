@@ -89,7 +89,9 @@ function fakeDb(overrides: Partial<FakeDb["kb"]> = {}): FakeDb & { query: LockQu
   const query = (async (text: string, values: unknown[] = []) => {
     db.sql.push(text);
     if (/FROM app_setting/.test(text)) {
-      const keys = values[0] as string[];
+      // One key (readInstanceLimit) or the whole key list (readInstanceLimits).
+      const wanted = values[0] as string | string[];
+      const keys = typeof wanted === "string" ? [wanted] : wanted;
       const rows = keys
         .filter((key) => db.settings.has(key))
         .map((key) => ({ key, value: db.settings.get(key) }));
