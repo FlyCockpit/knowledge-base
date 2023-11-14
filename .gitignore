@@ -25,6 +25,10 @@ apps/cli/target/
 # `pnpm dev:docker:down`. Never commit.
 .docker-volumes/
 
+# Preview-only local data (scripts/preview-start.sh): KB repos/assets/models
+# and index files. Generated at preview boot, never committed.
+.preview-data/
+
 # IDEs and editors
 .vscode/*
 !.vscode/settings.json
