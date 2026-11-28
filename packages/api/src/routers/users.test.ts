@@ -166,6 +166,7 @@ describe("usersRouter", () => {
   beforeEach(() => {
     budget.consume.mockReset().mockResolvedValue(undefined);
     vi.clearAllMocks();
+    db.session.deleteMany.mockReset();
     mail.configured = true;
     mail.host = true;
     db.$queryRawUnsafe.mockImplementation(async (sql: string, ...params: unknown[]) => {
@@ -566,6 +567,51 @@ describe("usersRouter", () => {
     });
   });
 
+  it.each([
+    ["archive", "admin"],
+    ["demote", "admin"],
+    ["demote", "user, ADMIN"],
+  ] as const)(
+    "%s of %s revokes sessions owned by the target or issued by that impersonator in the mutation transaction",
+    async (action, role) => {
+      db.user.findUnique.mockResolvedValue({
+        id: "other-user-id",
+        role,
+        emailVerified: true,
+        banned: false,
+      });
+      let inTransaction = false;
+      db.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => Promise<unknown>) => {
+        inTransaction = true;
+        try {
+          return await fn(prisma);
+        } finally {
+          inTransaction = false;
+        }
+      });
+      db.session.deleteMany.mockImplementationOnce(async () => {
+        expect(inTransaction).toBe(true);
+        return { count: 2 };
+      });
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      if (action === "archive") await client.archive({ userId: "other-user-id" });
+      else await client.setRole({ userId: "other-user-id", role: "user" });
+      expect(db.session.deleteMany).toHaveBeenCalledWith({
+        where: { OR: [{ userId: "other-user-id" }, { impersonatedBy: "other-user-id" }] },
+      });
+    },
+  );
+
+  it.each(["admin", "user"] as const)(
+    "keeps sessions when %s retains the same role",
+    async (role) => {
+      db.user.findUnique.mockResolvedValue({ id: "other-user-id", role });
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await client.setRole({ userId: "other-user-id", role });
+      expect(db.session.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
   describe("setRole", () => {
     it("updates the role on a different user", async () => {
       db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
@@ -579,6 +625,7 @@ describe("usersRouter", () => {
         where: { id: "other-user-id" },
         data: { role: "admin" },
       });
+      expect(db.session.deleteMany).not.toHaveBeenCalled();
     });
 
     it("starts the promoted user's 2FA grace before the role write", async () => {

@@ -11,6 +11,7 @@ import {
   recordResetLinkProof,
   SetPasswordLinkRefusedError,
 } from "@knowledge-base/auth/password-reset-links";
+import { isAdminRole } from "@knowledge-base/auth/roles";
 import { runWithAdminMutationActor } from "@knowledge-base/auth/session-authority";
 import { runWithAllowedUserCreation } from "@knowledge-base/auth/user-creation-policy";
 import {
@@ -368,6 +369,13 @@ export const usersRouter = {
         await recordTwoFactorGraceStartForRoleChange(exec, input.userId, input.role);
         return tx.user.update({ where: { id: input.userId }, data: { role: input.role } });
       });
+      if (isAdminRole(target.role) && !isAdminRole(input.role)) {
+        // Legacy impersonation sessions belong to their issuing admin's
+        // authority too, even though new impersonation is disabled.
+        await tx.session.deleteMany({
+          where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
+        });
+      }
       if (target.role !== input.role)
         await recordAuditEvent(prismaAssetQuery(tx), {
           opId: randomUUID(),
@@ -414,7 +422,9 @@ export const usersRouter = {
           banExpires: null,
         },
       });
-      await tx.session.deleteMany({ where: { userId: input.userId } });
+      await tx.session.deleteMany({
+        where: { OR: [{ userId: input.userId }, { impersonatedBy: input.userId }] },
+      });
       // Standing MCP credentials authenticate from their own rows: tombstone
       // every grant generation (and PAT) in this same authority-locked
       // transaction. Unarchive never clears these tombstones.

@@ -251,7 +251,11 @@ export async function removeUserAccount(
         // Revoke before deletion: grant/PAT rows are permanent tombstones whose
         // live user FK is nulled (SET NULL) by the delete below, never cascaded.
         await revokeUserGrantsForRemoval(ctx.query, targetUserId);
-        await ctx.query(`DELETE FROM "session" WHERE "userId" = $1`, [targetUserId]);
+        // Impersonated sessions carry the recipient's userId, not the issuer's.
+        // Revoke legacy sessions issued by this account before deleting it.
+        await ctx.query(`DELETE FROM "session" WHERE "userId" = $1 OR "impersonatedBy" = $1`, [
+          targetUserId,
+        ]);
         await ctx.query(`DELETE FROM "account" WHERE "userId" = $1`, [targetUserId]);
         await ctx.query(`DELETE FROM "two_factor" WHERE "userId" = $1`, [targetUserId]);
         await ctx.query(`DELETE FROM "push_subscription" WHERE "userId" = $1`, [targetUserId]);

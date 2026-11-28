@@ -209,6 +209,10 @@ function logOrpcError(error: unknown) {
   const isTransient5xx = error instanceof ORPCError && error.status > 500;
   logInternalError(isTransient5xx ? "orpc.transient" : "orpc", error);
 }
+// Deny admin plugin methods before CORS can short-circuit OPTIONS. No client
+// uses this HTTP surface; user management goes through oRPC.
+app.use("/api/auth/*", betterAuthAdminGate);
+
 if (env.CORS_ORIGIN) {
   app.use(
     "/*",
@@ -609,12 +613,6 @@ app.use(
 // per-email counter would be a pure lockout lever. Full rationale:
 // `signinFailureLimiter` in rate-limit.ts and signin-failure-limit.ts.
 app.use(SIGNIN_FAILURE_PATH, signinFailureLimit());
-
-// Admin gate for Better-Auth's admin plugin endpoints. The plugin role-checks
-// by default. Only account-management permissions are enabled; they also
-// honor this app's verified-admin
-// and forced-2FA policy before the Better-Auth handler sees the request.
-app.use("/api/auth/admin/*", betterAuthAdminGate);
 
 // Serve `/admin/remove-user` from this app rather than the plugin: the plugin
 // deletes credentials before its user-delete hook can block the removal (see
