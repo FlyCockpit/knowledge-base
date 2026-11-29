@@ -42,6 +42,14 @@ updates:
     cooldown:
       default-days: 3
 
+  # Static musl CLI release builder (`apps/cli/ci/musl-builder.Dockerfile`).
+  - package-ecosystem: docker
+    directory: /apps/cli/ci
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+
   # Compose service images at the repository root.
   - package-ecosystem: docker-compose
     directory: /

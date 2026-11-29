@@ -43,6 +43,25 @@ fn cargo_deny_checks_every_release_target_and_feature() {
         .map(|target| target.as_str().unwrap())
         .collect();
     assert_eq!(checked, shipped, "check exactly every shipped target");
+
+    let about: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("about.toml")).unwrap()).unwrap();
+    let about_targets: Vec<&str> = about["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target.as_str().unwrap())
+        .collect();
+    let about_set: BTreeSet<_> = about_targets.iter().copied().collect();
+    assert_eq!(
+        about_set.len(),
+        about_targets.len(),
+        "no duplicate about.toml targets"
+    );
+    assert_eq!(
+        about_set, shipped,
+        "about.toml must cover exactly every shipped target"
+    );
 }
 
 #[test]

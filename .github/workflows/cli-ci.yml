@@ -189,9 +189,10 @@ jobs:
       - run: node scripts/test-clean.mjs cargo test --workspace --doc --locked
 
   # ── Release targets not covered by the native test matrix still compile ────
-  # dist-workspace.toml ships aarch64/x86_64 Linux GNU, aarch64/x86_64 macOS
+  # dist-workspace.toml ships aarch64/x86_64 Linux musl, aarch64/x86_64 macOS
   # and x86_64 Windows MSVC; the test matrix runs natively on x86_64 Linux,
-  # arm64 macOS and x86_64 Windows. No silent platform drops.
+  # arm64 macOS and x86_64 Windows, and this job checks the remaining release
+  # architectures (aarch64 Linux and x86_64 macOS). No silent platform drops.
   targets:
     name: check (${{ matrix.target }})
     if: github.event_name != 'schedule'

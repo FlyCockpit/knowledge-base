@@ -13,7 +13,10 @@ own `reason` and exit status.
 ## Prerequisites and generated Compose
 
 Use the shipped Node 26 Debian 13 (trixie) glibc images: every image builds on
-one digest-pinned `node:26-trixie-slim` base. The server and worker refuse to
+one digest-pinned `node:26-trixie-slim` base, and versioned multi-arch
+(`linux/amd64`, `linux/arm64`) release images are published to
+`ghcr.io/flycockpit/knowledge-base` and
+`ghcr.io/flycockpit/knowledge-base-worker`. The server and worker refuse to
 start on git older than 2.45 (PR merges and conflict checks run
 `git merge-tree --write-tree -X… --merge-base=<tree>`); Debian 12's git 2.39 is
 too old. The worker includes Git/OpenSSH/native compiler closure and both

@@ -91,6 +91,90 @@ describe("installer source and version", () => {
     expect(release).toMatch(/uses: actions\/attest@[0-9a-f]{40} /);
     expect(release).toContain("apps/cli/artifacts/sha256.sum");
   });
+
+  it("builds release containers natively per arch and exports LIBCLANG_PATH on macOS", () => {
+    const release = readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8");
+    const buildJob = /^ {2}build-containers:\n([\s\S]*?)(?=^ {2}publish-containers:)/m.exec(
+      release,
+    )?.[1];
+    expect(buildJob).toBeDefined();
+    expect(buildJob).toMatch(/^\s+runs-on: \$\{\{ matrix\.runner \}\}$/m);
+    expect(buildJob).toMatch(/^\s+platforms: \$\{\{ matrix\.platform \}\}$/m);
+    expect(buildJob).toContain("push-by-digest=true,name-canonical=true,push=true");
+    expect(buildJob).toContain("needs.release-preflight.result == 'skipped'");
+    expect(buildJob).toMatch(/image-ref:.*\$\{\{ steps\.build\.outputs\.digest \}\}/);
+
+    const matrixBlock = /^ {8}include:\n([\s\S]*?)(?=^ {4}steps:)/m.exec(buildJob ?? "")?.[1] ?? "";
+    const entries = matrixBlock
+      .split(/\n(?= {10}- name: )/)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    expect(entries).toHaveLength(4);
+    for (const expected of [
+      {
+        name: "app",
+        dockerfile: "./Dockerfile",
+        platform: "linux/amd64",
+        arch: "amd64",
+        runner: "ubuntu-latest",
+      },
+      {
+        name: "app",
+        dockerfile: "./Dockerfile",
+        platform: "linux/arm64",
+        arch: "arm64",
+        runner: "ubuntu-24.04-arm",
+      },
+      {
+        name: "worker",
+        dockerfile: "./Dockerfile.worker",
+        platform: "linux/amd64",
+        arch: "amd64",
+        runner: "ubuntu-latest",
+      },
+      {
+        name: "worker",
+        dockerfile: "./Dockerfile.worker",
+        platform: "linux/arm64",
+        arch: "arm64",
+        runner: "ubuntu-24.04-arm",
+      },
+    ]) {
+      const match = entries.find(
+        (entry) =>
+          entry.includes(`name: ${expected.name}`) &&
+          entry.includes(`dockerfile: ${expected.dockerfile}`) &&
+          entry.includes(`platform: ${expected.platform}`) &&
+          entry.includes(`arch: ${expected.arch}`) &&
+          entry.includes(`runner: ${expected.runner}`),
+      );
+      expect(match, `missing matrix entry ${expected.name}/${expected.arch}`).toBeDefined();
+    }
+
+    const publishJob = /^ {2}publish-containers:\n([\s\S]*?)(?=^ {2}plan-cli-release:)/m.exec(
+      release,
+    )?.[1];
+    expect(publishJob).toBeDefined();
+    expect(publishJob).toMatch(
+      /!\s*cancelled\(\)[\s\S]*?needs\.validate\.result == 'success'[\s\S]*?needs\.build-containers\.result == 'success'/,
+    );
+    expect(publishJob).toContain("docker buildx imagetools create");
+
+    const cliBuildJob =
+      /^ {2}build-cli-local-artifacts:\n([\s\S]*?)(?=^ {2}build-cli-global-artifacts:)/m.exec(
+        release,
+      )?.[1];
+    expect(cliBuildJob).toBeDefined();
+    expect(cliBuildJob).toMatch(
+      /if: runner\.os == 'macOS'\s+run: echo "LIBCLANG_PATH=\$\(brew --prefix llvm\)\/lib" >> "\$GITHUB_ENV"/,
+    );
+
+    const summaryJob = /^ {2}release-summary:\n([\s\S]*)$/m.exec(release)?.[1];
+    expect(summaryJob).toBeDefined();
+    expect(summaryJob).toMatch(
+      /needs\.validate\.outputs\.cli_present == 'false' && needs\.publish-cli-release\.result == 'skipped'/,
+    );
+  });
 });
 
 describe("install.sh rendering", () => {

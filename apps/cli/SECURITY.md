@@ -23,11 +23,12 @@ The CLI includes these baseline protections:
   showing the upstream version tag. Dependabot updates the pinned SHAs.
 - **Warnings-as-errors** (`-D warnings`) and `clippy` lints that forbid
   `unwrap()`/`panic!`/`dbg!`/`todo!` in production code.
+- **Attested releases:** `.github/workflows/release.yml` signs keyless SLSA
+  build provenance (`actions/attest`) for every CLI archive and `sha256.sum`.
 
 ## Hardening you may want to add
 
 - **Enable GitHub code scanning / CodeQL** if your account has it.
-- **Sign releases.** `dist` can be configured to attest/sign artifacts.
 
 ## Supported versions
 
