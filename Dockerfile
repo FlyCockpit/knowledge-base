@@ -65,7 +65,7 @@ RUN rm -f kb-supervisor && make -j2 \
 # sum.golang.org, and the toolchain never auto-downloads. Keep this stage
 # identical in both runtime Dockerfiles (`pnpm docker:check-copy`; the version
 # and commit must match scripts/lib/age-pin.mjs).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS age-tooling
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS age-tooling
 ARG TARGETARCH
 ARG AGE_VERSION=v1.3.2
 ARG AGE_COMMIT=b74dce4cdbe35b5e5f66c06d9612b72f89028758
