@@ -1,4 +1,4 @@
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS base
+FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS base
 
 # Runtime base:
 #   - openssl: required by Prisma query engine
@@ -41,7 +41,7 @@ RUN echo "apt-cache-date: ${APT_CACHE_DATE}" \
 # --- Native supervisor ---
 # Linux process fence: volume flock, subreaper, descendant drain. Warnings
 # are errors. The binary is COPYd into the runner; it is never optional.
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS native
+FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS native
 ARG APT_CACHE_DATE=static
 RUN echo "apt-cache-date: ${APT_CACHE_DATE}" \
   && apt-get update -y \
