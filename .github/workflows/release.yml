@@ -2,6 +2,9 @@
 # container images to GHCR and builds/publishes the companion
 # Rust CLI's cross-platform artifacts (via cargo-dist) as a GitHub Release.
 #
+# Set `dry_run: true` to run every check and build, for every platform, without
+# publishing anything (apps/cli/docs/releasing.md "Dry run").
+#
 # Trigger it from the Actions tab after merging a version bump of
 # apps/cli/Cargo.toml to the default branch. The requested tag must match that
 # Cargo.toml version — container images and CLI artifacts version in lockstep.
@@ -16,7 +19,8 @@
 # changing either.
 #
 # - Building on the deploy box (Dokploy Git builds)? You may not need the GHCR
-#   images; the build-containers and publish-containers jobs are safe to delete.
+#   images; the build-containers, build-containers-dry-run and
+#   publish-containers jobs are safe to delete.
 #   VPS/Dokploy deployments can pull the published images instead of building on
 #   the box.
 # - Removing the CLI (apps/cli/AGENTS.md)? The workflow self-skips its
@@ -37,13 +41,19 @@ on:
         required: true
         default: true
         type: boolean
+      dry_run:
+        description: Run every check and build without publishing images, tags, attestations or a GitHub Release.
+        required: false
+        default: false
+        type: boolean
 
+# Read-only by default: only the publishing jobs request write scopes, and a
+# dry run skips all of them.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.version }}
+  group: ${{ inputs.dry_run && 'release-dry-run' || 'release' }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -69,8 +79,15 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "**Dry run: yes.** Nothing is published." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Dry run: no.** This run publishes a release." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "::error::Run releases from the default branch. Current ref is $GITHUB_REF."
@@ -166,9 +183,13 @@ jobs:
     # is skipped) can still publish.
     if: >-
       !cancelled()
+      && !inputs.dry_run
       && needs.validate.result == 'success'
       && needs.node-checks.result == 'success'
       && (needs.release-preflight.result == 'success' || needs.release-preflight.result == 'skipped')
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -275,6 +296,96 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Dry-run counterpart of build-containers: the same four native builds and
+  # Trivy scans, loaded into the runner's Docker daemon only. No GHCR login, no
+  # write scope, no push and no BuildKit layer-cache export.
+  build-containers-dry-run:
+    name: Build ${{ matrix.name }} container (${{ matrix.platform }}, dry run)
+    needs:
+      - validate
+      - node-checks
+      - release-preflight
+    if: >-
+      !cancelled()
+      && inputs.dry_run
+      && needs.validate.result == 'success'
+      && needs.node-checks.result == 'success'
+      && (needs.release-preflight.result == 'success' || needs.release-preflight.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: app
+            dockerfile: ./Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - name: app
+            dockerfile: ./Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            # GitHub has no ubuntu-latest arm64 label; this is the matching image as of 2026-11.
+            runner: ubuntu-24.04-arm
+          - name: worker
+            dockerfile: ./Dockerfile.worker
+            platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - name: worker
+            dockerfile: ./Dockerfile.worker
+            platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Compute apt cache-bust date
+        id: apt-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Build ${{ matrix.name }} ${{ matrix.arch }} image locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: kb-dry-run-${{ matrix.name }}-${{ matrix.arch }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          build-args: |
+            BUILD_VERSION=${{ github.sha }}
+            APT_CACHE_DATE=${{ steps.apt-date.outputs.date }}
+          cache-from: type=gha,scope=release-${{ matrix.name }}-${{ matrix.arch }}
+          provenance: false
+
+      - name: Reclaim ephemeral Buildx cache before Trivy
+        run: |
+          set -euo pipefail
+          docker buildx prune -f --max-used-space 512MB || docker builder prune -f
+
+      - name: Scan ${{ matrix.name }} ${{ matrix.arch }} image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # Pin the Trivy binary explicitly; the action default (v0.70.0) lags.
+          version: v0.76.2
+          image-ref: kb-dry-run-${{ matrix.name }}-${{ matrix.arch }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          format: table
+
   publish-containers:
     name: Publish ${{ matrix.name }} container
     needs:
@@ -282,8 +393,12 @@ jobs:
       - build-containers
     if: >-
       !cancelled()
+      && !inputs.dry_run
       && needs.validate.result == 'success'
       && needs.build-containers.result == 'success'
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -631,6 +746,7 @@ jobs:
       - build-cli-global-artifacts
     if: >-
       !cancelled()
+      && !inputs.dry_run
       && needs.validate.result == 'success'
       && needs.node-checks.result == 'success'
       && needs.publish-containers.result == 'success'
@@ -744,23 +860,135 @@ jobs:
           echo "$ANNOUNCEMENT_BODY" > "$RUNNER_TEMP/notes.txt"
           gh release create "${{ needs.plan-cli-release.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" apps/cli/artifacts/*
 
+  # Dry-run counterpart of publish-cli-release: gathers the same artifacts,
+  # computes the release announcement and runs the same archive and checksum
+  # check, with a read-only token. `dist host` only writes local manifests; the
+  # attestation and `gh release create` exist only in publish-cli-release.
+  verify-cli-dry-run:
+    name: Verify CLI release artifacts (dry run)
+    needs:
+      - validate
+      - node-checks
+      - build-containers-dry-run
+      - plan-cli-release
+      - build-cli-local-artifacts
+      - build-cli-global-artifacts
+    if: >-
+      !cancelled()
+      && inputs.dry_run
+      && needs.validate.result == 'success'
+      && needs.node-checks.result == 'success'
+      && needs.build-containers-dry-run.result == 'success'
+      && needs.plan-cli-release.result == 'success'
+      && needs.build-cli-local-artifacts.result == 'success'
+      && needs.build-cli-global-artifacts.result == 'success'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Create local release tag
+        working-directory: apps/cli
+        run: git tag --force "${{ needs.plan-cli-release.outputs.tag }}" "${{ github.sha }}"
+
+      - name: Install cached dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-dist-cache
+          path: ~/.cargo/bin/
+
+      - run: chmod +x ~/.cargo/bin/dist
+
+      - name: Fetch artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: apps/cli/target/distrib/
+          merge-multiple: true
+
+      - name: Check the release announcement
+        shell: bash
+        working-directory: apps/cli
+        run: |
+          set -euo pipefail
+          dist host ${{ needs.plan-cli-release.outputs.tag-flag }} --steps=check --output-format=json > dist-manifest.json
+          cat dist-manifest.json
+          jq -e '(.announcement_title | type == "string" and length > 0) and (.announcement_github_body | type == "string" and length > 0)' dist-manifest.json > /dev/null
+
+      - name: Download GitHub Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: apps/cli/artifacts
+          merge-multiple: true
+
+      - name: Cleanup
+        run: rm -f apps/cli/artifacts/*-dist-manifest.json
+
+      - name: Check CLI archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/cli/artifacts
+          # cargo-dist ends sha256.sum with a blank line, which `sha256sum --strict`
+          # refuses as improperly formatted. Drop blank lines so the published
+          # file passes a strict check.
+          sed -i '/^[[:space:]]*$/d' sha256.sum
+          for archive in kb-x86_64-unknown-linux-musl.tar.xz kb-aarch64-unknown-linux-musl.tar.xz kb-x86_64-apple-darwin.tar.xz kb-aarch64-apple-darwin.tar.xz kb-x86_64-pc-windows-msvc.zip; do
+            if [ ! -f "$archive" ]; then
+              echo "::error::$archive is missing from the release artifacts."
+              exit 1
+            fi
+            if ! awk -v f="$archive" '($2 == f || $2 == "*" f) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { found = 1 } END { exit !found }' sha256.sum; then
+              echo "::error::sha256.sum has no entry for $archive."
+              exit 1
+            fi
+          done
+          sha256sum --check --strict sha256.sum
+
   release-summary:
     name: Release summary
     needs:
       - validate
+      - build-containers-dry-run
+      - verify-cli-dry-run
       - publish-containers
       - publish-cli-release
     if: >-
       !cancelled()
       && needs.validate.result == 'success'
-      && needs.publish-containers.result == 'success'
-      && (needs.publish-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.publish-cli-release.result == 'skipped'))
+      && (
+        (!inputs.dry_run
+          && needs.publish-containers.result == 'success'
+          && (needs.publish-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.publish-cli-release.result == 'skipped')))
+        ||
+        (inputs.dry_run
+          && needs.build-containers-dry-run.result == 'success'
+          && (needs.verify-cli-dry-run.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.verify-cli-dry-run.result == 'skipped')))
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Write summary
         env:
           CLI_PRESENT: ${{ needs.validate.outputs.cli_present }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            {
+              echo "## Release ${{ needs.validate.outputs.tag }} (dry run, nothing published)"
+              echo
+              echo "- Containers: app and worker built for amd64 and arm64 and scanned, not pushed"
+              if [ "$CLI_PRESENT" = "true" ]; then
+                echo "- CLI artifacts: built and checked, no tag, attestation or GitHub Release"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           {
             echo "## Release ${{ needs.validate.outputs.tag }}"
             echo

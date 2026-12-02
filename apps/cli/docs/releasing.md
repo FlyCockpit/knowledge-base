@@ -71,11 +71,29 @@ workflow.
 #    branch with: version = v1.0.0
 ```
 
+The day before, do a [dry run](#dry-run) of the same commit.
+
 The workflow validates that it is running from the default branch and that the
 requested `vX.Y.Z` tag matches `apps/cli/Cargo.toml` and `SERVER_VERSION`, runs the release
 preflight gates, creates the GitHub Release for that tag, and uploads the CLI
 artifacts. Watch it in the repo's Actions tab; when it's green, the GitHub
 Release has all the artifacts.
+
+### Dry run
+
+Run the "Release" workflow from the default branch with the same version and
+`dry_run` checked (default off):
+
+```sh
+gh workflow run release.yml --ref main -f version=v1.0.0 -f dry_run=true
+```
+
+It runs the same validation, preflight, Node checks, CLI builds for every
+target, and app/worker container builds and scans for amd64 and arm64. The
+containers stay on the runner, and the token is read-only: nothing is pushed,
+attested or released, and no tag leaves the runner. The job summary says
+whether the run was a dry run. It can be repeated, including for a version that
+is already released.
 
 ## One-time setup
 

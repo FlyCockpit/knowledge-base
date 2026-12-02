@@ -92,9 +92,63 @@ describe("installer source and version", () => {
     expect(release).toContain("apps/cli/artifacts/sha256.sum");
   });
 
+  it("publishes nothing on a dry run, and dry-runs the same builds and checks", () => {
+    const release = readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8");
+    expect(release).toMatch(/^ {6}dry_run:\n(?: {8}.*\n)*? {8}default: false\n/m);
+    const [head = "", body = ""] = release.split(/^jobs:\n/m);
+    expect(head).toMatch(/^permissions:\n {2}contents: read\n\n/m);
+
+    const jobs = new Map(
+      body.split(/^(?= {2}[a-z][\w-]*:$)/m).map((block) => [
+        block.slice(2, block.indexOf(":")),
+        // Comments may name a publishing command; only code can run one.
+        block.replace(/^\s*#.*\n/gm, ""),
+      ]),
+    );
+    const publishing = ["build-containers", "publish-containers", "publish-cli-release"];
+    for (const name of publishing) {
+      expect(jobs.get(name), name).toMatch(
+        /^ {4}if: >-\n {6}!cancelled\(\)\n {6}&& !inputs\.dry_run\n {6}&& /m,
+      );
+    }
+    for (const [name, job] of jobs) {
+      if (publishing.includes(name)) continue;
+      expect(job, name).not.toMatch(/: write\b|write-all/);
+      expect(job, name).not.toMatch(
+        /push=true|push: true|push-by-digest|docker (?:login|push)|imagetools|actions\/attest@|gh release|gh api|git push|--steps=(?:upload|release)|cargo publish|cache-to:/,
+      );
+    }
+
+    for (const name of ["build-containers-dry-run", "verify-cli-dry-run"]) {
+      expect(jobs.get(name), name).toMatch(
+        /^ {4}if: >-\n {6}!cancelled\(\)\n {6}&& inputs\.dry_run\n {6}&& /m,
+      );
+    }
+    const preflight = readFileSync(
+      join(repoRoot, ".github/workflows/release-preflight.yml"),
+      "utf8",
+    );
+    expect(preflight).toMatch(/^permissions:\n {2}contents: read\n\n/m);
+    expect(preflight).not.toMatch(/: write\b|write-all|secrets\.|GITHUB_TOKEN|github\.token/);
+
+    const matrix = (name: string) =>
+      /^ {8}include:\n([\s\S]*?)^ {4}steps:/m
+        .exec(jobs.get(name) ?? "")?.[1]
+        ?.replace(/^ {12}suffix: .*\n/gm, "");
+    expect(matrix("build-containers-dry-run")).toBeDefined();
+    expect(matrix("build-containers-dry-run")).toBe(matrix("build-containers"));
+    expect(jobs.get("build-containers-dry-run")).toMatch(/ push: false\n {10}load: true\n/);
+    const archiveCheck = (name: string) =>
+      /- name: Check CLI archives and checksums\n[\s\S]*?sha256sum --check --strict sha256\.sum\n/.exec(
+        jobs.get(name) ?? "",
+      )?.[0];
+    expect(archiveCheck("verify-cli-dry-run")).toBeDefined();
+    expect(archiveCheck("verify-cli-dry-run")).toBe(archiveCheck("publish-cli-release"));
+  });
+
   it("builds release containers natively per arch and exports LIBCLANG_PATH on macOS", () => {
     const release = readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8");
-    const buildJob = /^ {2}build-containers:\n([\s\S]*?)(?=^ {2}publish-containers:)/m.exec(
+    const buildJob = /^ {2}build-containers:\n([\s\S]*?)(?=^ {2}build-containers-dry-run:)/m.exec(
       release,
     )?.[1];
     expect(buildJob).toBeDefined();
