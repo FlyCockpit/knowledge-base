@@ -66,8 +66,10 @@ llama.cpp's OpenMP threading. Being static, the Linux binary resolves host
 names from `/etc/hosts` and DNS only: it does not load NSS modules, so names
 that only resolve through `/etc/nsswitch.conf` plugins (mDNS `*.local`, LDAP,
 sssd) need DNS or an `/etc/hosts` entry. Windows binaries link the platform
-C++/OpenMP runtimes; macOS binaries link only libc++ and run llama.cpp's own
-threadpool (macOS has no system OpenMP runtime), as described below.
+C++/OpenMP runtimes and need an installed
+[x64 Visual C++ v14 Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist);
+macOS binaries link only libc++ and run llama.cpp's own threadpool (macOS has no
+system OpenMP runtime), as described below.
 
 Remote credentials are separate from `config.toml`:
 

@@ -79,6 +79,8 @@ describe("installer source and version", () => {
     for (const target of [...CLI_RELEASE_TARGETS, CLI_WINDOWS_TARGET]) {
       expect(targets).toContain(`"${target}"`);
     }
+    // llama.cpp's MSVC objects use the dynamic CRT; a static one does not link.
+    expect(dist).toMatch(/^\[dist\]\n(?:(?!\[).*\n)*msvc-crt-static = false$/m);
     expect(dist).not.toMatch(/unix-archive|windows-archive/);
     expect(dist).toMatch(/^install-path = "CARGO_HOME"$/m);
   });
