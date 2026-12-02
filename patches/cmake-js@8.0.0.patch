@@ -1,0 +1,41 @@
+diff --git a/lib/downloader.js b/lib/downloader.js
+index 6f14b209c04c13fec3b191a11c04e7eb7b97dd07..8a49e09f1b017b8b0504538124823d2cf85b5088 100644
+--- a/lib/downloader.js
++++ b/lib/downloader.js
+@@ -1,6 +1,7 @@
+ 'use strict'
+ const crypto = require('crypto')
+ const { Readable } = require('node:stream')
++const { finished } = require('node:stream/promises')
+ const zlib = require('zlib')
+ const tar = require('tar')
+ const fs = require('fs')
+@@ -83,9 +84,25 @@ class Downloader {
+ 			options.cwd = options
+ 		}
+ 		const gunzip = zlib.createGunzip()
+-		const extractor = tar.extract(options)
+-		gunzip.pipe(extractor)
+-		const sum = await this.downloadToStream(url, gunzip, options.hash)
++		// tar 8's extract() returns a promise and reads `input`; it is no longer a sink.
++		// It stops reading at the end-of-archive marker, so drain the rest instead of
++		// letting the iterator destroy gunzip under the download.
++		async function* input() {
++			try {
++				yield* gunzip.iterator({ destroyOnReturn: false })
++			} finally {
++				gunzip.resume()
++			}
++		}
++		const extracted = tar.extract({ ...options, input: input() })
++		// A failed extraction stops reading, so fail the download stream with it.
++		extracted.catch((err) => gunzip.destroy(err))
++		const sum = await this.downloadToStream(url, gunzip, options.hash).catch((err) => {
++			gunzip.destroy(err)
++			throw err
++		})
++		await extracted
++		await finished(gunzip)
+ 		this.testSum(url, sum, options)
+ 		return sum
+ 	}

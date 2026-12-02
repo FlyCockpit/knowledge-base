@@ -22,6 +22,12 @@ minimumReleaseAgeExclude:
   # Owner-approved 2026-12-01.
   # drop-after: 2026-12-06
   - cross-spawn@7.1.2
+  # GHSA-7c32-79xj-j3jp and 16 more node-tar highs listed at the cmake-js@8.0.0>tar
+  # override: tar 8.0.2 (released 2026-11-28) is the first release that fixes all
+  # of them and is <7 days old. Carved out exactly so newer unvetted releases stay
+  # gated. Approved under the owner's security-fix exclusion rule of 2026-11-09.
+  # drop-after: 2026-12-05
+  - tar@8.0.2
 # Each selector lifts a transitive out of its vulnerable range. All target
 # versions pass the 7-day minimumReleaseAge gate, except any admitted by a dated
 # minimumReleaseAgeExclude entry above; selectors are scoped tight so
@@ -64,13 +70,14 @@ overrides:
   # the advisory's <=5.0.7 range). filelist only calls `minimatch.match`, which
   # minimatch 11 still exports from its CommonJS build, so lifting that one
   # consumer to v11 removes the vulnerable v2 copy instead of suppressing it.
-  "filelist>minimatch": ^11.0.3
+  "filelist>minimatch": ^11.0.9
   # GHSA-ghv9-86vm-4v8m (Windows batch-file command injection). Reached via
   # prisma>@prisma/dev>foreground-child and others. 7.1.2 is younger than the
   # 7-day gate and is admitted only by its exact minimumReleaseAgeExclude entry.
   cross-spawn@>=7.0.0 <7.1.0: ">=7.1.2 <8"
   # GHSA-g3hv-75wg-m249 (globparts amplification): v7-v10 have no fix.
-  minimatch@>=7 <11.0.1: ">=11.0.3 <12"
+  # GHSA-cf2h-pxjq-68xw (quadratic compile time) is fixed in 11.0.7.
+  minimatch@>=7 <11.0.7: ">=11.0.9 <12"
   # GHSA-3g3m-2fjr-6pw4 (AbortSignal cancellation bypass): workbox-build
   # still permits glob ^11; v14 retains the named glob API it consumes.
   glob@>=9 <14.0.2: ">=14.0.3 <15"
@@ -80,6 +87,17 @@ overrides:
   # its types so a plugin stops being assignable to BetterAuthPlugin.
   # kysely is only used transitively via better-auth here.
   kysely: 0.29.6
+  # node-tar highs, all fixed in 8.0.2. cmake-js 8.0.0 (the latest) still declares
+  # ^7.5.6, and the latest node-llama-cpp still uses it. cmake-js only calls
+  # tar.extract(), to unpack Node headers; patches/cmake-js@8.0.0.patch ports that
+  # call to tar 8. Exact: 8.0.2 is admitted only by its minimumReleaseAgeExclude
+  # entry. Drop once cmake-js allows it.
+  # GHSA-25mm-r35j-6hgm, GHSA-3wwj-8j6r-q339, GHSA-4pf9-5fpx-xmr6, GHSA-6wwr-g865-f46r,
+  # GHSA-72fp-85cc-g945, GHSA-7c32-79xj-j3jp, GHSA-98v3-7xjr-fg83, GHSA-ffhw-4r4q-5cwv,
+  # GHSA-gvrf-jx37-rjv5, GHSA-hqgx-p3r3-2cfg, GHSA-jmj2-9c5q-vw73, GHSA-mhqm-9wj8-w7r4,
+  # GHSA-mpg7-vg3p-wc3m, GHSA-ph3c-p786-j4rp, GHSA-qv2w-fc3h-pm27, GHSA-rgjp-p5j7-w36x,
+  # GHSA-wpwg-r92p-fjjh
+  "cmake-js@8.0.0>tar": 8.0.2
   # Reached via prisma>@prisma/studio-core>@visx/*, which still declare
   # lodash ^4.17.21.
   lodash@<4.18.0: ">=4.18.0" # GHSA-r5fr-rjxr-66jc (code injection via _.template)
@@ -199,6 +217,10 @@ catalog:
   remark-gfm: 4.0.1
 patchedDependencies:
   braces@3.0.3: patches/braces@3.0.3.patch
+  # tar 8's extract() takes `input` and returns a promise instead of a writable
+  # stream; the patch moves cmake-js's header download to it. Drop with the
+  # cmake-js@8.0.0>tar override.
+  cmake-js@8.0.0: patches/cmake-js@8.0.0.patch
   # Sileo labels its decorative SVGs in English ("sileo notification", "Check"),
   # which prefixes every toast's accessible name; the patch hides them so the
   # name is the localized message alone. Re-check on any sileo upgrade.
