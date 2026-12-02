@@ -729,28 +729,61 @@ esac
 }
 
 /**
+ * The caller's environment without its Git routing (GIT_DIR, GIT_WORK_TREE,
+ * GIT_OBJECT_DIRECTORY, ...) or Git config, so self-test Git calls touch only
+ * the throwaway repository.
+ */
+function isolatedGitEnv() {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  return { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+/**
+ * A throwaway two-commit repository, so the wrapper test does not depend on how
+ * deep the caller's clone is.
+ * @param {string} dir
+ */
+function createWrapperTestRepo(dir) {
+  const gitDir = join(dir, "repo.git");
+  const git = (...args) => {
+    const result = spawnSync("git", args, {
+      encoding: "utf8",
+      env: {
+        ...isolatedGitEnv(),
+        GIT_DIR: gitDir,
+        GIT_AUTHOR_NAME: "self-test",
+        GIT_AUTHOR_EMAIL: "self-test@example.invalid",
+        GIT_COMMITTER_NAME: "self-test",
+        GIT_COMMITTER_EMAIL: "self-test@example.invalid",
+      },
+    });
+    if (result.error || result.status !== 0) {
+      throw new Error(`could not create the wrapper-test repository: git ${args[0]} failed`);
+    }
+    return result.stdout.trim();
+  };
+  git("init", "--quiet", "--bare", "--template=", "--object-format=sha1", gitDir);
+  const tree = git("hash-object", "-t", "tree", "-w", "--stdin");
+  const base = git("commit-tree", tree, "-m", "base");
+  const head = git("commit-tree", tree, "-p", base, "-m", "head");
+  for (const commit of [base, head]) {
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error("wrapper-test commit was not a lowercase full SHA");
+    }
+  }
+  return { gitDir, base, head };
+}
+
+/**
  * @param {Record<string, string>} env
  * @param {number} expectedExit
  * @param {string} label
  */
-function gitCommit(revision) {
-  const result = spawnSync("git", ["rev-parse", "--verify", `${revision}^{commit}`], {
-    encoding: "utf8",
-    cwd: join(dirname(fileURLToPath(import.meta.url)), ".."),
-  });
-  if (result.error || result.status !== 0) {
-    throw new Error(`could not resolve inert wrapper-test commit ${revision}`);
-  }
-  const commit = result.stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(commit)) {
-    throw new Error("wrapper-test commit was not a lowercase full SHA");
-  }
-  return commit;
-}
-
 function runWrapper(env, expectedExit, label, base, head) {
   const result = spawnSync("bash", ["scripts/trufflehog-pr-scan.sh", base, head], {
-    env: { ...process.env, ...env },
+    env: { ...isolatedGitEnv(), ...env },
     encoding: "utf8",
     cwd: join(dirname(fileURLToPath(import.meta.url)), ".."),
   });
@@ -770,14 +803,14 @@ async function wrapperIntegrationTest() {
   writeFileSync(validOutput, `${reviewed.map((record) => JSON.stringify(record)).join("\n")}\n`);
 
   const pathPrefix = `${dir}:${process.env.PATH ?? ""}`;
+  const { gitDir, base, head } = createWrapperTestRepo(dir);
   const baseEnv = {
     PATH: pathPrefix,
+    GIT_DIR: gitDir,
     TRUFFLEHOG_WRAPPER_SELF_TEST: "1",
     FAKE_DOCKER_TRUFFLEHOG_OUTPUT: validOutput,
     FAKE_DOCKER_TRUFFLEHOG_ARGS: argsOutput,
   };
-  const head = gitCommit("HEAD");
-  const base = gitCommit("HEAD^");
 
   try {
     runWrapper(
@@ -838,7 +871,7 @@ async function wrapperIntegrationTest() {
 
     const overrideAttempt = spawnSync("bash", ["scripts/trufflehog-pr-scan.sh", base, head], {
       env: {
-        ...process.env,
+        ...isolatedGitEnv(),
         ...baseEnv,
         FAKE_DOCKER_TRUFFLEHOG_MODE: "exit42_garbage",
         TRUFFLEHOG_FINDINGS_EXIT: "invalid",
