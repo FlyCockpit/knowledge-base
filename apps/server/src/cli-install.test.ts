@@ -326,6 +326,19 @@ describe("install.ps1 rendering", () => {
     expect(text).toContain("checksum mismatch for $archive");
   });
 
+  it("names the Visual C++ Redistributable when the downloaded kb does not start", () => {
+    const text = windowsInstallScript(ORIGIN, { kind: "release", baseUrl: RELEASE });
+    const failed = text.split("\n").find((line) => line.includes("does not run on this machine"));
+    expect(failed).toContain("x64 Microsoft Visual C++ v14 Redistributable");
+    const link = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist";
+    expect(failed).toContain(link);
+    // The same download page as the CLI README.
+    expect(readFileSync(join(repoRoot, "apps/cli/README.md"), "utf8")).toContain(link);
+    expect(failed).toContain(
+      `cargo install --git $KbRepository --tag v${SERVER_VERSION} --locked kb`,
+    );
+  });
+
   it("builds a pinned commit from source without a release", () => {
     const pinned = windowsInstallScript(ORIGIN, { kind: "source", rev: REV });
     expect(pinned).toContain("$KbReleaseUrl = ''");

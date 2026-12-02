@@ -422,7 +422,7 @@ function Install-Release {
     $runs = $false
     try { & $binary --version *> $null; $runs = $LASTEXITCODE -eq 0 } catch { $runs = $false }
     if (-not $runs) {
-      throw "kb: the downloaded kb does not run on this machine; build it from source instead: cargo install --git $KbRepository ${sourceHint} --locked kb"
+      throw "kb: the downloaded kb does not run on this machine. It needs the x64 Microsoft Visual C++ v14 Redistributable: install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist and run this again, or build kb from source: cargo install --git $KbRepository ${sourceHint} --locked kb"
     }
     $installed = Join-Path $dir 'kb.exe'
     if (Test-Path -LiteralPath $installed -PathType Container) {
