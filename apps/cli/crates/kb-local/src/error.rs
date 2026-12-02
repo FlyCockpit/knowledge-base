@@ -146,6 +146,43 @@ impl StoreError {
     }
 }
 
+impl StoreError {
+    /// Whether the operating system could not open, lock, read or write the
+    /// file just now (a sharing violation, a busy database, a root renamed
+    /// away): the same work may succeed later. A full, over-quota or read-only
+    /// volume, an operation the volume does not support, malformed input or a
+    /// truncated stream is an outcome, not a passing condition.
+    pub fn transient_storage(&self) -> bool {
+        match self {
+            StoreError::Io(error) => !matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull
+                    | io::ErrorKind::QuotaExceeded
+                    | io::ErrorKind::ReadOnlyFilesystem
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::Unsupported
+                    | io::ErrorKind::FileTooLarge
+                    | io::ErrorKind::TooManyLinks
+                    | io::ErrorKind::CrossesDevices
+            ),
+            StoreError::Sqlite(error) => matches!(
+                error.sqlite_error_code(),
+                Some(
+                    rusqlite::ErrorCode::DatabaseBusy
+                        | rusqlite::ErrorCode::DatabaseLocked
+                        | rusqlite::ErrorCode::CannotOpen
+                        | rusqlite::ErrorCode::SystemIoFailure
+                        | rusqlite::ErrorCode::FileLockingProtocolFailed
+                )
+            ),
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

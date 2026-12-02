@@ -193,6 +193,7 @@ or a repeatedly observed no-progress stall makes a generation terminal.
 | PENDING | claimed (a semantic one only once its companion is built or settled) | BUILDING |
 | PENDING, BUILDING, INDEXING, or COMPLETE not yet active | newer desired work for the KB | SUPERSEDED |
 | BUILDING | host interruption: shutdown cancellation, process exit or crash (CLI) | PENDING (resumes from the checkpoint) |
+| BUILDING | storage could not be opened, locked, read or written just now (CLI) | PENDING (retried with a growing delay, at most 30 s) |
 | BUILDING | watchdog expired with no progress (CLI) | PENDING; the third such stall in a row → FAILED |
 | BUILDING | lost worker or attempt failure (server) | retried by the durable job (bounded retries) |
 | BUILDING | build error (provider failure, chunk limit, disk full) | FAILED |

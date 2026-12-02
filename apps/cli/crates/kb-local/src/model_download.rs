@@ -1227,13 +1227,20 @@ fn ensure_dir_at(dir: &Path) -> Result<(), StoreError> {
     if check_dir_at(dir)? {
         return Ok(());
     }
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir).map_err(StoreError::Io)?;
-    #[cfg(windows)]
-    crate::win::make_private(dir).map_err(StoreError::Io)?;
+    if let Some(parent) = dir.parent() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent).map_err(StoreError::Io)?;
+    }
+    // Owner-only from creation: a concurrent `kb` never sees it looser, and
+    // one that created it first is checked below, never adjusted.
+    match crate::paths::create_private_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(StoreError::Io(e)),
+    }
     if !check_dir_at(dir)? {
         return Err(model_error("model directory could not be created"));
     }
@@ -1451,6 +1458,25 @@ mod initialization_tests {
         ));
         assert_eq!(fs::read(kept).expect("untouched"), b"user data");
         assert!(!cache.copies_dir_mark().exists());
+    }
+
+    /// Concurrent first users of one new directory all get it: nobody sees
+    /// it before it is owner-only.
+    #[test]
+    fn concurrent_first_use_never_sees_a_loose_directory() {
+        let fixture = CacheFixture::new();
+        for round in 0..40 {
+            let dir = fixture.0.join(format!("parent-{round}")).join("cache");
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        ensure_dir_at(&dir).expect("first use");
+                    });
+                }
+            });
+        }
     }
 
     #[test]

@@ -223,7 +223,8 @@ pub const MAX_STALLED_ATTEMPTS: i64 = 3;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AttemptEnd {
     /// The host stopped it: `kb mcp` shutting down (cancellation) or its
-    /// process exiting or crashing (an orphaned attempt). Retried, never a stall.
+    /// process exiting or crashing (an orphaned attempt), or storage that
+    /// could not be used just now. Retried, never a stall.
     Interrupted,
     /// Its own no-progress watchdog expired: a stall unless it embedded
     /// something (or the checkpoint grew) first.

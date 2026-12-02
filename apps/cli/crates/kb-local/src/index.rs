@@ -319,9 +319,10 @@ impl Store {
                     Some(&a.token),
                     AttemptEnd::WatchdogExpired { progressed },
                 )?;
-            } else if matches!(e, StoreError::DeadlineExceeded) {
+            } else if matches!(e, StoreError::DeadlineExceeded) || e.transient_storage() {
                 // A shorter admission, lock, Git or storage deadline while the
-                // watchdog is live: transient, retried, never a stall. A real
+                // watchdog is live, or storage that could not be reached just
+                // now: transient, retried, never a stall. A real
                 // embedding-call timeout is a build failure, like EmbeddingFailed.
                 self.interrupt_generation(&a.snapshot, Some(&a.token), AttemptEnd::Interrupted)?;
             } else {

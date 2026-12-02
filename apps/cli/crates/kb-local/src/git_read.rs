@@ -122,6 +122,7 @@ impl From<GitError> for StoreError {
             GitError::Structure(why) => StoreError::RecoveryRequired(why),
             GitError::Timeout => StoreError::DeadlineExceeded,
             GitError::Cancelled => StoreError::OperationAborted(ErrorCode::Cancelled),
+            GitError::Io(error) => StoreError::Io(error),
             other => StoreError::StorageUnavailable(other.to_string()),
         }
     }
@@ -1692,9 +1693,11 @@ mod stdio_publication_tests {
             let db = rusqlite::Connection::open(s.paths().state_db()).expect("fixture");
             let effects:i64=db.query_row("SELECT count(*) FROM operation_intents WHERE phase='FINALIZED' AND idempotency_key=?1",[if create {"boundary-extra-001"} else {"boundary-edit-001"}],|r|r.get(0)).expect("fixture");
             assert_eq!(effects, if stage == Stage::Committing { 1 } else { 0 });
+            // `OwnedRoot` removes the fixture. Not asserted: on Windows a killed
+            // Git reader's real process (behind Git for Windows' launcher) may
+            // keep the repository as its current directory a moment longer.
             drop(db);
             drop(s);
-            std::fs::remove_dir_all(root.parent().expect("fixture")).expect("fixture");
         }
     }
 }

@@ -22,7 +22,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -740,6 +740,7 @@ fn run_builder(slot: usize, b: &Builders) -> anyhow::Result<()> {
     let mut store: Option<Store> = None;
     let mut sweep = (slot == 0).then(Sweep::new);
     let (mut after, mut diagnostics) = (None, 0);
+    let mut retries = StorageRetries::default();
     while !b.control.is_stopped() {
         let opened = match store.take() {
             Some(s) => s.verify_identity().map(|()| s),
@@ -770,7 +771,7 @@ fn run_builder(slot: usize, b: &Builders) -> anyhow::Result<()> {
             (&keys, &egress, &b.model),
             (&b.control, slot),
             &mut after,
-            &mut diagnostics,
+            (&mut diagnostics, &mut retries),
         )?;
         b.reembed.observe(s);
         std::thread::sleep(Duration::from_millis(100));
@@ -783,6 +784,32 @@ fn run_builder(slot: usize, b: &Builders) -> anyhow::Result<()> {
 /// one shared embedding worker bound the work.
 const INDEX_BUILDERS: usize = 2;
 
+/// Generations whose last build could not use its storage (an I/O failure
+/// that may pass), each with its failures in a row and when it is due again:
+/// a lasting fault is retried ever more slowly, and other generations build
+/// meanwhile.
+#[derive(Default)]
+struct StorageRetries(std::collections::HashMap<KbId, (u32, Instant)>);
+impl StorageRetries {
+    const FIRST: Duration = Duration::from_millis(200);
+    const MAX: Duration = Duration::from_secs(30);
+    fn due(&self, id: &KbId, now: Instant) -> bool {
+        self.0.get(id).is_none_or(|(_, at)| now >= *at)
+    }
+    fn failed(&mut self, id: KbId, now: Instant) {
+        // Generations superseded meanwhile never come back to be settled.
+        self.0.retain(|_, (_, at)| now < *at + Self::MAX * 2);
+        let failures = self.0.get(&id).map_or(0, |(n, _)| n.saturating_add(1));
+        let wait = Self::FIRST
+            .saturating_mul(1 << failures.min(8))
+            .min(Self::MAX);
+        self.0.insert(id, (failures, now + wait));
+    }
+    fn settled(&mut self, id: &KbId) {
+        self.0.remove(id);
+    }
+}
+
 /// Claim and run the next pending generation, if any (one builder step).
 fn build_next<'a>(
     s: &Store,
@@ -794,7 +821,7 @@ fn build_next<'a>(
     ),
     (control, slot): (&IndexControl, usize),
     after: &mut Option<KbId>,
-    diagnostics: &mut usize,
+    (diagnostics, retries): (&mut usize, &mut StorageRetries),
 ) -> anyhow::Result<()> {
     let pending = match s.pending_generation(after.as_ref()) {
         Ok(pending) => pending,
@@ -806,6 +833,9 @@ fn build_next<'a>(
     };
     *after = pending.clone();
     if let Some(id) = pending {
+        if !retries.due(&id, Instant::now()) {
+            return Ok(());
+        }
         // A no-progress window, extended by every batch;
         // an interrupted build resumes from its checkpoint.
         let a = match s.claim_generation(&id, BUILD_PROGRESS_WINDOW) {
@@ -844,7 +874,16 @@ fn build_next<'a>(
         } else {
             kb_local::index::IndexEmbedder::External { keys, egress }
         };
-        if let Err(e) = rt.block_on(s.build_index(a, io)) {
+        let built = rt.block_on(s.build_index(a, io));
+        let interrupted = built
+            .as_ref()
+            .is_err_and(kb_local::StoreError::transient_storage);
+        if interrupted {
+            retries.failed(id, Instant::now());
+        } else {
+            retries.settled(&id);
+        }
+        if let Err(e) = built {
             // Failure is durable in index_status; stderr is a bounded
             // session diagnostic, never a backpressure queue for jobs.
             if *diagnostics < 8 {
@@ -857,6 +896,12 @@ fn build_next<'a>(
                     tracing::info!(
                         code = e.protocol_code().as_str(),
                         "local index build interrupted; it resumes later"
+                    );
+                } else if interrupted {
+                    tracing::warn!(
+                        code = e.protocol_code().as_str(),
+                        error = %e,
+                        "local index build could not use its storage; it is retried"
                     );
                 } else {
                     tracing::warn!(
@@ -878,6 +923,32 @@ const BUILD_PROGRESS_WINDOW: Duration = Duration::from_secs(300);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_retries_back_off_per_generation_and_reset_when_it_settles() {
+        let (a, b) = ("a".repeat(24), "b".repeat(24));
+        let (a, b) = (KbId::parse(&a).expect("id"), KbId::parse(&b).expect("id"));
+        let mut retries = StorageRetries::default();
+        let mut now = Instant::now();
+        assert!(retries.due(&a, now));
+        let mut waited = Vec::new();
+        for _ in 0..12 {
+            retries.failed(a.clone(), now);
+            let (_, at) = retries.0[&a];
+            assert!(!retries.due(&a, now));
+            assert!(retries.due(&b, now), "another generation builds meanwhile");
+            assert!(retries.due(&a, at));
+            waited.push(at - now);
+            now = at;
+        }
+        assert_eq!(waited[..3], [200, 400, 800].map(Duration::from_millis));
+        assert_eq!(waited[11], StorageRetries::MAX);
+        // An abandoned generation is forgotten; a settled one starts over.
+        retries.failed(b.clone(), now + StorageRetries::MAX * 3);
+        assert!(!retries.0.contains_key(&a));
+        retries.settled(&b);
+        assert!(retries.0.is_empty());
+    }
 
     #[test]
     fn admission_diagnostics_keep_routine_contention_out_of_the_failure_budget() {

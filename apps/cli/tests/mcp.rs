@@ -531,6 +531,57 @@ fn production_worker_replaces_revoked_pending_lexically_preserves_contention_and
     peer.close();
 }
 
+/// A build that cannot use its storage for a moment is retried by the running
+/// worker: no restart, rebuild request or new write is needed.
+#[test]
+fn production_worker_retries_a_build_whose_storage_was_briefly_unusable() {
+    let f = index_fixture::Fixture::new(2);
+    let generation = f
+        .status()
+        .desired_generation_id
+        .expect("lexical generation");
+    // The build discards a stale file at its final name; a directory there
+    // makes that removal fail on every platform.
+    f.store.paths().ensure_index_dir(&f.kb).expect("index dir");
+    let blocked = f.store.paths().index_file(&f.kb, &generation);
+    std::fs::create_dir(&blocked).expect("blocker");
+    let db = f.db();
+    // Durable evidence of every transition, however briefly a state is visible.
+    db.execute_batch(&format!(
+        "CREATE TABLE fixture_transitions(change TEXT);
+         CREATE TRIGGER fixture_record_transition AFTER UPDATE OF state ON index_generations
+         WHEN new.id='{generation}' BEGIN
+           INSERT INTO fixture_transitions VALUES(old.state||'>'||new.state);
+         END;"
+    ))
+    .expect("disposable fixture trigger");
+    let happened = |change: &str| -> bool {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fixture_transitions WHERE change LIKE ?1)",
+            [change],
+            |r| r.get(0),
+        )
+        .expect("transitions")
+    };
+    let mut peer = Peer::start(&f.root);
+    eventually(|| happened("BUILDING>PENDING") || happened("%>FAILED"));
+    std::fs::remove_dir(&blocked).expect("storage is back");
+    // The wait between attempts is at most 30 s.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while peer.call("knowledge_index_status", json!({"kbId":f.kb}))["data"]["activeGenerationId"]
+        != json!(generation)
+    {
+        assert!(
+            !happened("%>FAILED"),
+            "still-desired work is never given up"
+        );
+        assert!(std::time::Instant::now() < until, "never retried");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!happened("%>FAILED"));
+    peer.close();
+}
+
 #[tokio::test]
 async fn production_retention_preserves_active_build_completion_and_reader_leases() {
     let f = index_fixture::Fixture::new(2);

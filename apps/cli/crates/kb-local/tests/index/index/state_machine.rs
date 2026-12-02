@@ -91,6 +91,44 @@ async fn generation_state_machine_walks_every_transition() {
         assert_eq!(state(&job), expected, "stall {stall}");
     }
 
+    // BUILDING -> PENDING when storage could not be used just now, any number
+    // of times: the OS refusing a file (a Windows sharing violation) or
+    // SQLite. A volume that cannot do the operation is an outcome.
+    let sharing = if cfg!(windows) { 32 } else { 16 }; // ERROR_SHARING_VIOLATION, EBUSY
+    let shaky = rebuild("state-machine-rebuild-00");
+    let busy = || {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ))
+    };
+    let io = |kind: std::io::ErrorKind| StoreError::Io(kind.into());
+    for (failure, expected) in [
+        (
+            StoreError::Io(std::io::Error::from_raw_os_error(sharing)),
+            "PENDING",
+        ),
+        (io(std::io::ErrorKind::PermissionDenied), "PENDING"),
+        (busy(), "PENDING"),
+        (busy(), "PENDING"),
+        (io(std::io::ErrorKind::Unsupported), "FAILED"),
+    ] {
+        let a = claim(&shaky, Duration::from_secs(60)).expect("claim");
+        let mut failure = Some(failure);
+        assert!(
+            f.store
+                .build_generation(a, vectors, &mut |stage| {
+                    if stage == kb_local::index::BuildStage::BeforeFsync {
+                        return Err(failure.take().expect("one failure"));
+                    }
+                    Ok(())
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(state(&shaky), expected);
+    }
+
     // BUILDING -> FAILED on a build error.
     let failing = rebuild("state-machine-rebuild-01");
     let a = claim(&failing, Duration::from_secs(60)).expect("claim");
