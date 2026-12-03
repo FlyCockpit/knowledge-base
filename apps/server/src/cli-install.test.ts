@@ -107,7 +107,12 @@ describe("installer source and version", () => {
         block.replace(/^\s*#.*\n/gm, ""),
       ]),
     );
-    const publishing = ["build-containers", "publish-containers", "publish-cli-release"];
+    const publishing = [
+      "build-containers",
+      "publish-containers",
+      "publish-cli-release",
+      "publish-homebrew-formula",
+    ];
     for (const name of publishing) {
       expect(jobs.get(name), name).toMatch(
         /^ {4}if: >-\n {6}!cancelled\(\)\n {6}&& !inputs\.dry_run\n {6}&& /m,
@@ -146,6 +151,58 @@ describe("installer source and version", () => {
       )?.[0];
     expect(archiveCheck("verify-cli-dry-run")).toBeDefined();
     expect(archiveCheck("verify-cli-dry-run")).toBe(archiveCheck("publish-cli-release"));
+  });
+
+  it("writes the Release body and Homebrew formula on every run, and publishes the formula last", () => {
+    const release = readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8");
+    const [, body = ""] = release.split(/^jobs:\n/m);
+    const jobs = new Map(
+      body
+        .split(/^(?= {2}[a-z][\w-]*:$)/m)
+        .map((block) => [block.slice(2, block.indexOf(":")), block.replace(/^\s*#.*\n/gm, "")]),
+    );
+    // The dry run generates and checks exactly what a release publishes.
+    const shared = (name: string) =>
+      /- name: Check CLI archives and checksums\n[\s\S]*?- name: Upload release notes\n(?: {8}.*\n)+/.exec(
+        jobs.get(name) ?? "",
+      )?.[0];
+    const generated = shared("publish-cli-release");
+    expect(generated).toContain("node scripts/release/homebrew-formula.mjs --check");
+    expect(generated).toContain("ruby -c");
+    expect(generated).toContain('cat "$RUNNER_TEMP/notes.md"\n');
+    expect(generated).toContain('>> "$GITHUB_STEP_SUMMARY"');
+    expect(shared("verify-cli-dry-run")).toBe(generated);
+    // The release uses that body, attests the formula and attaches it.
+    const publish = jobs.get("publish-cli-release") ?? "";
+    expect(publish).toContain('--notes-file "$RUNNER_TEMP/notes.md" apps/cli/artifacts/*');
+    expect(publish).toContain("apps/cli/artifacts/kb.rb\n");
+    expect(publish).not.toContain("ANNOUNCEMENT_BODY");
+    // A missing or undated CHANGELOG section stops the run before publishing.
+    expect(jobs.get("validate")).toContain(
+      'node scripts/release/release-notes.mjs "$VERSION" CHANGELOG.md "$GITHUB_REPOSITORY" > /dev/null',
+    );
+
+    const brew = jobs.get("publish-homebrew-formula") ?? "";
+    expect(brew).toMatch(/^ {4}needs:\n {6}- validate\n {6}- publish-cli-release\n/m);
+    expect(brew).toContain("&& needs.publish-cli-release.result == 'success'");
+    expect(brew).toMatch(
+      /^ {4}environment: release\n {4}permissions:\n {6}contents: read\n {4}steps:/m,
+    );
+    expect(brew).toContain("::error::Set HOMEBREW_TAP_TOKEN");
+    expect(brew).toContain("repository: FlyCockpit/homebrew-tap");
+    expect(brew).toContain('git commit --quiet -m "kb $RELEASE_TAG"');
+    expect(brew).toContain("git push origin HEAD:main");
+    expect(brew).not.toMatch(/--force|push -f|\+HEAD/);
+    // A re-run of an older release leaves a newer tap formula alone.
+    expect(brew).toContain("homebrew-formula.mjs --is-newer Formula/kb.rb");
+    // Only the tap job sees the tap token.
+    for (const [name, job] of jobs) {
+      if (name !== "publish-homebrew-formula")
+        expect(job, name).not.toContain("HOMEBREW_TAP_TOKEN");
+    }
+    expect(jobs.get("release-summary")).toContain(
+      "needs.publish-homebrew-formula.result == 'success'",
+    );
   });
 
   it("builds release containers natively per arch and exports LIBCLANG_PATH on macOS", () => {

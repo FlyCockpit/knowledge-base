@@ -5,6 +5,11 @@
 # Set `dry_run: true` to run every check and build, for every platform, without
 # publishing anything (apps/cli/docs/releasing.md "Dry run").
 #
+# The GitHub Release body is the version's CHANGELOG.md section (links made
+# absolute at the tag) followed by cargo-dist's install and download tables,
+# and every release commits the `kb` Homebrew formula to FlyCockpit/homebrew-tap
+# (publish-homebrew-formula: the `release` environment's HOMEBREW_TAP_TOKEN).
+#
 # Trigger it from the Actions tab after merging a version bump of
 # apps/cli/Cargo.toml to the default branch. The requested tag must match that
 # Cargo.toml version — container images and CLI artifacts version in lockstep.
@@ -129,6 +134,15 @@ jobs:
             echo "image=$image"
             echo "cli_present=$cli_present"
           } >> "$GITHUB_OUTPUT"
+
+      # The Release body starts with this version's CHANGELOG.md section.
+      # Refuse a missing or undated ("Unreleased") one before anything is
+      # published.
+      - name: Check the CHANGELOG section
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: node scripts/release/release-notes.mjs "$VERSION" CHANGELOG.md "$GITHUB_REPOSITORY" > /dev/null
 
   release-preflight:
     name: CLI release preflight
@@ -840,25 +854,178 @@ jobs:
           done
           sha256sum --check --strict sha256.sum
 
-      # Signed SLSA build provenance for every CLI archive and the checksum
-      # file. Verify with `gh attestation verify <file> --repo FlyCockpit/knowledge-base`.
+      # The Homebrew formula pins the four macOS and Linux archives' checksums
+      # from sha256.sum (Windows is not in it). Generated and checked on every
+      # run, dry runs included; publish-homebrew-formula commits it to the tap.
+      - name: Generate and check the Homebrew formula
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          sums=apps/cli/artifacts/sha256.sum
+          node scripts/release/homebrew-formula.mjs "$VERSION" "$sums" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/kb.rb"
+          ruby -c "$RUNNER_TEMP/kb.rb"
+          node scripts/release/homebrew-formula.mjs --check "$RUNNER_TEMP/kb.rb" "$VERSION" "$sums" "$GITHUB_REPOSITORY"
+          mv "$RUNNER_TEMP/kb.rb" apps/cli/artifacts/kb.rb
+          {
+            echo "### Homebrew formula (kb.rb)"
+            echo '```ruby'
+            cat apps/cli/artifacts/kb.rb
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Homebrew formula
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-formula
+          path: apps/cli/artifacts/kb.rb
+          if-no-files-found: error
+
+      # The GitHub Release body: the CHANGELOG.md section, then cargo-dist's
+      # install and download tables.
+      - name: Write release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release/release-notes.mjs "$VERSION" CHANGELOG.md "$GITHUB_REPOSITORY" apps/cli/dist-manifest.json > "$RUNNER_TEMP/notes.md"
+          {
+            echo "### GitHub Release body"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
+      # Signed SLSA build provenance for every CLI archive, the Homebrew
+      # formula and the checksum file. Verify with `gh attestation verify <file> --repo FlyCockpit/knowledge-base`.
       - name: Attest CLI build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             apps/cli/artifacts/kb-*.tar.xz
             apps/cli/artifacts/kb-*.zip
+            apps/cli/artifacts/kb.rb
             apps/cli/artifacts/sha256.sum
 
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
           ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
-          ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
           RELEASE_COMMIT: "${{ github.sha }}"
         run: |
-          echo "$ANNOUNCEMENT_BODY" > "$RUNNER_TEMP/notes.txt"
-          gh release create "${{ needs.plan-cli-release.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" apps/cli/artifacts/*
+          gh release create "${{ needs.plan-cli-release.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.md" apps/cli/artifacts/*
+
+  # Commits the release's kb.rb to FlyCockpit/homebrew-tap as Formula/kb.rb
+  # (`brew install flycockpit/tap/kb`) after the GitHub Release exists. The
+  # only job that sees HOMEBREW_TAP_TOKEN, a token for the tap alone kept in
+  # the `release` environment (deployment branch: main); its GITHUB_TOKEN only
+  # reads this repository's release scripts. Never runs on a dry run.
+  publish-homebrew-formula:
+    name: Publish Homebrew formula
+    needs:
+      - validate
+      - publish-cli-release
+    if: >-
+      !cancelled()
+      && !inputs.dry_run
+      && needs.validate.result == 'success'
+      && needs.publish-cli-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Validate tap token
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::Set HOMEBREW_TAP_TOKEN in the release environment to a token with contents:write access to FlyCockpit/homebrew-tap."
+            exit 1
+          fi
+
+      - name: Download generated formula
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: homebrew-formula
+          path: artifacts
+
+      - name: Verify generated formula
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s artifacts/kb.rb
+          ruby -c artifacts/kb.rb
+          grep -qxF "  version \"$VERSION\"" artifacts/kb.rb
+
+      - name: Checkout release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+          path: kb
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FlyCockpit/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+          fetch-depth: 0
+
+      - name: Commit formula to tap
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Every CLI repo shares the tap, so another release may push first:
+          # start again from the tap's new main and retry. Fast-forward pushes
+          # only, never forced.
+          for attempt in 1 2 3 4 5; do
+            if [ "$attempt" -gt 1 ]; then
+              sleep $((attempt * 5))
+              git fetch origin main
+              git checkout --quiet --detach FETCH_HEAD
+            fi
+            # A re-run of an older release leaves a newer formula alone.
+            newer="$(node ../kb/scripts/release/homebrew-formula.mjs --is-newer Formula/kb.rb "$VERSION")"
+            if [ "$newer" = "true" ]; then
+              echo "::notice::FlyCockpit/homebrew-tap already has a newer kb than $RELEASE_TAG; leaving Formula/kb.rb as it is."
+              exit 0
+            fi
+            mkdir -p Formula
+            cp ../artifacts/kb.rb Formula/kb.rb
+            git add Formula/kb.rb
+            if git diff --cached --quiet -- Formula/kb.rb; then
+              echo "Formula/kb.rb already matches $RELEASE_TAG."
+              exit 0
+            fi
+            git commit --quiet -m "kb $RELEASE_TAG"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push attempt $attempt was rejected; retrying on the tap's new main."
+          done
+          echo "::error::Could not push Formula/kb.rb to FlyCockpit/homebrew-tap after 5 attempts."
+          exit 1
 
   # Dry-run counterpart of publish-cli-release: gathers the same artifacts,
   # computes the release announcement and runs the same archive and checksum
@@ -951,6 +1118,56 @@ jobs:
           done
           sha256sum --check --strict sha256.sum
 
+      # The Homebrew formula pins the four macOS and Linux archives' checksums
+      # from sha256.sum (Windows is not in it). Generated and checked on every
+      # run, dry runs included; publish-homebrew-formula commits it to the tap.
+      - name: Generate and check the Homebrew formula
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          sums=apps/cli/artifacts/sha256.sum
+          node scripts/release/homebrew-formula.mjs "$VERSION" "$sums" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/kb.rb"
+          ruby -c "$RUNNER_TEMP/kb.rb"
+          node scripts/release/homebrew-formula.mjs --check "$RUNNER_TEMP/kb.rb" "$VERSION" "$sums" "$GITHUB_REPOSITORY"
+          mv "$RUNNER_TEMP/kb.rb" apps/cli/artifacts/kb.rb
+          {
+            echo "### Homebrew formula (kb.rb)"
+            echo '```ruby'
+            cat apps/cli/artifacts/kb.rb
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Homebrew formula
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-formula
+          path: apps/cli/artifacts/kb.rb
+          if-no-files-found: error
+
+      # The GitHub Release body: the CHANGELOG.md section, then cargo-dist's
+      # install and download tables.
+      - name: Write release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release/release-notes.mjs "$VERSION" CHANGELOG.md "$GITHUB_REPOSITORY" apps/cli/dist-manifest.json > "$RUNNER_TEMP/notes.md"
+          {
+            echo "### GitHub Release body"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
   release-summary:
     name: Release summary
     needs:
@@ -959,13 +1176,15 @@ jobs:
       - verify-cli-dry-run
       - publish-containers
       - publish-cli-release
+      - publish-homebrew-formula
     if: >-
       !cancelled()
       && needs.validate.result == 'success'
       && (
         (!inputs.dry_run
           && needs.publish-containers.result == 'success'
-          && (needs.publish-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.publish-cli-release.result == 'skipped')))
+          && ((needs.publish-cli-release.result == 'success' && needs.publish-homebrew-formula.result == 'success')
+            || (needs.validate.outputs.cli_present == 'false' && needs.publish-cli-release.result == 'skipped')))
         ||
         (inputs.dry_run
           && needs.build-containers-dry-run.result == 'success'
@@ -985,6 +1204,7 @@ jobs:
               echo "- Containers: app and worker built for amd64 and arm64 and scanned, not pushed"
               if [ "$CLI_PRESENT" = "true" ]; then
                 echo "- CLI artifacts: built and checked, no tag, attestation or GitHub Release"
+                echo "- Homebrew formula and Release body: generated and checked (see the CLI verify job's summary), not published"
               fi
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -996,5 +1216,6 @@ jobs:
             echo "- Worker container: \`${{ needs.validate.outputs.image }}-worker:${{ needs.validate.outputs.tag }}\`"
             if [ "$CLI_PRESENT" = "true" ]; then
               echo "- CLI artifacts: GitHub Release \`${{ needs.validate.outputs.tag }}\` (sha256.sum, build provenance attested)"
+              echo "- Homebrew: \`brew install flycockpit/tap/kb\` (FlyCockpit/homebrew-tap Formula/kb.rb)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -26,6 +26,9 @@
         "scripts/db/**/*.mjs!",
         "scripts/backup/**/*.mjs!",
         "scripts/trufflehog-pr-scan.sh!",
+        // Run by .github/workflows/release.yml (formula and Release body).
+        "scripts/release/homebrew-formula.mjs!",
+        "scripts/release/release-notes.mjs!",
         // Piped into `node` inside the built images by scripts/image-smoke.sh.
         "scripts/image-smoke-resolve.mjs!",
         // Run by scripts/image-smoke.sh on the host against the HTTPS front.

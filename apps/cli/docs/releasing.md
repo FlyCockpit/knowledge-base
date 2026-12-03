@@ -43,7 +43,8 @@ alongside the CLI’s existing `LICENSE-APACHE`. The release also contains
 `apps/cli/about.toml` and `apps/cli/about.hbs`.
 
 Every archive is listed in `sha256.sum`, and the publish job signs keyless SLSA
-build provenance for the archives and `sha256.sum` with `actions/attest`
+build provenance for the archives, the Homebrew formula `kb.rb` and `sha256.sum`
+with `actions/attest`
 (job-level `id-token: write` and `attestations: write`; no repository secret).
 Verify a download with
 `gh attestation verify <file> --repo FlyCockpit/knowledge-base`.
@@ -60,12 +61,42 @@ in step with `CLI_RELEASE_TARGETS` / `CLI_WINDOWS_TARGET` there; the server
 tests (`cli-install.test.ts`) check them against `dist-workspace.toml` and this
 workflow.
 
+## Release notes and Homebrew
+
+The GitHub Release body is the version's `CHANGELOG.md` section (the
+`## X.Y.Z — YYYY-MM-DD` heading's content), with relative links rewritten to
+`https://github.com/FlyCockpit/knowledge-base/blob/vX.Y.Z/…` so they resolve
+from the release page, followed by cargo-dist's install and download tables
+(`scripts/release/release-notes.mjs`). The validate job refuses the release
+before anything is published when the section is missing or not dated (still
+"Unreleased").
+
+Every release also publishes the `kb` Homebrew formula
+(`brew install flycockpit/tap/kb`, macOS and Linux; Windows is not in it).
+`scripts/release/homebrew-formula.mjs` writes `kb.rb` from the release's own
+`sha256.sum` (the four macOS and Linux `.tar.xz` archives), and the run checks
+its Ruby syntax, version and every checksum against `sha256.sum`. The formula
+is attached to the GitHub Release and attested. Then the
+`publish-homebrew-formula` job, after the GitHub Release exists, commits it to
+[FlyCockpit/homebrew-tap](https://github.com/FlyCockpit/homebrew-tap) as
+`Formula/kb.rb` with the message `kb vX.Y.Z`. It commits only when the formula
+changed, pushes as `github-actions[bot]` without forcing, and starts again
+from the tap's new `main` when another release pushed first. A re-run of an
+older release leaves a newer formula on the tap alone. Only that job runs in the
+`release` environment and sees `HOMEBREW_TAP_TOKEN` (see
+[One-time setup](#one-time-setup)); it fails with an error naming the secret
+when the token is missing. If it fails after the GitHub Release is published,
+fix the cause (set the token, for example) and use "Re-run failed jobs" on that
+run: the job publishes the run's own formula artifact, and nothing else runs
+again.
+
 ## Cutting a release
 
 ```sh
 # 1. Bump the version in apps/cli/Cargo.toml, apps/server/package.json and
 #    SERVER_VERSION in apps/server/src/version.ts (1.0.0 for the first public
 #    release); the server's /install.sh installs exactly that version.
+#    Date the version's CHANGELOG.md section: "## 1.0.0 — 2026-12-03".
 # 2. Merge that change to the default branch.
 # 3. In GitHub Actions, run the root "Release" workflow from the default
 #    branch with: version = v1.0.0
@@ -95,10 +126,20 @@ attested or released, and no tag leaves the runner. The job summary says
 whether the run was a dry run. It can be repeated, including for a version that
 is already released.
 
+The dry run also writes the Release body and the Homebrew formula, checks them
+the same way, and shows both in the "Verify CLI release artifacts (dry run)"
+job summary (and as the `release-notes` and `homebrew-formula` run artifacts).
+The `publish-homebrew-formula` job is skipped.
+
 ## One-time setup
 
 1. **Repo must be public** for installer downloads to work without auth tokens.
-2. **Optional local cargo-dist:** CI downloads the pinned cargo-dist 0.34.0
+2. **Homebrew tap token.** The `release` environment (Settings → Environments;
+   deployment branch `main`, since releases run from it) holds the secret
+   `HOMEBREW_TAP_TOKEN`: a fine-grained token with Contents read and write on
+   `FlyCockpit/homebrew-tap` only. Every FlyCockpit CLI repo shares that tap
+   token.
+3. **Optional local cargo-dist:** CI downloads the pinned cargo-dist 0.34.0
    archive and verifies its pinned SHA-256 before installing it. Normal release
    cutting does not require it locally. To inspect release plans locally:
 

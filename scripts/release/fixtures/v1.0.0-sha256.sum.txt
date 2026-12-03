@@ -1,0 +1,6 @@
+570d9112f115759422eda47fc78100abc7478c0628406f832ac37b081fb2ecbe *kb-aarch64-apple-darwin.tar.xz
+f0bed7f3f2f3f030370a50946dd9a8d8d74635cc053decd3302fdc38d7bc56f3 *kb-aarch64-unknown-linux-musl.tar.xz
+ae6f331d1ec64217ba27b390fce37442bf1f0ff6d3c056d78ff40677f0018899 *kb-x86_64-apple-darwin.tar.xz
+8c48c34416b3b1232a4ac6def87f1921490a81a9dd2e14e890369ff6a7b862a1 *kb-x86_64-pc-windows-msvc.zip
+5c300e1dc7f58cd0bb73fa3944165601b26ea2cc5ab57e38919c816ce9dcf362 *kb-x86_64-unknown-linux-musl.tar.xz
+ec954f0c2ca6abb739f5dc9f893e0b2a39a4091d1508d1cb905b50f496b9e8eb *source.tar.gz

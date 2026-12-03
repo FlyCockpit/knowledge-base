@@ -123,6 +123,7 @@ export const RULES: readonly Rule[] = [
       "scripts/db/",
       "scripts/claude-hooks/",
       "scripts/fixtures/",
+      "scripts/release/",
       "scripts/backup/drill.mjs",
       "scripts/backup/drill.test.mjs",
       "scripts/backup/pre-migrate.sh",
