@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new), rather than opening a public issue. We aim to acknowledge reports within 72 hours and work with you on a fix and disclosure timeline.
+Please report security issues privately through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new) or by email to [security@flycockpit.app](mailto:security@flycockpit.app), rather than opening a public issue. We aim to acknowledge reports within 72 hours and work with you on a fix and disclosure timeline.
 
 ## What ships by default
 

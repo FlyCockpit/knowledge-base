@@ -174,7 +174,7 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md),
 
 ## Security
 
-Please use [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new). See [SECURITY.md](./SECURITY.md) and, for the CLI, [apps/cli/SECURITY.md](./apps/cli/SECURITY.md).
+Please report security problems privately through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new) or by email to [security@flycockpit.app](mailto:security@flycockpit.app). See [SECURITY.md](./SECURITY.md) and, for the CLI, [apps/cli/SECURITY.md](./apps/cli/SECURITY.md).
 
 ## License
 

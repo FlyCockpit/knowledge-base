@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security vulnerabilities **privately** through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new). Do not open public issues, discussions or pull requests for security problems.
+Please report security vulnerabilities **privately** through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/knowledge-base/security/advisories/new) or by email to [security@flycockpit.app](mailto:security@flycockpit.app). Do not open public issues, discussions or pull requests for security problems.
 
 We aim to acknowledge reports within 72 hours.
 

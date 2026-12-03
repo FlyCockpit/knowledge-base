@@ -6,7 +6,7 @@ Everyone taking part is expected to follow the [Code of Conduct](./CODE_OF_CONDU
 
 ## Reporting security issues
 
-Do not open public issues or pull requests for security problems. Report them privately as described in [SECURITY.md](./SECURITY.md).
+Do not open public issues or pull requests for security problems. Report them privately through GitHub private vulnerability reporting or by email to security@flycockpit.app, as described in [SECURITY.md](./SECURITY.md).
 
 ## Licensing and the Developer Certificate of Origin
 
