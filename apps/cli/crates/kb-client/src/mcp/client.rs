@@ -142,10 +142,7 @@ impl McpClient {
         if credential.resource() != &resource {
             return Err(ClientError::CredentialMismatch);
         }
-        // reqwest (`rustls-no-provider`) reads the process-default provider;
-        // an already-installed one is kept.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = Self::http_builder(&resource, proxy)
+        let http = Self::http_builder(&resource, proxy)?
             .build()
             .map_err(|_| ClientError::Transport)?;
         Ok(McpClient {
@@ -160,8 +157,9 @@ impl McpClient {
     fn http_builder(
         resource: &McpResource,
         proxy: Option<reqwest::Proxy>,
-    ) -> reqwest::ClientBuilder {
-        let mut builder = reqwest::Client::builder()
+    ) -> Result<reqwest::ClientBuilder, ClientError> {
+        let mut builder = crate::tls::http_client_builder()
+            .map_err(|_| ClientError::TlsProvider)?
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .https_only(resource.is_https())
@@ -169,7 +167,7 @@ impl McpClient {
         if let Some(proxy) = proxy {
             builder = builder.proxy(proxy);
         }
-        builder
+        Ok(builder)
     }
 
     pub fn resource(&self) -> &McpResource {

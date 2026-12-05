@@ -39,10 +39,10 @@ path = "src/main.rs"
 [dependencies]
 kb-client = { path = "crates/kb-client", version = "1.0.0" }
 kb-local = { path = "crates/kb-local", version = "1.0.0" }
-# Reuse the existing workspace transport/crypto crates; no new third-party
-# crate. Match kb-client's rustls-only, explicit-provider HTTP configuration.
+# Reuse the workspace transport/crypto crates. Match kb-client's rustls-only,
+# explicit-provider HTTP configuration (`kb_client::tls`: aws-lc-rs, hybrid
+# X25519MLKEM768 first).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "net", "io-util", "io-std", "signal"] }
 ring = "0.17.14"
 zeroize = { version = "1.9.1", features = ["serde"] }
@@ -71,6 +71,11 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "jso
 base64 = "0.23.1"
 
 [dev-dependencies]
+# The loopback TLS server in `tests/tls_key_exchange.rs` (kb-client's shared key-exchange
+# fixture). Only what the fixture itself needs: never `prefer-post-quantum`, so
+# a test build cannot supply the group order the production kb-client
+# dependency must provide.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 # Existing Tokio only: virtual deadlines do not depend on host scheduling.
 tokio = { version = "1.54.1", features = ["test-util"] }
 # Black-box CLI testing: run the built binary and assert on stdout/stderr/exit.

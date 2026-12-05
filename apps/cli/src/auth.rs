@@ -168,8 +168,8 @@ pub struct Remote {
 }
 impl Remote {
     pub fn new(resource: McpResource, proxy: Option<&str>) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut builder = reqwest::Client::builder()
+        let mut builder = kb_client::tls::http_client_builder()
+            .map_err(|e| anyhow::anyhow!("could not initialize secure HTTP client: {e}"))?
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(Duration::from_secs(10));

@@ -31,6 +31,23 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+/// The client for one download hop: TLS from `kb_client::tls` (hybrid
+/// X25519MLKEM768 first), no proxy or redirects (the caller re-validates each
+/// hop), and `host` pinned to its validated public address. An explicit URL
+/// port replaces the pinned 443.
+fn download_client(host: &str, ip: IpAddr) -> Result<reqwest::Client, StoreError> {
+    kb_client::tls::http_client_builder()
+        .map_err(|e| model_error(e.to_string()))?
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .referer(false)
+        .resolve(host, SocketAddr::new(ip, 443))
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| unavailable())
+}
+
 pub fn validate_hop(raw: &str) -> Result<reqwest::Url, StoreError> {
     let u = reqwest::Url::parse(raw).map_err(|_| unavailable())?;
     if u.scheme() != "https"
@@ -1134,7 +1151,6 @@ impl ModelCache {
             return Err(self.conflict(m, &dest));
         }
         let (mut temp, dest) = partial_at(target, m)?;
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let net = |why: &str| model_error(format!("downloading `{}` failed: {why}", m.model_id));
         let operation = async {
             let mut url = validate_hop(&m.url)?;
@@ -1147,15 +1163,7 @@ impl ModelCache {
                         .map_err(|_| net("DNS lookup failed"))?;
                 let ip = validate_addresses(&ips)
                     .map_err(|_| net("the download host resolved to a non-public address"))?;
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .referer(false)
-                    .resolve(&host, SocketAddr::new(ip, 443))
-                    .connect_timeout(Duration::from_secs(30))
-                    .build()
-                    .map_err(|_| unavailable())?;
+                let client = download_client(&host, ip)?;
                 let mut reply = tokio::time::timeout(
                     Duration::from_secs(30),
                     client
@@ -1499,5 +1507,37 @@ mod initialization_tests {
             }
         });
         assert!(cache.open_copies_dir().expect("one identity").is_some());
+    }
+}
+
+#[cfg(test)]
+#[path = "../../kb-client/tests/common/tls_probe.rs"]
+mod tls_probe;
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use tls_probe::{Probe, Server, X25519, X25519MLKEM768};
+
+    #[test]
+    fn download_client_offers_and_negotiates_x25519mlkem768_first() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        for (server, negotiated) in [
+            (Server::Hybrid, X25519MLKEM768),
+            (Server::ClassicalOnly, X25519),
+        ] {
+            let probe = Probe::start(server);
+            let client = download_client("models.example", probe.addr.ip()).expect("client");
+            let url = format!("https://models.example:{}/model.gguf", probe.addr.port());
+            // The probe's untrusted certificate fails the download after the
+            // key exchange.
+            let reply = runtime.block_on(client.get(url).send());
+            assert!(reply.is_err());
+            let seen = probe.finish();
+            seen.assert_completed(negotiated);
+        }
     }
 }

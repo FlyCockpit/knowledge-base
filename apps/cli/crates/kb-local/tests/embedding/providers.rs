@@ -1795,3 +1795,36 @@ fn provider_values_reach_the_index_as_exact_f64() {
         );
     }
 }
+
+#[path = "../../../kb-client/tests/common/tls_probe.rs"]
+mod tls_probe;
+
+#[test]
+fn provider_egress_offers_and_negotiates_x25519mlkem768_first() {
+    use tls_probe::{Probe, Server, X25519, X25519MLKEM768};
+    for (server, negotiated) in [
+        (Server::Hybrid, X25519MLKEM768),
+        (Server::ClassicalOnly, X25519),
+    ] {
+        let probe = Probe::start(server);
+        // reqwest's `resolve` pins the address; the port comes from the URL.
+        let endpoint = Endpoint::parse(
+            &format!("https://embeddings.example:{}/v1/embed", probe.addr.port()),
+            false,
+        )
+        .unwrap();
+        let reply = runtime().block_on(NativeHttp.post(
+            &endpoint,
+            probe.addr,
+            &Secret::new(CANARY.into()),
+            b"{}".to_vec(),
+        ));
+        // The probe's untrusted certificate fails the request after the key exchange.
+        // The client keeps its production 10-second timeout, which bounds how long
+        // the platform verifier may take to reject the certificate (well under a
+        // second on the Linux, macOS and Windows hosts this ran on).
+        assert!(reply.is_err());
+        let seen = probe.finish();
+        seen.assert_completed(negotiated);
+    }
+}

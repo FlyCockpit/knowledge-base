@@ -79,9 +79,20 @@ threadpool (macOS has no system OpenMP runtime), as described below.
 ## Build and platforms
 
 The workspace is outside pnpm/Turbo. Build from `apps/cli` with Rust 1.96+
-(the pinned CI toolchain is 1.96.1), Git, CMake, a C++ compiler, libclang resource
+(the pinned CI toolchain is 1.96.1), Git, CMake, a C/C++ compiler, libclang resource
 headers and OpenMP (except on macOS); linked C++/OpenMP runtimes must exist on
-the destination.
+the destination. The C compiler also builds AWS-LC (`aws-lc-sys`), the crypto
+behind the CLI's TLS. Builds run from `apps/cli` (CI, release) compile its
+pinned source: `apps/cli/.cargo/config.toml` forces `AWS_LC_SYS_USE_SYSTEM=0` (a
+target-specific variable you set yourself, such as
+`AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_musl`, still wins, and
+`AWS_LC_SYS_SYSTEM_DIR` stops the build with an error). Builds outside
+`apps/cli`, such as `cargo install` or the installers' source fallback, may link
+a system AWS-LC that aws-lc-sys finds through `OPENSSL_DIR` or pkg-config;
+export `AWS_LC_SYS_USE_SYSTEM=0` to prevent that. On Windows NASM is not
+required: without one on `PATH` it uses prebuilt NASM objects. Every HTTPS
+connection the CLI makes offers hybrid post-quantum key exchange
+(X25519MLKEM768) first, with an X25519 key share for servers without it.
 See [vendored native build pins](../apps/cli/vendor/README.md). Native builds use
 at most three jobs; reuse the existing target directory for incremental work.
 

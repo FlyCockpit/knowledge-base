@@ -26,14 +26,15 @@ unicode-normalization = "0.1.26"
 # Stateless MCP HTTP transport. rustls only, no default features:
 # no cookie jar, no system proxy, no decompression, no HTTP/2 negotiation
 # surprises. `rustls-no-provider` + the direct `rustls` dependency select the
-# `ring` provider explicitly (reqwest's `rustls` feature would pull aws-lc-rs,
-# which needs a C/cmake toolchain), mirroring ws-model-proxy's CLI.
+# provider explicitly: `src/tls.rs` installs aws-lc-rs (non-FIPS) as the one
+# process default, and `prefer-post-quantum` puts hybrid X25519MLKEM768 first.
+# aws-lc-sys builds C code (C compiler; CMake only where its cc builder does not
+# cover the target; prebuilt NASM objects on Windows).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # Awaitable cancellation/deadlines and CPU-only encoding/decoding offload.
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "io-util"] }
-# Host adapters. `ring` is already in the tree through rustls; it
-# provides SHA-1 (UUIDv5 attachment identity, Git blob SHAs), SHA-256, HKDF,
+# Host adapters. `ring` (not used for TLS) provides SHA-1 (UUIDv5 attachment identity, Git blob SHAs), SHA-256, HKDF,
 # AES-256-GCM and the OS RNG. `ring` has no static X25519 private keys, so the
 # long-lived sealed recipient key uses x25519-dalek (`static_secrets`).
 ring = "0.17.14"

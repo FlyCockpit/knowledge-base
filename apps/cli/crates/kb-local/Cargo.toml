@@ -25,7 +25,7 @@ rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
 # sqlite-vec is statically linked; it is registered only in sqlite_vec.rs.
 sqlite-vec = "=0.1.9"
 # OS RNG for the store UUID, owner principal and KB IDs (already in the tree
-# through rustls/kb-client).
+# through kb-client; not used for TLS).
 ring = "0.17.14"
 # Canonical `.assets/manifest.json` parsing (already in the tree through
 # kb-client; same JSON semantics the manifest canonical-bytes check needs).
@@ -38,7 +38,6 @@ base64 = "0.23.1"
 serde = { version = "1.0.229", features = ["derive"] }
 zeroize = { version = "1.9.1", features = ["serde"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros", "io-std", "io-util"] }
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
 
@@ -70,6 +69,12 @@ windows-native-keyring-store = { version = "=1.1.0", default-features = false }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# The loopback TLS server in `tests/embedding/providers.rs` and the
+# `model_download` unit tests (kb-client's shared key-exchange
+# fixture). Only what the fixture itself needs: never `prefer-post-quantum`, so
+# a test build cannot supply the group order the production kb-client
+# dependency must provide.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 # Drive the actual timeout after embedder admission, independent of fixture IO.
 tokio = { version = "1.54.1", features = ["test-util"] }
 

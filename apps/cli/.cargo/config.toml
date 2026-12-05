@@ -2,3 +2,12 @@
 # This is the standard "xtask" convention for project automation in Rust.
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# aws-lc-sys (the TLS crypto behind rustls's aws-lc-rs provider) would link an
+# AWS-LC it finds through OPENSSL_DIR or pkg-config. Every build run from
+# apps/cli (CI, release, local) builds the pinned copy from source instead, even
+# with the variable set in the environment (`force`). aws-lc-sys reads a
+# target-specific variable first (e.g. AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_musl),
+# which stays yours; a set AWS_LC_SYS_SYSTEM_DIR now stops the build with an error.
+[env]
+AWS_LC_SYS_USE_SYSTEM = { value = "0", force = true }

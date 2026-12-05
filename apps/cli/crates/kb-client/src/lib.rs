@@ -25,6 +25,8 @@
 //! * [`authoring`] — write modes (`dream` / `edit` / `both`) and the document
 //!   provenance rules dreams follow.
 //! * [`types`] — closed camelCase input/output value types.
+//! * [`tls`] — the one process-wide rustls provider (aws-lc-rs, hybrid
+//!   X25519MLKEM768 first) and the only reqwest client builder.
 //! * `format` / `path` — lexical identifier, instant and integer formats and
 //!   kb path rules.
 //!
@@ -36,6 +38,7 @@ pub mod error;
 mod format;
 mod path;
 pub mod schema;
+pub mod tls;
 pub mod tools;
 pub mod types;
 

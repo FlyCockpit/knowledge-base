@@ -278,8 +278,10 @@ impl Http for NativeHttp {
         body: Vec<u8>,
     ) -> IoFuture<'a, HttpResponse> {
         Box::pin(async move {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let http = reqwest::Client::builder()
+            let http = kb_client::tls::http_client_builder()
+                .map_err(|e| {
+                    StoreError::Explained(kb_client::ErrorCode::IndexUnavailable, e.to_string())
+                })?
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())

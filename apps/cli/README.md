@@ -307,8 +307,9 @@ Gemma uses MEAN pooling and a single full-input batch; Qwen uses LAST pooling
 and causal 512-token batches. Outputs are finite raw pooled vectors of 768
 and 1024 dimensions respectively (the index normalizes them once).
 
-Building the CLI now needs CMake, a C++ compiler, libclang and OpenMP (not on
-macOS; plus C++/OpenMP shared runtime libraries where linked). The approved embedding-only
+Building the CLI now needs CMake, a C/C++ compiler (llama.cpp, and AWS-LC for
+TLS), libclang and OpenMP (not on macOS; plus C++/OpenMP shared runtime
+libraries where linked). The approved embedding-only
 0.1.161 bindings and unpatched llama.cpp v0.9.0 source are under `vendor/`;
 see its README for source pins. Native builds are capped
 at three jobs. Standard Cargo tests use real child processes with fake

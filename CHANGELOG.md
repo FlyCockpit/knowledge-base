@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file. The project follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Prefer hybrid post-quantum key exchange (X25519MLKEM768) for TLS. Every HTTPS connection the `kb` CLI and `kb-client` make (remote MCP, `kb login`, embedding providers, model downloads) now uses rustls with the aws-lc-rs provider instead of ring and offers X25519MLKEM768 first; servers without it still connect with X25519. Building from source needs a C compiler for AWS-LC (already required for llama.cpp).
+
 ## 1.0.0 — 2026-12-03
 
 First public release.

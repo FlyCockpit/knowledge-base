@@ -23,6 +23,15 @@ The CLI includes these baseline protections:
   showing the upstream version tag. Dependabot updates the pinned SHAs.
 - **Warnings-as-errors** (`-D warnings`) and `clippy` lints that forbid
   `unwrap()`/`panic!`/`dbg!`/`todo!` in production code.
+- **Hybrid post-quantum TLS:** every HTTPS client (remote MCP, `kb login`,
+  embedding providers, model downloads) is built through `kb_client::tls` on
+  rustls with the aws-lc-rs provider (not FIPS), installed once as the
+  process default; a default installed by anything else is refused, never
+  used. It offers X25519MLKEM768
+  first, with an X25519 key share in the same ClientHello so servers without
+  ML-KEM still connect classically; TLS 1.2/1.3 and platform certificate
+  verification are unchanged. Hybrid protects a hop only when the server
+  negotiates it too.
 - **Attested releases:** `.github/workflows/release.yml` signs keyless SLSA
   build provenance (`actions/attest`) for every CLI archive and `sha256.sum`.
 

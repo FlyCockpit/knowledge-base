@@ -52,6 +52,9 @@ pub enum ClientError {
     },
     /// Connection, TLS or read failure.
     Transport,
+    /// Another TLS crypto provider was installed in this process before
+    /// [`crate::tls::install`]; no client is built (see [`crate::tls`]).
+    TlsProvider,
     RequestIdsExhausted,
 }
 
@@ -121,6 +124,9 @@ impl fmt::Display for ClientError {
             ClientError::IncompatibleCatalog => f.write_str("incompatible kb/1 tool catalog"),
             ClientError::Rpc { code } => write!(f, "mcp error {code}"),
             ClientError::Transport => f.write_str("kb server connection failed"),
+            ClientError::TlsProvider => f.write_str(
+                "another TLS crypto provider is already installed in this process; kb needs its own aws-lc-rs provider",
+            ),
             ClientError::RequestIdsExhausted => f.write_str("mcp request ids exhausted"),
         }
     }

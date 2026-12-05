@@ -1873,7 +1873,14 @@ export async function runSuite(name, suite = SUITES[name], options = {}) {
         const output = await run(
           step.file,
           step.args,
-          { ...childEnv, CARGO_TARGET_DIR: join(ROOT, "apps/cli/target") },
+          // Cargo runs from the repo root here, so apps/cli/.cargo/config.toml's
+          // [env] is not read: repeat its AWS-LC source-build pin, or the shared
+          // target dir would rebuild aws-lc-sys (and everything above it) each switch.
+          {
+            ...childEnv,
+            CARGO_TARGET_DIR: join(ROOT, "apps/cli/target"),
+            AWS_LC_SYS_USE_SYSTEM: "0",
+          },
           secretList,
           project,
           // Fault probes may shorten only the build budget, never a Vitest deadline.
