@@ -277,7 +277,16 @@ export function releaseNotes({ changelog, version, repository, announcement }) {
   const notes = absolutizeLinks(section, blobBase);
   if (announcement === undefined) return `${notes}\n`;
   if (announcement.trim() === "") throw new Error("the cargo-dist announcement body is empty");
-  return `${notes}\n\n${announcement.replace(/^\s*\n/, "").trimEnd()}\n`;
+  const owner = repository.split("/")[0];
+  const imageBase = `ghcr.io/${repository.toLowerCase()}`;
+  const artifactsNote = [
+    "## Container images & release assets",
+    "",
+    `- Multi-arch (\`linux/amd64\`, \`linux/arm64\`) images: \`${imageBase}:v${version}\` and \`${imageBase}-worker:v${version}\` ([self-hosting Compose recipe](${blobBase}/docs/deploy.md#self-hosting-with-published-images)). Verify provenance with \`gh attestation verify oci://${imageBase}:v${version} --owner ${owner}\`.`,
+    `- \`source.tar.gz\` contains the \`kb\` Rust CLI workspace (\`apps/cli\`) only; for the full repository source, use GitHub's \`v${version}\` source archive.`,
+    `- Verify any attached release file with \`gh attestation verify <file> --repo ${repository}\`.`,
+  ].join("\n");
+  return `${notes}\n\n${announcement.replace(/^\s*\n/, "").trimEnd()}\n\n${artifactsNote}\n`;
 }
 
 function main() {

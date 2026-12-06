@@ -195,7 +195,9 @@ install_release() {
   [ "$actual" = "$expected" ] ||
     die "checksum mismatch for $archive (expected $expected, got $actual); not installing it."
   say "checksum verified ($expected)."
-  (cd "$tmp" && tar -xJf "$archive") ||
+  # -o (--no-same-owner on GNU, BSD and BusyBox tar): keep root installs owned by root,
+  # not the build runner's uid/gid recorded inside the archive.
+  (cd "$tmp" && tar -xoJf "$archive") ||
     die "could not unpack $archive (tar needs xz: install xz-utils)."
   binary="$tmp/kb-$target/kb"
   [ -f "$binary" ] && [ ! -L "$binary" ] || die "$archive does not contain kb-$target/kb."

@@ -85,6 +85,203 @@ the generated shared backup output mount. Set `BACKUP_SCHEDULE=daily` on one
 backup service to schedule runs. S3 upload is optional. See
 [backup configuration and custody](./backup-restore.md).
 
+## Self-hosting with published images
+
+If you want to run the published multi-arch images without a repository checkout
+or `pnpm`, pin a release tag (or digest) from
+`ghcr.io/flycockpit/knowledge-base` and
+`ghcr.io/flycockpit/knowledge-base-worker`.
+
+Verify image provenance before pulling:
+
+```sh
+gh attestation verify oci://ghcr.io/flycockpit/knowledge-base:v1.0.0 --owner FlyCockpit
+gh attestation verify oci://ghcr.io/flycockpit/knowledge-base-worker:v1.0.0 --owner FlyCockpit
+```
+
+Create a private `.env` (mode `0600`) with per-instance secrets:
+
+```sh
+KB_IMAGE_TAG=v1.0.0
+KB_DOMAIN=kb.example.com
+POSTGRES_PASSWORD=<random-password>
+REDIS_PASSWORD=<random-password>
+# 32 random bytes, base64-encoded: `openssl rand -base64 32`
+KB_MASTER_KEY=<openssl rand -base64 32>
+# 32 random bytes, hex-encoded: `openssl rand -hex 32`
+BETTER_AUTH_SECRET=<openssl rand -hex 32>
+ADMIN_EMAIL=you@example.com
+# One-time bootstrap key to create the first admin without SMTP (remove after setup):
+# `openssl rand -hex 32`
+SETUP_KEY=<openssl rand -hex 32>
+# Optional SMTP (needed for email verification and invitations; if set, you can
+# sign up as ADMIN_EMAIL directly instead of using SETUP_KEY):
+# SMTP_HOST=smtp.example.com
+# SMTP_PORT=587
+# SMTP_USER=...
+# SMTP_PASS=...
+# SMTP_FROM=noreply@example.com
+```
+
+Production mode refuses plain `http://` origins, so place a TLS-terminating
+reverse proxy in front of `server:3000` (Caddy is shown below; on Dokploy,
+attach `server` to `dokploy-network` instead and set `TRUST_PROXY_HOPS: "1"`).
+Keep Postgres, Valkey and the worker private, share one `kb-data` volume between
+`server` and `worker`, and keep `/run/kb-mirror` as a UID 1000 tmpfs on the
+worker:
+
+```yaml
+x-kb-env: &kb-env
+  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/knowledge_base
+  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+  KB_DATA_ROOT: /var/lib/knowledge-base
+  KB_MASTER_KEY: ${KB_MASTER_KEY:?set KB_MASTER_KEY}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+  BETTER_AUTH_URL: https://${KB_DOMAIN:?set KB_DOMAIN}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
+  BACKUP_ENABLED: "false"
+  SIGNUP_ENABLED: "false"
+  KB_ASSET_S3_ENABLED: "false"
+  # Uncomment when SMTP is configured:
+  # SMTP_HOST: ${SMTP_HOST}
+  # SMTP_PORT: ${SMTP_PORT:-587}
+  # SMTP_USER: ${SMTP_USER}
+  # SMTP_PASS: ${SMTP_PASS}
+  # SMTP_FROM: ${SMTP_FROM}
+
+services:
+  postgres:
+    image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    environment:
+      POSTGRES_DB: knowledge_base
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: valkey/valkey:9.1.3-alpine@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    restart: unless-stopped
+
+  server:
+    image: ghcr.io/flycockpit/knowledge-base:${KB_IMAGE_TAG:-v1.0.0}
+    init: true
+    stop_grace_period: 100s
+    environment:
+      <<: *kb-env
+      SERVER_PORT: "3000"
+      MIGRATE_ON_START: "true"
+      TRUST_PROXY_HOPS: "1"
+      # Remove SETUP_KEY after claiming the first admin account.
+      SETUP_KEY: ${SETUP_KEY:-}
+    volumes:
+      - kb-data:/var/lib/knowledge-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    image: ghcr.io/flycockpit/knowledge-base-worker:${KB_IMAGE_TAG:-v1.0.0}
+    init: true
+    stop_grace_period: 30s
+    environment:
+      <<: *kb-env
+      MIGRATE_ON_START: "false"
+    volumes:
+      - kb-data:/var/lib/knowledge-base
+    tmpfs:
+      - /run/kb-mirror:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000,mode=0700
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # Start after server so only one container initializes an empty kb-data volume.
+      server:
+        condition: service_started
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
+    ports:
+      - "80:80"
+      - "443:443"
+    command:
+      - sh
+      - -c
+      - |
+        printf '%s {\n  reverse_proxy server:3000\n}\n' "$$KB_DOMAIN" > /etc/caddy/Caddyfile
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      KB_DOMAIN: ${KB_DOMAIN:?set KB_DOMAIN}
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  redis-data:
+  kb-data:
+  caddy-data:
+  caddy-config:
+```
+
+Start the stack with `docker compose up -d`, then confirm readiness and the
+running release version and commit (the subshell reads `.env` without exporting
+its variables into your shell):
+
+```sh
+(set -a && . ./.env && curl -fsS "https://${KB_DOMAIN}/ready")
+```
+
+`/ready` returns `{"ok":true,"version":"1.0.0","commit":"<sha>","checks":{"postgres":true,"redis":true,"workers":true}}` once migrations have applied and the worker has joined.
+
+Create the first admin account:
+
+- **Without SMTP (default):** request a one-time set-password link using `SETUP_KEY`, open the returned `url` in your browser to set your password, then remove `SETUP_KEY` from `.env` and restart `server` (`docker compose up -d server`):
+
+  ```sh
+  (
+    set -a && . ./.env
+    curl -fsS -X POST "https://${KB_DOMAIN}/api/setup/admin" \
+      -H 'content-type: application/json' \
+      -d "{\"key\":\"${SETUP_KEY}\",\"email\":\"${ADMIN_EMAIL}\"}"
+  )
+  ```
+
+- **With SMTP configured:** open `https://${KB_DOMAIN}`, sign up as `ADMIN_EMAIL`, and click the emailed verification link.
+
+Keep one replica per role, replace stop-first on upgrades, and preserve `KB_MASTER_KEY` and `BETTER_AUTH_SECRET` across upgrades and restores.
+
 ## Environment, roles and custody
 
 Env schema and `scripts/lib/env-manifest.ts` are authoritative; regenerate
@@ -424,7 +621,7 @@ would let callers forge their rate-limit key.
 
 ## Confirming a deploy is live
 
-Run `pnpm deploy:check https://kb.example` after deploying. It defaults to the current checkout commit, polls the public /ready endpoint and requires two consecutive ready replies reporting that commit. Use `--commit <sha>` for an explicit release and `--timeout <seconds>` for slow VPS builds. The image bakes its commit; missing metadata produces a clear failure. A failed check means the expected release has not been confirmed live.
+Run `pnpm deploy:check https://kb.example` after deploying. It defaults to the current checkout commit, polls the public /ready endpoint (which reports `version`, `commit` and dependency checks) and requires two consecutive ready replies reporting that commit. Use `--commit <sha>` for an explicit release and `--timeout <seconds>` for slow VPS builds. The image bakes its commit; missing metadata produces a clear failure. A failed check means the expected release has not been confirmed live.
 
 Set GitHub repository variable DEPLOY_CHECK_URL to the **development** origin that auto-deploys main to enable the optional default-branch deploy-check workflow. Production deploys immutable release tags manually; run deploy:check with that release SHA after its deployment. DEPLOY_CHECK_TIMEOUT defaults to 1800 seconds. It uses no secrets. For host placement, mounts, runtime inventory and readiness details, use `pnpm dokploy:verify --server <project>-server --worker <project>-worker --url <origin>`.
 

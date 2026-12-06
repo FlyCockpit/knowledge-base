@@ -104,6 +104,7 @@ import { adminBootstrapMarker } from "./signup-gate.js";
 import { handleSsrRequest } from "./ssr-cache.js";
 import { mountStaticClient } from "./static-client.js";
 import { TWO_FACTOR_OTP_PATH, twoFactorOtpLimit } from "./two-factor-otp-limit.js";
+import { SERVER_VERSION } from "./version.js";
 
 // ---------------------------------------------------------------------------
 // Startup guards
@@ -415,7 +416,10 @@ app.route(
 // that is what `readyLimiter` still guards.
 app.use("/ready", async (c, next) => {
   if (lifecycle.isShuttingDown()) {
-    return c.json({ ok: false, commit: buildCommit, checks: { shuttingDown: true } }, 503);
+    return c.json(
+      { ok: false, version: SERVER_VERSION, commit: buildCommit, checks: { shuttingDown: true } },
+      503,
+    );
   }
   await next();
 });
@@ -444,13 +448,18 @@ app.get("/ready", async (c) => {
   // Preserve the sequential probe's failure-prefix values even though all
   // dependency checks now run concurrently.
   if (postgres.status === "rejected")
-    return c.json({ ok: false, commit: buildCommit, checks }, 503);
+    return c.json({ ok: false, version: SERVER_VERSION, commit: buildCommit, checks }, 503);
   checks.postgres = true;
-  if (redis.status === "rejected") return c.json({ ok: false, commit: buildCommit, checks }, 503);
+  if (redis.status === "rejected")
+    return c.json({ ok: false, version: SERVER_VERSION, commit: buildCommit, checks }, 503);
   checks.redis = true;
-  if (workers.status === "rejected") return c.json({ ok: false, commit: buildCommit, checks }, 503);
+  if (workers.status === "rejected")
+    return c.json({ ok: false, version: SERVER_VERSION, commit: buildCommit, checks }, 503);
   checks.workers = workers.value;
-  return c.json({ ok: checks.workers, commit: buildCommit, checks }, checks.workers ? 200 : 503);
+  return c.json(
+    { ok: checks.workers, version: SERVER_VERSION, commit: buildCommit, checks },
+    checks.workers ? 200 : 503,
+  );
 });
 
 // SEO / discoverability: /robots.txt, /sitemap.xml, /llms.txt. Registered here

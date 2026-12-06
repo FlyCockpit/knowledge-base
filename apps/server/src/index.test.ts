@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { bodyPolicyMiddleware } from "./body-policy.js";
+import { SERVER_VERSION } from "./version.js";
 
 // Execute the actual route registrations without importing index.ts, which
 // starts the production lifecycle and opens external services at module scope.
@@ -137,26 +138,29 @@ describe("readiness dependency checks", () => {
       QUEUE_NAMES: { first: "first", second: "second" },
       withTimeout,
       buildCommit: commit,
+      SERVER_VERSION,
     });
     return { app, postgres, redis, workers, withTimeout };
   }
 
-  it("includes a null commit when build metadata is unavailable", async () => {
+  it("includes the server version and a null commit when build metadata is unavailable", async () => {
     const response = await buildApp(null).app.request("/ready");
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ commit: null });
+    expect(await response.json()).toMatchObject({ version: SERVER_VERSION, commit: null });
   });
 
-  it("includes the build commit in the shutdown response before dependency probes", async () => {
+  it("includes the server version and build commit in the shutdown response before dependency probes", async () => {
     const app = new Hono();
     mountRoute(app, "use", "/ready", {
       lifecycle: { isShuttingDown: () => true },
       buildCommit: "b".repeat(40),
+      SERVER_VERSION,
     });
     const response = await app.request("/ready");
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       ok: false,
+      version: SERVER_VERSION,
       commit: "b".repeat(40),
       checks: { shuttingDown: true },
     });
@@ -177,6 +181,7 @@ describe("readiness dependency checks", () => {
     expect(await res.text()).toBe(
       JSON.stringify({
         ok: true,
+        version: SERVER_VERSION,
         commit: "a".repeat(40),
         checks: { postgres: true, redis: true, workers: true },
       }),
@@ -199,6 +204,7 @@ describe("readiness dependency checks", () => {
       expect(await res.text()).toBe(
         JSON.stringify({
           ok: false,
+          version: SERVER_VERSION,
           commit: "a".repeat(40),
           checks: {
             postgres: failed !== "postgres",
@@ -219,6 +225,7 @@ describe("readiness dependency checks", () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
       ok: false,
+      version: SERVER_VERSION,
       commit: "a".repeat(40),
       checks: { postgres: false, redis: false, workers: false },
     });

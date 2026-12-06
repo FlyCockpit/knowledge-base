@@ -172,10 +172,24 @@ describe("installer source and version", () => {
     expect(generated).toContain('cat "$RUNNER_TEMP/notes.md"\n');
     expect(generated).toContain('>> "$GITHUB_STEP_SUMMARY"');
     expect(shared("verify-cli-dry-run")).toBe(generated);
-    // The release uses that body, attests the formula and attaches it.
+    // The release uses that body, attests all release assets and attaches them.
     const publish = jobs.get("publish-cli-release") ?? "";
     expect(publish).toContain('--notes-file "$RUNNER_TEMP/notes.md" apps/cli/artifacts/*');
-    expect(publish).toContain("apps/cli/artifacts/kb.rb\n");
+    for (const attested of [
+      "apps/cli/artifacts/kb-*.tar.xz",
+      "apps/cli/artifacts/kb-*.zip",
+      "apps/cli/artifacts/kb-*.sha256",
+      "apps/cli/artifacts/kb-installer.sh",
+      "apps/cli/artifacts/kb-installer.ps1",
+      "apps/cli/artifacts/kb.rb",
+      "apps/cli/artifacts/sha256.sum",
+      "apps/cli/artifacts/source.tar.gz",
+      "apps/cli/artifacts/source.tar.gz.sha256",
+      "apps/cli/artifacts/THIRD_PARTY_LICENSES.html",
+      "apps/cli/artifacts/dist-manifest.json",
+    ]) {
+      expect(publish).toContain(`${attested}\n`);
+    }
     expect(publish).not.toContain("ANNOUNCEMENT_BODY");
     // A missing or undated CHANGELOG section stops the run before publishing.
     expect(jobs.get("validate")).toContain(
@@ -272,6 +286,15 @@ describe("installer source and version", () => {
       /!\s*cancelled\(\)[\s\S]*?needs\.validate\.result == 'success'[\s\S]*?needs\.build-containers\.result == 'success'/,
     );
     expect(publishJob).toContain("docker buildx imagetools create");
+    expect(publishJob).toContain("id-token: write");
+    expect(publishJob).toContain("attestations: write");
+    expect(publishJob).toContain("push-to-registry: true");
+    expect(publishJob).toContain("create-storage-record: false");
+    expect(publishJob).toContain("steps.publish.outputs.index_digest");
+    expect(publishJob).toContain("steps.publish.outputs.platform_digest_1");
+    expect(publishJob).toContain("steps.publish.outputs.platform_digest_2");
+    expect(buildJob).not.toContain("id-token: write");
+    expect(buildJob).not.toContain("attestations: write");
 
     const cliBuildJob =
       /^ {2}build-cli-local-artifacts:\n([\s\S]*?)(?=^ {2}build-cli-global-artifacts:)/m.exec(
@@ -298,6 +321,8 @@ describe("install.sh rendering", () => {
     expect(text).toContain(`KB_ORIGIN='${ORIGIN}'`);
     expect(text).toContain(`install_source --tag 'v${SERVER_VERSION}'`);
     expect(text).toContain(`curl -fsSL ${ORIGIN}/install.sh | sh`);
+    expect(text).toContain('tar -xoJf "$archive"');
+    expect(text).not.toContain('tar -xJf "$archive"');
     expect(text).not.toContain("--branch");
   });
 
@@ -608,6 +633,8 @@ chmod 755 "$root/bin/kb"`,
   );
   // hw.optional.arm64: 1 on Apple silicon (also under Rosetta), missing on Intel.
   stub("sysctl", machine.appleSilicon ? "echo 1" : "exit 1");
+  const realTar = execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim();
+  stub("tar", `echo "tar $*" >> '${log}'\nexec '${realTar}' "$@"`);
 
   const result = spawnSync(options.shell ?? "sh", [], {
     input: script,
@@ -701,6 +728,13 @@ describe.skipIf(!canRun)("install.sh behavior", () => {
     expect(out.installed).not.toBeNull();
     expect(out.kbCalls).toEqual([]);
     expect(out.output).toContain(`later run: kb login --server ${ORIGIN}`);
+  });
+
+  it("extracts release archives without preserving archive ownership (-o)", () => {
+    const out = run(releaseScript, {}, {}, { env: { KB_INSTALL_NO_LOGIN: "1" } });
+    expect(out.status).toBe(0);
+    expect(out.installed).not.toBeNull();
+    expect(out.calls).toContain("tar -xoJf kb-x86_64-unknown-linux-musl.tar.xz");
   });
 
   it("keeps the install but fails when login does not finish", () => {

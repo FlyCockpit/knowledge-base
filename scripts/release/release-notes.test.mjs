@@ -31,7 +31,17 @@ test("rebuilds the published v1.0.0 Release body from CHANGELOG.md and cargo-dis
     repository,
     announcement: fixture("v1.0.0-dist-announcement.md"),
   });
-  assert.equal(notes, `${fixture("v1.0.0-release-body.md").trim()}\n`);
+  assert.ok(
+    notes.startsWith(
+      `${fixture("v1.0.0-release-body.md").trim()}\n\n## Container images & release assets\n`,
+    ),
+  );
+  assert.match(notes, /ghcr\.io\/flycockpit\/knowledge-base:v1\.0\.0/);
+  assert.match(notes, /ghcr\.io\/flycockpit\/knowledge-base-worker:v1\.0\.0/);
+  assert.match(
+    notes,
+    /`source\.tar\.gz` contains the `kb` Rust CLI workspace \(`apps\/cli`\) only/,
+  );
   assert.doesNotMatch(notes, /\]\((?!https:\/\/)/);
 });
 
@@ -227,7 +237,17 @@ test("the CLI prints the body, or fails before anything is published", () => {
 
     const full = run("1.0.0", changelogPath, repository, manifestPath);
     assert.equal(full.status, 0, full.stderr);
-    assert.equal(full.stdout, "First.\n\n### Notes\n\n- Old.\n\n## Install\n");
+    assert.ok(
+      full.stdout.startsWith(
+        "First.\n\n### Notes\n\n- Old.\n\n## Install\n\n## Container images & release assets\n",
+      ),
+      full.stdout,
+    );
+    assert.ok(
+      full.stdout.includes(
+        "`source.tar.gz` contains the `kb` Rust CLI workspace (`apps/cli`) only",
+      ),
+    );
     assert.equal(run("1.0.0", changelogPath, repository).stdout, "First.\n\n### Notes\n\n- Old.\n");
 
     const unreleased = run("1.1.0", changelogPath, repository);
