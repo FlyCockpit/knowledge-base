@@ -15,13 +15,7 @@ minimumReleaseAgeIgnoreMissingTime: false
 # the build fails until the entry is deleted. Without it a carve-out taken for a
 # one-week security window quietly becomes a permanent exemption from the gate.
 # Restore as a block sequence, never flow style — the checker only parses blocks:
-minimumReleaseAgeExclude:
-  # GHSA-ghv9-86vm-4v8m: cross-spawn 7.1.2 (released 2026-11-29) is the newest
-  # fixed release (command injection on Windows when spawning batch files) and is
-  # <7 days old. Carved out exactly so newer unvetted releases stay gated.
-  # Owner-approved 2026-12-01.
-  # drop-after: 2026-12-06
-  - cross-spawn@7.1.2
+minimumReleaseAgeExclude: []
 # Each selector lifts a transitive out of its vulnerable range. All target
 # versions pass the 7-day minimumReleaseAge gate, except any admitted by a dated
 # minimumReleaseAgeExclude entry above; selectors are scoped tight so
@@ -66,8 +60,7 @@ overrides:
   # consumer to v11 removes the vulnerable v2 copy instead of suppressing it.
   "filelist>minimatch": ^11.0.9
   # GHSA-ghv9-86vm-4v8m (Windows batch-file command injection). Reached via
-  # prisma>@prisma/dev>foreground-child and others. 7.1.2 is younger than the
-  # 7-day gate and is admitted only by its exact minimumReleaseAgeExclude entry.
+  # prisma>@prisma/dev>foreground-child and others.
   cross-spawn@>=7.0.0 <7.1.0: ">=7.1.2 <8"
   # GHSA-g3hv-75wg-m249 (globparts amplification): v7-v10 have no fix.
   # GHSA-cf2h-pxjq-68xw (quadratic compile time) is fixed in 11.0.7.
