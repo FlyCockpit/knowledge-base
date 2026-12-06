@@ -4,6 +4,7 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+- Harden Better-Auth browser cookies with the RFC 6265bis `__Host-` prefix (`Secure`, `HttpOnly`, `Path=/`, no `Domain`) on HTTPS/production deployments and stop persisting client IP addresses on session rows (`disableIpTracking: true`). **Upgrade note:** upgrading an existing deployment causes a one-time browser sign-out as legacy `__Secure-` session cookies are no longer read (CLI logins, MCP tokens, OAuth grants, and REST API keys are unaffected).
 - Update the Better Auth family (`better-auth`, `@better-auth/core`, `@better-auth/oauth-provider`, `@better-auth/mcp`, `@better-auth/cimd`) from `1.7.18` to `1.7.29` (with `better-call` `1.4.6`), bringing in upstream's cross-client refresh-family revocation fix alongside the existing `/oauth2/revoke` guard plus upstream OAuth, DPoP, CIMD, session, and two-factor hardening.
 - Keep shared same-user export artifacts alive until every attached downloader acknowledges (or the download window expires), so parallel exports of the same knowledge base no longer fail with `NOT_FOUND` when one finishes first.
 - Key `/kb-assets/*` read rate limits per account for signed-in users (browser sessions and bearer tokens) and per IP for anonymous requests, using a 60-second sliding window instead of a full new window on block so users behind a shared NAT IP no longer block each other.

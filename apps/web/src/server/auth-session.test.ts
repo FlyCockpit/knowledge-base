@@ -110,16 +110,18 @@ describe("auth route session server helpers", () => {
 });
 
 describe("hasSessionTokenCookie", () => {
-  it("detects the secure and plain Better-Auth session token", () => {
-    expect(hasSessionTokenCookie("__Secure-better-auth.session_token=abc.def")).toBe(true);
+  it("detects the __Host- and plain Better-Auth session token", () => {
+    expect(hasSessionTokenCookie("__Host-better-auth.session_token=abc.def")).toBe(true);
     expect(hasSessionTokenCookie("theme=dark; better-auth.session_token=abc")).toBe(true);
   });
 
-  it("is false with no cookie header or an empty token", () => {
+  it("is false with no cookie header, legacy __Secure- prefix, or an empty token", () => {
     expect(hasSessionTokenCookie(null)).toBe(false);
     expect(hasSessionTokenCookie(undefined)).toBe(false);
     expect(hasSessionTokenCookie("")).toBe(false);
+    expect(hasSessionTokenCookie("__Secure-better-auth.session_token=abc.def")).toBe(false);
     expect(hasSessionTokenCookie("better-auth.session_token=")).toBe(false);
+    expect(hasSessionTokenCookie("__Host-better-auth.session_token=")).toBe(false);
   });
 
   // A visitor mid-login holds only the 2FA challenge cookie: they are not

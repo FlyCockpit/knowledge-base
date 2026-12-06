@@ -19,10 +19,7 @@ const SESSION_COOKIE_NAMES = new Set([
   "__Host-better-auth.session_token",
 ]);
 
-const SECURE_SESSION_COOKIE_PRIORITY = [
-  "__Host-better-auth.session_token",
-  "__Secure-better-auth.session_token",
-] as const;
+const SECURE_SESSION_COOKIE_PRIORITY = ["__Host-better-auth.session_token"] as const;
 
 export type CanonicalSessionCookie = {
   name: string;
@@ -62,9 +59,10 @@ export type SlidingWindowLimiter = {
 
 /**
  * Extract the single Better-Auth session token cookie that applies to this
- * deployment origin (`__Host-` / `__Secure-` on HTTPS; plain on HTTP), taking
- * the first non-empty occurrence. Unused prefixes and extra duplicate session
- * cookies are ignored so header variation cannot mint fresh credential buckets.
+ * deployment origin (`__Host-` on HTTPS/production; plain on HTTP dev/test),
+ * taking the first non-empty occurrence. Legacy `__Secure-` cookies, unused
+ * prefixes, and extra duplicate session cookies are ignored so header
+ * variation cannot mint fresh credential buckets or hit Postgres.
  */
 export function extractCanonicalSessionCookie(
   cookieHeader: string | undefined,

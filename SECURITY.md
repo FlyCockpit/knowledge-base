@@ -29,6 +29,13 @@ Knowledge Base 1.0.0 is the first public release. Only the latest release on `ma
   (`apps/server/src/rate-limit.ts`).
 - Hard production-boot guards in `packages/env/src/server.ts`:
   a weak `BETTER_AUTH_SECRET` refuses to start in production.
+- `__Host-`-prefixed Better-Auth session and auth cookies over HTTPS/production
+  (`Secure`, `HttpOnly`, `Path=/`, no `Domain`; plain-HTTP dev falls back to
+  unprefixed cookies; upgrading an existing deployment signs browser sessions
+  out once — see [session cookies](./docs/hosting.md#session-cookies)).
+- Session IP minimization: Better-Auth does not persist client IP addresses on
+  session rows (`disableIpTracking: true`), while rate limits and audit logs
+  continue to use the canonical proxy-aware resolver.
 - Live grant ceiling intersected with owner/share permissions across MCP, Git,
   media and exports; instance admin never bypasses private-KB authority.
 - Revision-bound `/kb-assets/:kbId/:hash?rev=<sha>` admission, trusted MIME,

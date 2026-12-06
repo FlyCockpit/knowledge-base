@@ -42,8 +42,8 @@ const { createKbAssetRoutes } = await import("./kb-asset-routes");
 const { createRateLimiterMiddleware } = await import("./rate-limit");
 
 const ASSET_PATH = `/kb-assets/${"a".repeat(24)}/sha256:${"b".repeat(64)}?rev=${"c".repeat(40)}`;
-const ALICE_COOKIE = "__Secure-better-auth.session_token=alice-session-token";
-const BOB_COOKIE = "__Secure-better-auth.session_token=bob-session-token";
+const ALICE_COOKIE = "__Host-better-auth.session_token=alice-session-token";
+const BOB_COOKIE = "__Host-better-auth.session_token=bob-session-token";
 
 function parseCookieMap(header: string): Map<string, string> {
   const map = new Map<string, string>();
@@ -118,10 +118,7 @@ function buildAssetApp(options: {
 
   const sessionFn = vi.fn(async (headers: Headers) => {
     const cookies = parseCookieMap(headers.get("cookie") ?? "");
-    const token =
-      cookies.get("__Host-better-auth.session_token") ??
-      cookies.get("__Secure-better-auth.session_token") ??
-      "";
+    const token = cookies.get("__Host-better-auth.session_token") ?? "";
     const userId = options.sessions[token];
     return userId ? { user: { id: userId } } : null;
   });
@@ -350,13 +347,23 @@ describe("/kb-assets/* per-account vs per-IP keying, pre-auth bounds, and fail-c
     for (const varied of [
       ALICE_COOKIE,
       `${ALICE_COOKIE}; better-auth.session_token=nonce1`,
-      `${ALICE_COOKIE}; better-auth.session_token=nonce2`,
-      `${ALICE_COOKIE}; __Secure-better-auth.session_token=nonce3`,
+      `${ALICE_COOKIE}; __Secure-better-auth.session_token=nonce2`,
+      `${ALICE_COOKIE}; __Host-better-auth.session_token=nonce3`,
     ]) {
       const aliceBlocked = await app.request(ASSET_PATH, { headers: natHeaders(varied) });
       expect(aliceBlocked.status).toBe(429);
       expect(aliceBlocked.headers.get("Retry-After")).toBe("40");
     }
+    expect(sessionFn).toHaveBeenCalledTimes(2);
+
+    // Legacy pre-upgrade __Secure- cookies are treated as anonymous and never hit session().
+    const legacy = await app.request(ASSET_PATH, {
+      headers: {
+        "x-forwarded-for": "198.51.100.78",
+        cookie: "__Secure-better-auth.session_token=alice-session-token",
+      },
+    });
+    expect(legacy.status).toBe(401);
     expect(sessionFn).toHaveBeenCalledTimes(2);
 
     // Bob behind the same NAT IP still gets his own untouched account quota.

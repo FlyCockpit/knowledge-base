@@ -20,6 +20,7 @@ import {
   createGrantCredentialVerifier,
   revokeGrant,
 } from "@knowledge-base/api/lib/mcp-token-access";
+import { resolveAuthCookieConfig } from "@knowledge-base/auth/cookie-config";
 import { createMcpConsentService } from "@knowledge-base/auth/mcp-consent";
 import { resolveMcpPlugins } from "@knowledge-base/auth/mcp-plugins";
 import { MCP_TOOL_GROUPS } from "@knowledge-base/auth/mcp-tool-groups";
@@ -131,6 +132,14 @@ const auth = betterAuth({
   baseURL: baseUrl,
   secret,
   trustedOrigins: [baseUrl],
+  advanced: {
+    ipAddress: { disableIpTracking: true },
+    ...resolveAuthCookieConfig({
+      betterAuthUrl: baseUrl,
+      nodeEnv: "production",
+      isCrossOrigin: false,
+    }),
+  },
   plugins: [...resolveMcpPlugins({ baseUrl, secret, db: prisma })],
 });
 keyStore.getJwks = () => auth.api.getJwks();
@@ -198,7 +207,7 @@ async function fixture(dpopBound = false) {
     data: { userId: user.id, token: randomUUID(), expiresAt: new Date(Date.now() + 3600_000) },
   });
   const signed = `${session.token}.${createHmac("sha256", secret).update(session.token).digest("base64")}`;
-  const cookie = `__Secure-better-auth.session_token=${encodeURIComponent(signed)}`;
+  const cookie = `__Host-better-auth.session_token=${encodeURIComponent(signed)}`;
   const registration = await send("/api/auth/oauth2/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -598,7 +607,7 @@ describe("DCR loopback redirects (RFC 8252)", () => {
       data: { userId: user.id, token: randomUUID(), expiresAt: new Date(Date.now() + 3600_000) },
     });
     const signed = `${session.token}.${createHmac("sha256", secret).update(session.token).digest("base64")}`;
-    const cookie = `__Secure-better-auth.session_token=${encodeURIComponent(signed)}`;
+    const cookie = `__Host-better-auth.session_token=${encodeURIComponent(signed)}`;
     const pkce = "w".repeat(43);
     const authorize = (redirect: string) =>
       send(

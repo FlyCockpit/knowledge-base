@@ -448,7 +448,7 @@ describe("built deployment runtime graph", { concurrent: false }, () => {
       const session = await prisma.session.create({
         data: { userId: user.id, token: randomUUID(), expiresAt: new Date(Date.now() + 3600_000) },
       });
-      cookie = `__Secure-better-auth.session_token=${encodeURIComponent(`${session.token}.${createHmac("sha256", authSecret).update(session.token).digest("base64")}`)}`;
+      cookie = `__Host-better-auth.session_token=${encodeURIComponent(`${session.token}.${createHmac("sha256", authSecret).update(session.token).digest("base64")}`)}`;
       await compose("up", "-d", "--no-build", "redis", "server", "worker");
       redis = await id("redis");
       serverContainer = await id("server");

@@ -59,6 +59,8 @@ type AssetRouteOptions = {
   ipAuthCeiling?: SlidingWindowLimiter;
   /** Client IP resolver for anonymous/rejected rate-limit keys. */
   resolveIp?: (c: Context) => string;
+  /** Whether Better-Auth uses `__Host-` cookies on this server (matches `shouldUseHostAuthCookies`). */
+  useHostCookies?: boolean;
   chargeAssetWork?: (c: Context, points: number, principal: Principal) => Promise<void>;
 };
 
@@ -224,7 +226,8 @@ export function createKbAssetRoutes(options: AssetRouteOptions) {
             throw new KbAdmissionError("UNAUTHORIZED", "Unauthorized");
           }
         } else {
-          const isSecureOrigin = runtime.canonicalOrigin.startsWith("https://");
+          const isSecureOrigin =
+            options.useHostCookies ?? runtime.canonicalOrigin.toLowerCase().startsWith("https://");
           const rawCookie = c.req.header("cookie");
           const sessionCookie = extractCanonicalSessionCookie(rawCookie, isSecureOrigin);
           if (!sessionCookie && hasLimiters) {

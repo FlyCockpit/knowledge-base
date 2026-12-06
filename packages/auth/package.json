@@ -37,6 +37,9 @@
     "./bootstrap": {
       "default": "./src/bootstrap.ts"
     },
+    "./cookie-config": {
+      "default": "./src/cookie-config.ts"
+    },
     "./email": {
       "default": "./src/email.ts"
     },

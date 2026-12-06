@@ -26,6 +26,7 @@ import {
   isBootstrapComplete,
   rejectImpersonatedSession,
 } from "./bootstrap.js";
+import { resolveAuthCookieConfig } from "./cookie-config.js";
 import {
   passwordChangeRevocationTarget,
   revokeCredentialsAfterPasswordChange,
@@ -71,6 +72,11 @@ export { drainVerificationMail } from "./verification-mail.js";
 const ssoEnabled = SSO_ENABLED;
 const forceSso = FORCE_SSO;
 const isCrossOrigin = !!env.CORS_ORIGIN;
+const cookieConfig = resolveAuthCookieConfig({
+  betterAuthUrl: env.BETTER_AUTH_URL,
+  nodeEnv: env.NODE_ENV,
+  isCrossOrigin,
+});
 
 export const passwordPepper = createPasswordPepper({
   secret: env.BETTER_AUTH_SECRET.reveal(),
@@ -532,9 +538,15 @@ export const auth = betterAuth({
     },
   },
   advanced: {
-    defaultCookieAttributes: isCrossOrigin
-      ? { sameSite: "none", secure: true, httpOnly: true }
-      : { httpOnly: true, secure: env.NODE_ENV === "production" },
+    // No product or security decision consumes stored session IPs. Better Auth
+    // otherwise resolves forwarded headers independently of TRUST_PROXY_HOPS.
+    // Minimize collection; app IP budgets and audit lines still use the
+    // canonical server resolver. Existing rows are not erased here (see
+    // docs/hosting.md#session-cookies).
+    ipAddress: { disableIpTracking: true },
+    // Emit `__Host-better-auth.*` on HTTPS/production (Secure, Path=/, no Domain)
+    // and plain `better-auth.*` on plain-HTTP dev/test (./cookie-config.ts).
+    ...cookieConfig,
   },
   // Better-Auth ships its own rate limiter, enabled by default in production
   // only. We turn it OFF and rely on the Redis-backed limiters in
@@ -557,8 +569,8 @@ export const auth = betterAuth({
   // are tunable via RATE_LIMIT_* env vars. Running both would double-count
   // and make 429s impossible to attribute.
   //
-  // If you re-enable this, configure `advanced.ipAddress.trustedProxies` AND
-  // a `secondaryStorage` first — the defaults are not safe behind a proxy.
+  // Re-enabling it requires a reviewed canonical-IP handoff and shared
+  // secondaryStorage; do not restore an independent forwarded-header resolver.
   rateLimit: { enabled: false },
   plugins: [
     rejectIdTokenSignIn,
@@ -599,7 +611,12 @@ export const auth = betterAuth({
   databaseHooks: {
     session: {
       create: {
-        before: async (session, context) => fencePasswordSessionBefore(session, context),
+        before: async (session, context) => {
+          await fencePasswordSessionBefore(session, context);
+          // Two-factor rotations pass the parent row as an override after
+          // Better Auth's IP default; never copy a legacy IP into a new row.
+          return { data: { ...session, ipAddress: "" } };
+        },
         after: async (session, context) => fencePasswordSessionAfter(session, context),
       },
     },

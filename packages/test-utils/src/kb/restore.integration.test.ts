@@ -31,6 +31,7 @@ import {
   digestPatSecret,
   generatePatSecret,
 } from "@knowledge-base/api/lib/mcp-token-access";
+import { resolveAuthCookieConfig } from "@knowledge-base/auth/cookie-config";
 import {
   createDeviceApprovalService,
   digestDeviceCode,
@@ -94,6 +95,14 @@ function authFor(db: PrismaClient) {
     database: prismaAdapter(db, { provider: "postgresql" }),
     baseURL: "https://restore.invalid",
     secret: authSecret,
+    advanced: {
+      ipAddress: { disableIpTracking: true },
+      ...resolveAuthCookieConfig({
+        betterAuthUrl: "https://restore.invalid",
+        nodeEnv: "production",
+        isCrossOrigin: false,
+      }),
+    },
     session: { cookieCache: { enabled: true, maxAge: 60, version: createSessionCacheVersion(db) } },
     emailAndPassword: { enabled: true, password: { hash: pepper.hash, verify: pepper.verify } },
     plugins: [
@@ -371,7 +380,7 @@ async function seedFixture() {
   const session = await db.session.create({
     data: { userId: user.id, token: randomUUID(), expiresAt: new Date(Date.now() + 3600000) },
   });
-  let oldCookie = `__Secure-better-auth.session_token=${encodeURIComponent(`${session.token}.${createHmac("sha256", authSecret).update(session.token).digest("base64")}`)}`;
+  let oldCookie = `__Host-better-auth.session_token=${encodeURIComponent(`${session.token}.${createHmac("sha256", authSecret).update(session.token).digest("base64")}`)}`;
   expect(
     (await authFor(db).api.getSession({ headers: new Headers({ cookie: oldCookie }) }))?.user.id,
   ).toBe(user.id);

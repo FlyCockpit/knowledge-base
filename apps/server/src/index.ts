@@ -17,6 +17,7 @@ import { isTwoFactorPolicySatisfied } from "@knowledge-base/api/lib/two-factor-p
 import { appRouter } from "@knowledge-base/api/routers/index";
 import { auth, drainVerificationMail, passwordPepper, type Session } from "@knowledge-base/auth";
 import { isUserBanned } from "@knowledge-base/auth/ban";
+import { shouldUseHostAuthCookies } from "@knowledge-base/auth/cookie-config";
 import { createDeviceApprovalService } from "@knowledge-base/auth/device-approval";
 import { canonicalMcpResource } from "@knowledge-base/auth/mcp-config";
 import { handlePasswordAuthRequest } from "@knowledge-base/auth/password-auth-handler";
@@ -485,6 +486,10 @@ app.route(
     credLimiter: kbAssetCredLimiter,
     ipAuthCeiling: kbAssetIpAuthCeiling,
     resolveIp: resolveClientIp,
+    useHostCookies: shouldUseHostAuthCookies({
+      betterAuthUrl: env.BETTER_AUTH_URL,
+      nodeEnv: env.NODE_ENV,
+    }),
   }),
 );
 
