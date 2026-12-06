@@ -198,6 +198,7 @@ export async function isResetLinkRedeemable(token: string, now = new Date()): Pr
   // Unknown, expired and mailed links need no lock (and no transaction).
   const link = await prisma.verification.findFirst({
     where: { identifier, expiresAt: { gt: now } },
+    orderBy: { createdAt: "desc" },
     select: { value: true },
   });
   if (!link) return true;

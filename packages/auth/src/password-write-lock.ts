@@ -110,6 +110,7 @@ async function passwordWriteTarget(
     if (!token) return null;
     const row = await prisma.verification.findFirst({
       where: { identifier: `${RESET_PASSWORD_IDENTIFIER_PREFIX}${token}` },
+      orderBy: { createdAt: "desc" },
       select: { value: true },
     });
     return row ? { userId: row.value } : null;

@@ -62,7 +62,7 @@ export async function revokeCredentialsInTransaction(
     await tx.session.deleteMany({ where: { userId, token: { not: keepSessionToken } } });
     return;
   }
-  // Better Auth 1.7.18 two-factor: the challenge/trust rows hold the
+  // Better Auth 1.7.29 two-factor: the challenge/trust rows hold the
   // user id, but OTPs and attempt counters hold a hash/count instead.
   // Capture the challenge identifiers in this statement before deleting
   // their dependent records. Also clear OTPs bound to existing sessions.

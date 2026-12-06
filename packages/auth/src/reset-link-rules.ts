@@ -162,7 +162,11 @@ export async function admitResetSpend(
   now = new Date(),
 ): Promise<boolean> {
   const identifier = `${RESET_PASSWORD_IDENTIFIER_PREFIX}${token}`;
-  const first = await tx.verification.findFirst({ where: { identifier }, select: { value: true } });
+  const first = await tx.verification.findFirst({
+    where: { identifier },
+    orderBy: { createdAt: "desc" },
+    select: { value: true },
+  });
   if (!first) return true;
   const userId = first.value;
   await lockCredentialSetup(tx, userId);
@@ -171,6 +175,7 @@ export async function admitResetSpend(
   // deleted it while this waited.
   const link = await tx.verification.findFirst({
     where: { identifier, value: userId, expiresAt: { gt: now } },
+    orderBy: { createdAt: "desc" },
     select: { id: true },
   });
   if (!link) return true;

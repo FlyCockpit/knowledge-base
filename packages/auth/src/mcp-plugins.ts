@@ -114,8 +114,10 @@ export function resolveMcpPlugins(options: { baseUrl: string; secret: string; db
                 data.identifier.startsWith("dpop-proof:") &&
                 expiresAt instanceof Date
               ) {
-                const retainedUntil = new Date(expiresAt.getTime() + 1000);
-                const validUntil = (Math.floor(expiresAt.getTime() / 1000) + 1) * 1000;
+                // Better Auth 1.7.29 already includes the verifier's final
+                // floor-clock second (`(iat + proofMaxAgeSeconds + 1) * 1000`).
+                const validUntil = Math.floor(expiresAt.getTime() / 1000) * 1000;
+                const retainedUntil = new Date(validUntil);
                 const assertFresh = () => {
                   if (Date.now() >= validUntil)
                     throw new APIError("BAD_REQUEST", { error: "invalid_dpop_proof" });

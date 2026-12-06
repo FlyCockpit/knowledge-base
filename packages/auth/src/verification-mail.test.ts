@@ -38,6 +38,53 @@ describe("sendVerificationMailAfterCommit", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it("detaches outside a transaction when detach is requested and logs failures by class only", async () => {
+    let finish: () => void = () => {};
+    const hanging = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await sendVerificationMailAfterCommit(hanging, { detach: true });
+    expect(hanging).toHaveBeenCalledOnce();
+    expect(await drainVerificationMail(20)).toBe(1);
+    const drained = drainVerificationMail(5_000);
+    finish();
+    expect(await drained).toBe(0);
+
+    const log = captureLog();
+    try {
+      await sendVerificationMailAfterCommit(
+        async () => {
+          throw new Error("535 auth failed for detached-secret-user");
+        },
+        { detach: true },
+      );
+      await vi.waitFor(() =>
+        expect(log.records.some((r) => r.site === VERIFICATION_MAIL_LOG_SITE)).toBe(true),
+      );
+      expect(JSON.stringify(log.records)).not.toContain("detached-secret-user");
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("still waits for commit and drops on rollback when detach is requested inside a transaction", async () => {
+    const events: string[] = [];
+    const send = vi.fn(async () => {
+      events.push("send");
+    });
+    await expect(
+      runWithTransaction(fakeAdapter(events), async () => {
+        await sendVerificationMailAfterCommit(send, { detach: true });
+        throw new Error("rollback");
+      }),
+    ).rejects.toThrow("rollback");
+    expect(events).toEqual(["begin", "rollback"]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("sends only after the commit and does not hold the transaction for it", async () => {
     const events: string[] = [];
     let finish: () => void = () => {};

@@ -715,11 +715,12 @@ describe("OAuth provider wire integration", () => {
       );
       await new Promise((r) => setTimeout(r, Math.max(0, proof.expiresAt + 25 - Date.now())));
       expect(await prisma.verification.count({ where: { id: proof.id } })).toBe(1);
-      const cleanup = await send(
-        `/api/auth/reset-password/missing-${randomUUID()}?callbackURL=${encodeURIComponent(`${baseUrl}/en-US/reset-password`)}`,
-      );
-      expect(cleanup.status).toBe(302);
-      expect(cleanup.headers.get("location")).toContain("INVALID_TOKEN");
+      // Better Auth 1.7.29 removed unauthenticated table-wide sweeps from
+      // GET /reset-password/:token; run the real DPoP verification janitor
+      // predicate directly while the waiting admission holds no row lock.
+      await prisma.verification.deleteMany({
+        where: { identifier: { startsWith: "dpop-proof:" }, expiresAt: { lte: new Date() } },
+      });
       expect(await prisma.verification.count({ where: { id: proof.id } })).toBe(0);
       await holder.query("COMMIT");
       expect(await outcome).toBe("denied");

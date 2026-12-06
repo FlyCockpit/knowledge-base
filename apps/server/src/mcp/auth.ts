@@ -54,8 +54,9 @@ export function durableDpopReplayStore(sql: CredentialQuery, signal: AbortSignal
     async reserve({ key, expiresAt }: { key: string; expiresAt: Date }) {
       const identifier = `dpop-proof:${key}`;
       const id = createHash("sha256").update(`reserve:${identifier}`).digest("base64url");
-      // Match the verifier's floor clock even when iat has fractional seconds.
-      const validUntil = (Math.floor(expiresAt.getTime() / 1000) + 1) * 1000;
+      // Better Auth 1.7.29's verifyDPoPProof passes `(iat + proofMaxAgeSeconds + 1) * 1000`.
+      // Floor to the exact boundary second matching the verifier's floor clock even when iat is fractional.
+      const validUntil = Math.floor(expiresAt.getTime() / 1000) * 1000;
       let result: { rows: unknown[] };
       try {
         result = await sql(signal, (query) => {
@@ -67,7 +68,7 @@ export function durableDpopReplayStore(sql: CredentialQuery, signal: AbortSignal
                SET "expiresAt" = EXCLUDED."expiresAt", "updatedAt" = EXCLUDED."updatedAt"
                WHERE "verification"."expiresAt" <= $5
              RETURNING id`,
-            [id, identifier, key, new Date(expiresAt.getTime() + 1000), new Date()],
+            [id, identifier, key, new Date(validUntil), new Date()],
           );
         });
       } catch (error) {

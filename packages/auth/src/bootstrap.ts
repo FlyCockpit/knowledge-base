@@ -350,6 +350,12 @@ type AdapterLike = AdapterCreate &
     options?: { adapterConfig: Record<string, unknown> };
     consumeOne: (args: AdapterDeleteArgs) => Promise<unknown>;
     findOne: (args: AdapterDeleteArgs) => Promise<unknown>;
+    findMany: (args: {
+      model: string;
+      where?: unknown;
+      sortBy?: { field: string; direction: "asc" | "desc" };
+      limit?: number;
+    }) => Promise<unknown[]>;
     update: (args: AdapterUpdateArgs) => Promise<unknown>;
     updateMany: (args: AdapterUpdateArgs) => Promise<unknown>;
     transaction: <R>(callback: (trx: AdapterLike) => Promise<R>) => Promise<R>;
@@ -428,6 +434,45 @@ async function checkAdminMutation(tx: BootstrapPrismaTx, checks?: Array<() => vo
  * path unenforced. When already inside a transaction, user create uses the
  * same client rather than opening a nested `$transaction`.
  */
+/**
+ * User-deletion selector validation: requires an exact single case-sensitive
+ * `id` equality predicate so non-exact selectors (`operator: "ne"`,
+ * `mode: "insensitive"`, extra guard predicates, or `OR` connectors) never
+ * delegate deletion of the wrong account or discard extra guards.
+ */
+function extractExactUserId(where: unknown): string | undefined {
+  if (Array.isArray(where)) {
+    if (where.length !== 1) return undefined;
+    const entry = where[0] as {
+      field?: unknown;
+      value?: unknown;
+      operator?: unknown;
+      mode?: unknown;
+      connector?: unknown;
+    } | null;
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      entry.field !== "id" ||
+      (entry.operator !== undefined && entry.operator !== "eq") ||
+      (entry.mode !== undefined && entry.mode !== "sensitive") ||
+      (entry.connector !== undefined && entry.connector !== "AND") ||
+      typeof entry.value !== "string" ||
+      entry.value.length === 0
+    ) {
+      return undefined;
+    }
+    return entry.value;
+  }
+  if (where && typeof where === "object") {
+    const keys = Object.keys(where);
+    if (keys.length !== 1 || keys[0] !== "id") return undefined;
+    const id = (where as { id?: unknown }).id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  return undefined;
+}
+
 function extractUserId(where: unknown): string | undefined {
   if (Array.isArray(where)) {
     for (const entry of where) {
@@ -468,11 +513,20 @@ function extractAccountCascadeUserId(args: AdapterDeleteManyArgs): string | unde
   return undefined;
 }
 
+class DeferredUserRemovalError extends Error {
+  readonly userId: string;
+  constructor(userId: string) {
+    super("Deferred user removal");
+    this.userId = userId;
+  }
+}
+
 type TransactionState = {
   written: boolean;
   adminChecks: Array<() => void>;
   authorityLocked: boolean;
   activationUserId?: string;
+  admittedResetTokens: Set<string>;
   createdUsers: Set<string>;
   pendingActivations: Set<string>;
 };
@@ -482,6 +536,7 @@ function transactionState(): TransactionState {
     written: false,
     adminChecks: [],
     authorityLocked: false,
+    admittedResetTokens: new Set(),
     createdUsers: new Set(),
     pendingActivations: new Set(),
   };
@@ -631,37 +686,48 @@ function bindBootstrapPolicy<T extends AdapterLike>(
       ? startTransaction((tx) => write(tx, createPrismaAdapter(tx, options)))
       : write(txClient, inner);
   };
-  // Better Auth spends a password-reset token with `consumeOne` (by id) as the
-  // first write of the transaction that then sets the password. Whether that
-  // spend is allowed, the email verification it proves and the deletion of
-  // the user's other links are decided there, under the per-user setup lock
-  // and the authority lock held to commit (password-reset-links.ts
-  // `admitResetSpend`).
+  // Better Auth spends a password-reset token with `consumeOne` (by id) — and
+  // in 1.7.29+, a preceding `deleteMany` clearing older duplicate rows for the
+  // same `reset-password:<token>` identifier — as the first writes of the
+  // transaction that then sets the password. Whether that spend is allowed, the
+  // email verification it proves and the deletion of the user's other links are
+  // decided once, before any write, under the per-user setup lock and the
+  // authority lock held to commit (reset-link-rules.ts `admitResetSpend`).
+  const admitResetRow = async (
+    tx: BootstrapPrismaTx,
+    row: { identifier?: unknown; value?: unknown } | null,
+    state?: TransactionState,
+  ) => {
+    const identifier = typeof row?.identifier === "string" ? row.identifier : "";
+    if (!identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)) return;
+    // Fails closed: a reset spend is never consumed without the check.
+    if (!hasResetSpendDelegates(tx)) {
+      throw new Error("reset token consumption needs the Prisma verification delegate");
+    }
+    const token = identifier.slice(RESET_PASSWORD_IDENTIFIER_PREFIX.length);
+    if (state?.admittedResetTokens.has(token)) return;
+    if (state?.authorityLocked) {
+      throw new Error("Reset cannot acquire setup after authority");
+    }
+    const admitted = await admitResetSpend(tx, token);
+    if (state) {
+      state.admittedResetTokens.add(token);
+      if (typeof row?.value === "string") {
+        state.activationUserId = row.value;
+        state.authorityLocked = true;
+      }
+    }
+    if (!admitted) {
+      throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
+    }
+  };
   const consumeVerification = (args: AdapterDeleteArgs) => {
     const run = async (tx: BootstrapPrismaTx, writer: AdapterLike) => {
       const row = (await writer.findOne({ model: args.model, where: args.where })) as {
         identifier?: unknown;
         value?: unknown;
       } | null;
-      const identifier = typeof row?.identifier === "string" ? row.identifier : "";
-      if (identifier.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX)) {
-        // Fails closed: a reset spend is never consumed without the check.
-        if (!hasResetSpendDelegates(tx)) {
-          throw new Error("reset token consumption needs the Prisma verification delegate");
-        }
-        const token = identifier.slice(RESET_PASSWORD_IDENTIFIER_PREFIX.length);
-        if (outgoingState?.authorityLocked) {
-          throw new Error("Reset cannot acquire setup after authority");
-        }
-        const admitted = await admitResetSpend(tx, token);
-        if (outgoingState && typeof row?.value === "string") {
-          outgoingState.activationUserId = row.value;
-          outgoingState.authorityLocked = true;
-        }
-        if (!admitted) {
-          throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
-        }
-      }
+      await admitResetRow(tx, row, outgoingState);
       return writer.consumeOne(args);
     };
     return startTransaction
@@ -741,21 +807,69 @@ function bindBootstrapPolicy<T extends AdapterLike>(
       if (args.model === "session" || args.model === "Session")
         return deleteSession("delete", args);
       if (isUserModel(args.model)) {
-        const userId = extractUserId(args.where);
-        if (userId) {
-          const executor = getAccountRemovalExecutor();
-          if (executor) {
-            await runWithAllowedAccountDeletion("ordinary", () => executor(userId));
-            return { id: userId };
-          }
-          await assertOrdinaryAccountDeletionAllowed(root, userId);
+        const userId = extractExactUserId(args.where);
+        if (!userId) throw new Error("User deletion requires an exact user id");
+        const executor = getAccountRemovalExecutor();
+        if (executor) {
+          if (!startTransaction) throw new DeferredUserRemovalError(userId);
+          await runWithAllowedAccountDeletion("ordinary", () => executor(userId));
+          return { id: userId };
         }
+        await assertOrdinaryAccountDeletionAllowed(root, userId);
       }
       return inner.delete(args);
     },
     deleteMany: async (args: AdapterDeleteManyArgs) => {
       if (args.model === "session" || args.model === "Session")
         return deleteSession("deleteMany", args);
+      if (isUserModel(args.model)) {
+        const userId = extractExactUserId(args.where);
+        if (!userId) throw new Error("User deletion requires an exact user id");
+        const executor = getAccountRemovalExecutor();
+        if (executor) {
+          // Better Auth 1.7.29's internalAdapter.deleteUser deletes sessions,
+          // accounts, and the user inside one adapter.transaction (which holds
+          // lockIdentityAuthority after session deletion). Abort and roll back
+          // the raw cascade so the outer transaction wrapper releases the lock
+          // and runs the full KB account-removal executor atomically.
+          if (!startTransaction) throw new DeferredUserRemovalError(userId);
+          await runWithAllowedAccountDeletion("ordinary", () => executor(userId));
+          return 1;
+        }
+        await assertOrdinaryAccountDeletionAllowed(root, userId);
+      }
+      if (isVerificationModel(args.model) && !startTransaction && Array.isArray(args.where)) {
+        const clauses = args.where as Array<{
+          field?: unknown;
+          value?: unknown;
+          operator?: unknown;
+          mode?: unknown;
+          connector?: unknown;
+        }>;
+        const hasOr = clauses.some((clause) => clause?.connector === "OR");
+        const idClause = hasOr
+          ? undefined
+          : clauses.find(
+              (clause) =>
+                clause?.field === "identifier" &&
+                (!clause.operator || clause.operator === "eq") &&
+                clause.mode !== "insensitive" &&
+                typeof clause.value === "string" &&
+                clause.value.startsWith(RESET_PASSWORD_IDENTIFIER_PREFIX),
+            );
+        if (idClause && typeof idClause.value === "string") {
+          // Better Auth 1.7.29's consumeVerificationValue runs deleteMany to
+          // clear duplicate rows before consumeOne. Admit the reset spend (and
+          // take the setup + authority locks) before any write runs in tx.
+          const [row] = (await inner.findMany({
+            model: args.model,
+            where: [{ field: "identifier", value: idClause.value }],
+            sortBy: { field: "createdAt", direction: "desc" },
+            limit: 1,
+          })) as Array<{ identifier?: unknown; value?: unknown }>;
+          await admitResetRow(txClient, row ?? null, outgoingState);
+        }
+      }
       const cascadeUserId = extractAccountCascadeUserId(args);
       if (cascadeUserId) {
         await assertOrdinaryAccountDeletionAllowed(root, cascadeUserId);
@@ -766,22 +880,33 @@ function bindBootstrapPolicy<T extends AdapterLike>(
       if (!startTransaction) return callback(adapter);
       await persistBootstrapAdoption(root);
       const outgoingState = transactionState();
-      const result = await startTransaction(async (tx) => {
-        const txInner = createPrismaAdapter(tx, options);
-        const result = await callback(
-          bindBootstrapPolicy(txInner, tx, options, root, null, outgoingState),
-        );
-        // The shared authority lock is still held by this transaction, not by
-        // the bookkeeping flag. Settle after any user callback delay, before
-        // its enrollment/role changes and paired tombstones commit together.
-        if (outgoingState.written) {
-          const exec = tx.$executeRawUnsafe?.bind(tx);
-          if (!exec) throw new Error("identity transaction cannot settle MCP lapse");
-          await settleOutgoingTwoFactorMcpGrants((sql, params) => exec(sql, ...params));
+      let result: R;
+      try {
+        result = await startTransaction(async (tx) => {
+          const txInner = createPrismaAdapter(tx, options);
+          const result = await callback(
+            bindBootstrapPolicy(txInner, tx, options, root, null, outgoingState),
+          );
+          // The shared authority lock is still held by this transaction, not by
+          // the bookkeeping flag. Settle after any user callback delay, before
+          // its enrollment/role changes and paired tombstones commit together.
+          if (outgoingState.written) {
+            const exec = tx.$executeRawUnsafe?.bind(tx);
+            if (!exec) throw new Error("identity transaction cannot settle MCP lapse");
+            await settleOutgoingTwoFactorMcpGrants((sql, params) => exec(sql, ...params));
+          }
+          for (const check of outgoingState.adminChecks) check();
+          return result;
+        });
+      } catch (error) {
+        if (error instanceof DeferredUserRemovalError) {
+          const executor = getAccountRemovalExecutor();
+          if (!executor) throw error;
+          await runWithAllowedAccountDeletion("ordinary", () => executor(error.userId));
+          return undefined as R;
         }
-        for (const check of outgoingState.adminChecks) check();
-        return result;
-      });
+        throw error;
+      }
       await sweepPendingActivations(outgoingState);
       return result;
     },

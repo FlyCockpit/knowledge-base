@@ -73,14 +73,31 @@ export async function drainVerificationMail(timeoutMs: number): Promise<number> 
  * the request (at most `MAX_DETACHED_VERIFICATION_MAILS` at once), so the
  * response is the same whatever SMTP does; a failure is logged and the account
  * stays, and the mail is re-sent on the next sign-in or from the verify-email
- * page. A rollback queues nothing. Outside a transaction (the re-send endpoint,
- * sign-in) the send is awaited as before.
+ * page. A rollback queues nothing.
+ *
+ * Starting in Better Auth 1.7.29, `/sign-up/email` itself queues
+ * `sendVerificationEmail` inside an after-transaction hook (so `inTransaction()`
+ * is already false when the callback runs, yet Better Auth still awaits the
+ * hook before answering the request). Callers pass `{ detach: true }` when the
+ * current request created a user so sign-up mail still detaches after commit.
+ * Outside a transaction without `detach` (the re-send endpoint, sign-in) the
+ * send is awaited as before.
  *
  * Not the durable job outbox: the link is a JWT signed with the server-only
  * BETTER_AUTH_SECRET, which the worker does not hold, and storing a signed link
  * in Postgres would put a live credential in every backup.
  */
-export async function sendVerificationMailAfterCommit(send: () => Promise<void>): Promise<void> {
-  if (!(await inTransaction())) return send();
-  await queueAfterTransactionHook(async () => startDetached(send));
+export async function sendVerificationMailAfterCommit(
+  send: () => Promise<void>,
+  opts?: { detach?: boolean },
+): Promise<void> {
+  if (await inTransaction()) {
+    await queueAfterTransactionHook(async () => startDetached(send));
+    return;
+  }
+  if (opts?.detach) {
+    startDetached(send);
+    return;
+  }
+  return send();
 }

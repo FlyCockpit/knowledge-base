@@ -6,7 +6,11 @@ import {
   withLockSlot,
 } from "@knowledge-base/db/lock-slots";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OWNED_ACTIVE_KB_BLOCK_MESSAGE } from "./account-deletion-policy";
+import {
+  OWNED_ACTIVE_KB_BLOCK_MESSAGE,
+  registerAccountRemovalExecutor,
+  resetAccountRemovalExecutorForTests,
+} from "./account-deletion-policy";
 import {
   adoptExistingUsers,
   BOOTSTRAP_STATE_ID,
@@ -60,6 +64,12 @@ vi.mock("better-auth/adapters/prisma", () => ({
       insertUser: (data: Record<string, unknown>) => Promise<unknown>;
       insertAccount?: (data: Record<string, unknown>) => Promise<unknown>;
       findRow?: (args: { model: string; where: unknown }) => Promise<unknown>;
+      findManyRows?: (args: {
+        model: string;
+        where?: unknown;
+        sortBy?: { field: string; direction: "asc" | "desc" };
+        limit?: number;
+      }) => Promise<unknown[]>;
       consumeRow?: (args: { model: string; where: unknown }) => Promise<unknown>;
       deleteUser?: (args: { model: string; where: unknown }) => Promise<unknown>;
       deleteManyRows?: (args: { model: string; where: unknown }) => Promise<unknown>;
@@ -82,6 +92,16 @@ vi.mock("better-auth/adapters/prisma", () => ({
         deleteMany: async (args: { model: string; where: unknown }) =>
           client.deleteManyRows?.(args) ?? { count: 0 },
         findOne: async (args: { model: string; where: unknown }) => client.findRow?.(args) ?? null,
+        findMany: async (args: {
+          model: string;
+          where?: unknown;
+          sortBy?: { field: string; direction: "asc" | "desc" };
+          limit?: number;
+        }) => {
+          if (client.findManyRows) return client.findManyRows(args);
+          const row = await client.findRow?.({ model: args.model, where: args.where });
+          return row ? [row] : [];
+        },
         consumeOne: async (args: { model: string; where: unknown }) =>
           client.consumeRow?.(args) ?? null,
         update: async (args: { model: string; where: unknown; update: unknown }) =>
@@ -1234,7 +1254,11 @@ describe("reset consume transaction and password-write slot integration", () => 
           return { count: 1 };
         },
       },
-      findRow: async () => (state.link ? { identifier } : null),
+      findRow: async () => (state.link ? { identifier, value: "u1" } : null),
+      deleteManyRows: async ({ model }: { model: string }) => {
+        if (model === "verification") steps.push("dedupe-reset");
+        return { count: 1 };
+      },
       consumeRow: async () => {
         steps.push("consume");
         state.link = false;
@@ -1342,6 +1366,389 @@ describe("reset consume transaction and password-write slot integration", () => 
     ).rejects.toThrow("Reset cannot acquire setup after authority");
     expect(f.steps).not.toContain("setup");
     expect(f.state().link).toBe(true);
+  });
+
+  it("Better Auth 1.7.29 deleteMany before consumeOne admits once under setup then authority", async () => {
+    const f = resetPrisma();
+    await f.adapter.transaction(async (tx) => {
+      await tx.deleteMany({
+        model: "verification",
+        where: [
+          { field: "identifier", value: "reset-password:spend-token" },
+          { field: "id", operator: "ne", value: "v1" },
+        ],
+      });
+      await tx.consumeOne({ model: "verification", where: [{ field: "id", value: "v1" }] });
+      await tx.update({ model: "account", where: [], update: { password: "new" } });
+    });
+    expect(f.steps).toEqual([
+      "begin",
+      "commit",
+      "begin",
+      "setup",
+      "authority",
+      "retire-sibling",
+      "spend-proof",
+      "verify",
+      "dedupe-reset",
+      "consume",
+      "password",
+      "commit",
+    ]);
+    expect(f.state()).toEqual({
+      link: false,
+      sibling: false,
+      proof: false,
+      verified: true,
+      password: "new",
+    });
+  });
+
+  it("Better Auth 1.7.29 deleteMany refuses an unproved link for an active account before deleting duplicates", async () => {
+    const f = resetPrisma({ proved: false, active: true });
+    await expect(
+      f.adapter.transaction(async (tx) => {
+        await tx.deleteMany({
+          model: "verification",
+          where: [
+            { field: "identifier", value: "reset-password:spend-token" },
+            { field: "id", operator: "ne", value: "v1" },
+          ],
+        });
+      }),
+    ).rejects.toMatchObject({ body: { code: "INVALID_TOKEN" } });
+    expect(f.steps).toEqual(["begin", "commit", "begin", "setup", "authority", "rollback"]);
+    expect(f.state().link).toBe(true);
+  });
+
+  it("Better Auth 1.7.29 duplicate reset rows select newest, reject expired newest, and roll back duplicate deletion on failure", async () => {
+    type Row = {
+      id: string;
+      identifier: string;
+      value: string;
+      createdAt: Date;
+      expiresAt: Date;
+    };
+    const token = "dup-token";
+    const identifier = `reset-password:${token}`;
+    const future = new Date(Date.now() + 60_000);
+    const past = new Date(Date.now() - 60_000);
+
+    function multiRowFixture(initialRows: Row[]) {
+      let rows = initialRows.map((r) => ({ ...r }));
+      let verified = false;
+      let password = "old";
+      let proof = true;
+      const steps: string[] = [];
+      const sortNewest = (list: Row[]) =>
+        [...list].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      const tx = {
+        bootstrapState: { findUnique: async () => ({ completedAt: new Date() }) },
+        $queryRaw: async () => [],
+        $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+          if (sql.join("").includes("pg_advisory_xact_lock")) {
+            steps.push(values[0] === "set-password-link:u1" ? "setup" : "authority");
+          }
+          return 0;
+        },
+        user: {
+          findUnique: async () => ({ emailVerified: verified, accounts: [], sessions: [] }),
+          updateMany: async () => {
+            verified = true;
+            steps.push("verify");
+            return { count: 1 };
+          },
+        },
+        verification: {
+          findFirst: async ({
+            where,
+            orderBy,
+          }: {
+            where: { identifier: string; value?: string; expiresAt?: { gt: Date } };
+            orderBy?: { createdAt: "asc" | "desc" };
+          }) => {
+            if (where.identifier === proofIdentifier(token) && proof) {
+              return proofRow(token, "u1", "ada@example.com", "mailbox", future);
+            }
+            let matches = rows.filter((r) => r.identifier === where.identifier);
+            if (where.value) matches = matches.filter((r) => r.value === where.value);
+            if (where.expiresAt?.gt) {
+              const gt = where.expiresAt.gt.getTime();
+              matches = matches.filter((r) => r.expiresAt.getTime() > gt);
+            }
+            if (orderBy?.createdAt === "desc") matches = sortNewest(matches);
+            return matches[0] ?? null;
+          },
+          deleteMany: async ({ where }: { where: { identifier: string | { not: string } } }) => {
+            if (typeof where.identifier === "string") {
+              proof = false;
+              steps.push("spend-proof");
+            } else {
+              rows = rows.filter((r) => r.identifier === where.identifier.not);
+              steps.push("retire-sibling");
+            }
+            return { count: 1 };
+          },
+        },
+        findManyRows: async ({
+          where,
+          sortBy,
+          limit,
+        }: {
+          where?: Array<{ field: string; value: string }>;
+          sortBy?: { field: string; direction: "asc" | "desc" };
+          limit?: number;
+        }) => {
+          const idFilter = where?.find((c) => c.field === "identifier")?.value;
+          let matches = idFilter ? rows.filter((r) => r.identifier === idFilter) : [...rows];
+          if (sortBy?.field === "createdAt" && sortBy.direction === "desc") {
+            matches = sortNewest(matches);
+          }
+          return limit ? matches.slice(0, limit) : matches;
+        },
+        findRow: async ({ where }: { where: Array<{ field: string; value: string }> }) => {
+          const id = where.find((c) => c.field === "id")?.value;
+          return rows.find((r) => r.id === id) ?? null;
+        },
+        deleteManyRows: async ({
+          where,
+        }: {
+          where: Array<{ field: string; operator?: string; value: string }>;
+        }) => {
+          const idFilter = where.find((c) => c.field === "identifier")?.value;
+          const keepId = where.find((c) => c.field === "id" && c.operator === "ne")?.value;
+          const before = rows.length;
+          rows = rows.filter((r) => !(r.identifier === idFilter && r.id !== keepId));
+          steps.push(`dedupe:${before - rows.length}`);
+          return { count: before - rows.length };
+        },
+        consumeRow: async ({ where }: { where: Array<{ field: string; value: string }> }) => {
+          const id = where.find((c) => c.field === "id")?.value;
+          const idx = rows.findIndex((r) => r.id === id);
+          if (idx === -1) return null;
+          const [found] = rows.splice(idx, 1);
+          if (found!.expiresAt.getTime() <= Date.now()) {
+            rows.push(found!);
+            return null;
+          }
+          steps.push(`consume:${found!.id}`);
+          return found;
+        },
+        updateRow: async () => {
+          password = "new";
+          steps.push("password");
+          return { id: "a1" };
+        },
+      };
+      const adapter = createBootstrapDatabaseAdapter({
+        ...tx,
+        $transaction: async (run: (c: typeof tx) => Promise<unknown>) => {
+          const snapRows = rows.map((r) => ({ ...r }));
+          const snapVerified = verified;
+          const snapPassword = password;
+          const snapProof = proof;
+          try {
+            return await run(tx);
+          } catch (error) {
+            rows = snapRows;
+            verified = snapVerified;
+            password = snapPassword;
+            proof = snapProof;
+            steps.push("rollback");
+            throw error;
+          }
+        },
+      } as never)({} as never);
+      return {
+        adapter,
+        steps,
+        snapshot: () => ({ rows: rows.map((r) => r.id), verified, password, proof }),
+      };
+    }
+
+    // 1. Two valid rows sharing an identifier: newest is selected, older duplicate deleted, both cleared.
+    const ok = multiRowFixture([
+      { id: "old", identifier, value: "u1", createdAt: new Date(1000), expiresAt: future },
+      { id: "new", identifier, value: "u1", createdAt: new Date(2000), expiresAt: future },
+    ]);
+    await ok.adapter.transaction(async (tx) => {
+      await tx.deleteMany({
+        model: "verification",
+        where: [
+          { field: "identifier", value: identifier },
+          { field: "id", operator: "ne", value: "new" },
+        ],
+      });
+      await tx.consumeOne({ model: "verification", where: [{ field: "id", value: "new" }] });
+      await tx.update({ model: "account", where: [], update: { password: "new" } });
+    });
+    expect(ok.steps).toEqual([
+      "setup",
+      "authority",
+      "retire-sibling",
+      "spend-proof",
+      "verify",
+      "dedupe:1",
+      "consume:new",
+      "password",
+    ]);
+    expect(ok.snapshot()).toEqual({ rows: [], verified: true, password: "new", proof: false });
+
+    // 2. Password failure rolls back duplicate deletion, consumption, proof and verification together.
+    const fail = multiRowFixture([
+      { id: "old", identifier, value: "u1", createdAt: new Date(1000), expiresAt: future },
+      { id: "new", identifier, value: "u1", createdAt: new Date(2000), expiresAt: future },
+    ]);
+    await expect(
+      fail.adapter.transaction(async (tx) => {
+        await tx.deleteMany({
+          model: "verification",
+          where: [
+            { field: "identifier", value: identifier },
+            { field: "id", operator: "ne", value: "new" },
+          ],
+        });
+        await tx.consumeOne({ model: "verification", where: [{ field: "id", value: "new" }] });
+        throw new Error("password write boom");
+      }),
+    ).rejects.toThrow("password write boom");
+    expect(fail.snapshot()).toEqual({
+      rows: ["old", "new"],
+      verified: false,
+      password: "old",
+      proof: true,
+    });
+
+    // 3. Expired newest row (with an older unexpired row for another user): newest is selected,
+    // consumeOne returns null, and rollback keeps rows untouched.
+    const expiredNewest = multiRowFixture([
+      { id: "old", identifier, value: "u2", createdAt: new Date(1000), expiresAt: future },
+      { id: "new", identifier, value: "u1", createdAt: new Date(2000), expiresAt: past },
+    ]);
+    await expect(
+      expiredNewest.adapter.transaction(async (tx) => {
+        await tx.deleteMany({
+          model: "verification",
+          where: [
+            { field: "identifier", value: identifier },
+            { field: "id", operator: "ne", value: "new" },
+          ],
+        });
+        const consumed = await tx.consumeOne({
+          model: "verification",
+          where: [{ field: "id", value: "new" }],
+        });
+        if (!consumed) throw new Error("EXPIRED_NEWEST");
+      }),
+    ).rejects.toThrow("EXPIRED_NEWEST");
+    expect(expiredNewest.snapshot().rows).toEqual(["old", "new"]);
+  });
+
+  it("Better Auth 1.7.29 transactional deleteMany on user rolls back raw cascade and delegates to AccountRemovalExecutor", async () => {
+    const events: string[] = [];
+    let authorityHeld = false;
+    let sessionsDeleted = false;
+    let accountsDeleted = false;
+    let rawUserDeleted = false;
+    const tx = {
+      bootstrapState: { findUnique: async () => ({ completedAt: new Date() }) },
+      knowledgeBase: { count: async () => 0 },
+      $queryRaw: async () => [],
+      $executeRaw: async (sql: TemplateStringsArray) => {
+        if (sql.join("").includes("pg_advisory_xact_lock")) {
+          authorityHeld = true;
+          events.push("lock-authority");
+        }
+        return 0;
+      },
+      deleteManyRows: async ({ model }: { model: string }) => {
+        events.push(`raw-delete:${model}`);
+        if (model === "session") sessionsDeleted = true;
+        if (model === "account") accountsDeleted = true;
+        if (model === "user") rawUserDeleted = true;
+        return { count: 1 };
+      },
+    };
+    const adapter = createBootstrapDatabaseAdapter({
+      ...tx,
+      $transaction: async (run: (c: typeof tx) => Promise<unknown>) => {
+        const snapSessions = sessionsDeleted;
+        const snapAccounts = accountsDeleted;
+        try {
+          const out = await run(tx);
+          authorityHeld = false;
+          events.push("tx-commit");
+          return out;
+        } catch (error) {
+          sessionsDeleted = snapSessions;
+          accountsDeleted = snapAccounts;
+          authorityHeld = false;
+          events.push("tx-rollback");
+          throw error;
+        }
+      },
+    } as never)({} as never);
+
+    try {
+      // 1. Registered executor runs AFTER the raw cascade rolls back (no authority deadlock).
+      const executed: string[] = [];
+      registerAccountRemovalExecutor(async (userId) => {
+        expect(authorityHeld).toBe(false);
+        events.push(`executor:${userId}`);
+        executed.push(userId);
+      });
+      await adapter.transaction(async (trx) => {
+        await trx.deleteMany({ model: "session", where: [{ field: "userId", value: "u1" }] });
+        await trx.deleteMany({ model: "account", where: [{ field: "userId", value: "u1" }] });
+        await trx.deleteMany({ model: "user", where: [{ field: "id", value: "u1" }] });
+      });
+      expect(executed).toEqual(["u1"]);
+      expect(rawUserDeleted).toBe(false);
+      expect(events).toEqual([
+        "tx-commit", // persistBootstrapAdoption
+        "lock-authority",
+        "raw-delete:session",
+        "raw-delete:account",
+        "tx-rollback",
+        "executor:u1",
+      ]);
+
+      // 2. When executor refuses (e.g. last active admin), sessions and accounts remain intact.
+      registerAccountRemovalExecutor(async () => {
+        throw new Error("LAST_ACTIVE_ADMIN");
+      });
+      await expect(
+        adapter.transaction(async (trx) => {
+          await trx.deleteMany({ model: "session", where: [{ field: "userId", value: "admin1" }] });
+          await trx.deleteMany({ model: "account", where: [{ field: "userId", value: "admin1" }] });
+          await trx.deleteMany({ model: "user", where: [{ field: "id", value: "admin1" }] });
+        }),
+      ).rejects.toThrow("LAST_ACTIVE_ADMIN");
+      expect(sessionsDeleted).toBe(false);
+      expect(accountsDeleted).toBe(false);
+      expect(rawUserDeleted).toBe(false);
+
+      // 3. Non-exact user selectors fail closed for both delete and deleteMany.
+      for (const badWhere of [
+        [],
+        [{ field: "id", operator: "ne", value: "u1" }],
+        [{ field: "id", mode: "insensitive", value: "u1" }],
+        [{ field: "id", connector: "OR", value: "u1" }],
+        [
+          { field: "id", value: "u1" },
+          { field: "role", value: "user" },
+        ],
+      ]) {
+        await expect(adapter.delete({ model: "user", where: badWhere })).rejects.toThrow(
+          "User deletion requires an exact user id",
+        );
+        await expect(adapter.deleteMany({ model: "user", where: badWhere })).rejects.toThrow(
+          "User deletion requires an exact user id",
+        );
+      }
+    } finally {
+      resetAccountRemovalExecutorForTests();
+    }
   });
 
   it("an outer consumeOne also runs admission in one centrally admitted transaction", async () => {

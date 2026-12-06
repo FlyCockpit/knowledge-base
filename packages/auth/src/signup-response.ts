@@ -20,6 +20,11 @@ export async function markUserCreatedInRequest(): Promise<void> {
   if (await hasRequestState()) await userCreatedInRequest.set(true);
 }
 
+/** True when this auth request created a user row (e.g. `/sign-up/email`). */
+export async function wasUserCreatedInRequest(): Promise<boolean> {
+  return (await hasRequestState()) && (await userCreatedInRequest.get());
+}
+
 const failedToCreateUser = () =>
   APIError.from("UNPROCESSABLE_ENTITY", BASE_ERROR_CODES.FAILED_TO_CREATE_USER);
 
