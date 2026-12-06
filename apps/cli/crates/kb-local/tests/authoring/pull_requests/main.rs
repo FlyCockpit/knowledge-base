@@ -386,40 +386,54 @@ fn child_policy_entry() {
     }
 }
 
-/// Write many blobs in one Git process (`hash-object --stdin-paths`).
-fn bulk_blobs(k: &Kb, contents: &[Vec<u8>]) -> Vec<String> {
-    let dir = k.git.root.join(format!("bulk-{}", contents.len()));
-    std::fs::create_dir_all(&dir).expect("fixture");
-    let mut list = String::new();
-    for (i, bytes) in contents.iter().enumerate() {
-        let path = dir.join(format!("b{i}"));
-        std::fs::write(&path, bytes).expect("fixture");
-        list.push_str(path.to_str().expect("utf8"));
-        list.push('\n');
+/// Build one commit with exactly `files` directly into a pack via
+/// `git fast-import` (no per-file scratch or loose objects).
+fn fast_import_commit(k: &Kb, files: &[(String, Vec<u8>)], parents: &[&str]) -> Sha {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let stamp = 1_700_000_000 + SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut stream = Vec::with_capacity(files.len() * 128 + 256);
+    stream.extend_from_slice(
+        format!(
+            "commit refs/kb-fixture/tmp\nauthor kb <kb@local.invalid> {stamp} +0000\ncommitter kb <kb@local.invalid> {stamp} +0000\ndata 7\nfixture\n"
+        )
+        .as_bytes(),
+    );
+    if let Some((first, rest)) = parents.split_first() {
+        stream.extend_from_slice(format!("from {first}\n").as_bytes());
+        for merge in rest {
+            stream.extend_from_slice(format!("merge {merge}\n").as_bytes());
+        }
+        stream.extend_from_slice(b"deleteall\n");
     }
+    for (path, bytes) in files {
+        stream.extend_from_slice(
+            format!("M 100644 inline {path}\ndata {}\n", bytes.len()).as_bytes(),
+        );
+        stream.extend_from_slice(bytes);
+        stream.push(b'\n');
+    }
+    stream.extend_from_slice(b"done\n");
     let mut child = ChildGuard::new(
         fixture::scratch_git()
             .arg("--git-dir")
             .arg(fixture::git_spelling(&k.git.repo))
-            .args(["hash-object", "-w", "--no-filters", "--stdin-paths"])
+            .args(["fast-import", "--quiet", "--done"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("git"),
+            .expect("git fast-import"),
     );
-    // Feed stdin from a thread: Git answers line by line and would block on
-    // a full stdout pipe while we are still writing.
     let mut stdin = child.stdin.take().expect("stdin");
-    let feeder = std::thread::spawn(move || stdin.write_all(list.as_bytes()).expect("fixture"));
-    let out = child.wait_with_output().expect("git");
+    let feeder = std::thread::spawn(move || {
+        stdin.write_all(&stream).expect("fixture");
+        drop(stdin);
+    });
+    let out = child.wait_with_output().expect("git fast-import");
     feeder.join().expect("feeder");
-    assert!(out.status.success());
-    std::fs::remove_dir_all(&dir).expect("fixture");
-    String::from_utf8(out.stdout)
-        .expect("utf8")
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    assert!(out.status.success(), "fast-import failed");
+    let commit = sha(&k.git.git(&["rev-parse", "refs/kb-fixture/tmp"]));
+    k.git.git(&["update-ref", "-d", "refs/kb-fixture/tmp"]);
+    commit
 }
 
 /// Two documents both sides changed on the same line: a real conflict.

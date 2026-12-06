@@ -539,6 +539,7 @@ impl Store {
                 pending: &[],
                 dream: None,
                 prevalidated: None,
+                fast_forward_from_main: false,
             },
             &[],
             &actor,
@@ -820,6 +821,8 @@ pub(crate) struct MergeSubject<'a> {
     /// `head` with the same policy (pending assets, `main` as base): a
     /// fast-forward merge then needs no second whole-tree walk.
     pub prevalidated: Option<&'a Sha>,
+    /// True when this operation just created `head` with `main` as a direct parent.
+    pub fast_forward_from_main: bool,
 }
 
 impl<'a> MergeSubject<'a> {
@@ -831,6 +834,7 @@ impl<'a> MergeSubject<'a> {
             pending: &row.pending_conflicts,
             dream,
             prevalidated: None,
+            fast_forward_from_main: false,
         }
     }
 }
@@ -877,7 +881,8 @@ impl Store {
         // the same policy needs nothing more: no policy maps, no tree walk.
         if let Some(tree) = subject.prevalidated
             && subject.pending.is_empty()
-            && crate::pr_merge::is_ancestor(repo, main, subject.head)?
+            && (subject.fast_forward_from_main
+                || crate::pr_merge::is_ancestor(repo, main, subject.head)?)
         {
             return Ok((subject.head.clone(), tree.clone(), Vec::new()));
         }
@@ -973,13 +978,20 @@ fn merged_commit(
         return Err(refuse(&mut source, subject.pending)?);
     }
     let mut writer = None;
-    let commit = if crate::pr_merge::is_ancestor(&staged, main, head)? {
+    let base = crate::pr_merge::merge_base(&staged, main, head)?;
+    let commit = if &base == main {
         head.clone()
-    } else if crate::pr_merge::is_ancestor(&staged, head, main)? {
+    } else if &base == head {
         main.clone()
     } else {
-        let merged =
-            crate::pr_merge::merge_proposal_onto_main(&mut source, main, head, false, &[])?;
+        let merged = crate::pr_merge::merge_proposal_onto_main_with_base(
+            &mut source,
+            main,
+            head,
+            Some(base),
+            false,
+            &[],
+        )?;
         if !merged.conflicts.is_empty() {
             let paths: Vec<_> = merged
                 .conflicts

@@ -5,10 +5,6 @@ use super::*;
 // ── Upfront validation: zero effects ───────────────────────────────────────
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "known Windows timing issue: Defender scans every loose object Git writes; follow-up: write fewer loose objects (cheaper tree-batch and pack writes)"
-)]
 fn invalid_32nd_change_has_zero_effects() {
     let kb = new_kb("eighth");
     let owner = kb.store.owner();

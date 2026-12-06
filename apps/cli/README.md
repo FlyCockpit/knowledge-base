@@ -258,10 +258,7 @@ protection, as on Unix.
 
 The native CI matrix runs the drain, hung-Git, ACL and junction tests on
 `windows-latest`; cross-compilation alone does not certify their runtime
-behavior. Five near-limit deadline tests in `kb-local`'s `changes` and
-`pull_requests` suites are ignored on Windows as a known timing issue
-(Defender scans every loose object Git writes); they return once tree batches
-and packs write fewer loose objects.
+behavior.
 
 Optional local CPU embedding models are controlled by the local owner:
 

@@ -449,6 +449,12 @@ impl GitRepo {
             .unwrap_or_else(|| self.git_dir.join("objects"))
     }
 
+    /// Whether this handle writes into a disposable overlay rather than the
+    /// canonical object store.
+    pub(crate) fn is_staged(&self) -> bool {
+        !self.overlays.is_empty()
+    }
+
     /// Refuse a repository whose own files could redirect or reconfigure
     /// Git (see module docs). Runs before every spawn.
     pub fn check_integrity(&self) -> Result<(), GitError> {
@@ -840,6 +846,47 @@ impl GitRepo {
         Ok(hash)
     }
 
+    /// Index an in-memory v2 pack directly into this staged repository's write
+    /// layer (`objects/pack/`), returning the verified pack hash. Does not
+    /// consume canonical pack-installation test probes.
+    pub(crate) fn index_pack_bytes(&self, pack: Vec<u8>) -> Result<String, StoreError> {
+        let mut consumer = self.spawn(self.command(["index-pack", "--stdin"])?, Input::Pipe)?;
+        let mut stdin = consumer
+            .stdin
+            .take()
+            .ok_or_else(|| GitError::Failed("missing stdin".into()))?;
+        let stdout = consumer
+            .stdout
+            .take()
+            .ok_or_else(|| GitError::Failed("missing stdout".into()))?;
+        let consumer = supervise(consumer, self.timeout);
+        let feeder = std::thread::spawn(move || {
+            let written = stdin.write_all(&pack);
+            drop(stdin);
+            written
+        });
+        let mut output = Vec::new();
+        let read = stdout.take(256).read_to_end(&mut output);
+        if read.is_err() {
+            consumer.kill();
+        }
+        let finished = consumer.finish();
+        let fed = feeder
+            .join()
+            .map_err(|_| GitError::Failed("pack feeder panicked".into()))?;
+        let ok = finished?;
+        read.map_err(StoreError::Io)?;
+        fed.map_err(StoreError::Io)?;
+        if !ok {
+            return Err(GitError::Failed("index-pack failed".into()).into());
+        }
+        let text = std::str::from_utf8(&output)
+            .map_err(|_| GitError::Failed("invalid pack name".into()))?;
+        let hash = text.split_whitespace().last().unwrap_or_default();
+        Sha::parse(hash).map_err(|_| GitError::Failed("invalid pack name".into()))?;
+        Ok(hash.to_owned())
+    }
+
     /// The actual supervised installer, also exercised with a truncated pack.
     fn index_pack(&self, input: Input) -> Result<String, GitError> {
         #[cfg(test)]
@@ -1216,7 +1263,19 @@ impl Drop for ObjectReader {
 }
 
 impl ObjectReader {
-    fn abort(&mut self, error: GitError) -> GitError {
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Replace an aborted reader with a fresh `cat-file --batch` session so
+    /// speculative prefetch failures can fall back to exact sequential reads.
+    pub(crate) fn reset(&mut self) -> Result<(), GitError> {
+        let fresh = self.repo.object_reader()?;
+        *self = fresh;
+        Ok(())
+    }
+
+    pub(crate) fn abort(&mut self, error: GitError) -> GitError {
         self.poisoned = true;
         drop(self.stdin.take());
         if let Some(process) = self.process.take() {
@@ -1230,18 +1289,23 @@ impl ObjectReader {
         error
     }
 
-    fn read_header(&mut self, sha: &str) -> Result<(ObjectKind, usize), GitError> {
+    fn write_requests(&mut self, shas: &[&str]) -> Result<(), GitError> {
         let stdin = self
             .stdin
             .as_mut()
             .ok_or_else(|| GitError::Failed("object reader closed".into()))?;
-        let request = format!("{sha}\n");
-        if let Err(error) = stdin
-            .write_all(request.as_bytes())
-            .and_then(|()| stdin.flush())
-        {
-            return Err(error.into());
+        let mut buf = String::with_capacity(shas.len() * 41);
+        for sha in shas {
+            buf.push_str(sha);
+            buf.push('\n');
         }
+        stdin
+            .write_all(buf.as_bytes())
+            .and_then(|()| stdin.flush())?;
+        Ok(())
+    }
+
+    fn parse_header(&mut self, sha: &str) -> Result<(ObjectKind, usize), GitError> {
         let mut header = Vec::with_capacity(64);
         (&mut self.stdout)
             .take(128)
@@ -1274,6 +1338,129 @@ impl ObjectReader {
             }
         };
         Ok((kind, size))
+    }
+
+    fn read_header(&mut self, sha: &str) -> Result<(ObjectKind, usize), GitError> {
+        self.write_requests(&[sha])?;
+        self.parse_header(sha)
+    }
+
+    /// Stream pipelined header-first batch reads (up to 64 SHAs per flush,
+    /// fitting within the 4 KiB Windows pipe buffer without blocking while
+    /// avoiding per-object pipe round trips). Each object is prechecked from
+    /// its header before its body is read and handed to `on_object` in order;
+    /// any failure from `precheck`, I/O, or `on_object` immediately aborts the
+    /// session before the next object in the batch is charged or read.
+    pub(crate) fn read_checked_batch_with<E>(
+        &mut self,
+        shas: &[&str],
+        max_bytes: usize,
+        mut precheck: impl FnMut(usize, &str, ObjectKind, usize) -> Result<(), GitError>,
+        mut on_object: impl FnMut(usize, ObjectKind, Vec<u8>) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<GitError>,
+    {
+        const PIPE_BATCH: usize = 64;
+        if self.poisoned {
+            return Err(GitError::Failed("object reader was aborted".into()).into());
+        }
+        for &sha in shas {
+            if !is_sha(sha) {
+                return Err(GitError::Failed("invalid object name".into()).into());
+            }
+        }
+        enum BatchAbort<E> {
+            Git(GitError, Option<usize>),
+            Caller(E),
+        }
+        for (chunk_idx, chunk) in shas.chunks(PIPE_BATCH).enumerate() {
+            let base = chunk_idx * PIPE_BATCH;
+            let step: Result<(), BatchAbort<E>> = (|| {
+                self.write_requests(chunk)
+                    .map_err(|e| BatchAbort::Git(e, None))?;
+                for (offset, &sha) in chunk.iter().enumerate() {
+                    let index = base + offset;
+                    let (kind, size) = match self.parse_header(sha) {
+                        Ok(value) => value,
+                        Err(GitError::NotFound) => {
+                            return Err(BatchAbort::Git(GitError::NotFound, Some(index)));
+                        }
+                        Err(error) => return Err(BatchAbort::Git(error, None)),
+                    };
+                    precheck(index, sha, kind, size).map_err(|e| BatchAbort::Git(e, None))?;
+                    if size > max_bytes {
+                        return Err(BatchAbort::Git(
+                            GitError::Budget("object exceeds read budget".into()),
+                            None,
+                        ));
+                    }
+                    let mut body = vec![0u8; size + 1];
+                    self.stdout
+                        .read_exact(&mut body)
+                        .map_err(|e| BatchAbort::Git(GitError::Io(e), None))?;
+                    if body.pop() != Some(b'\n') {
+                        return Err(BatchAbort::Git(
+                            GitError::Failed("unterminated cat-file object".into()),
+                            None,
+                        ));
+                    }
+                    on_object(index, kind, body).map_err(BatchAbort::Caller)?;
+                }
+                Ok(())
+            })();
+            if let Err(abort) = step {
+                match abort {
+                    BatchAbort::Git(error, missing_index) => {
+                        let error = self.abort(error);
+                        if matches!(&error, GitError::NotFound)
+                            && let Some(index) = missing_index
+                        {
+                            let name = parse_sha(shas[index].as_bytes())?;
+                            if self.repo.object_type(&name)?.is_some() {
+                                return Err(GitError::Failed(
+                                    "existing object content is unreadable".into(),
+                                )
+                                .into());
+                            }
+                        }
+                        return Err(error.into());
+                    }
+                    BatchAbort::Caller(error) => {
+                        self.poisoned = true;
+                        drop(self.stdin.take());
+                        if let Some(process) = self.process.take() {
+                            process.kill();
+                            if let Err(terminal) = process.finish() {
+                                return Err(terminal.into());
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pipelined header-first batch read returning every object in order.
+    pub(crate) fn read_checked_batch(
+        &mut self,
+        shas: &[&str],
+        max_bytes: usize,
+        precheck: &mut dyn FnMut(&str, ObjectKind, usize) -> Result<(), GitError>,
+    ) -> Result<Vec<(ObjectKind, Vec<u8>)>, GitError> {
+        let mut out = Vec::with_capacity(shas.len());
+        self.read_checked_batch_with(
+            shas,
+            max_bytes,
+            |_, sha, kind, size| precheck(sha, kind, size),
+            |_, kind, body| -> Result<(), GitError> {
+                out.push((kind, body));
+                Ok(())
+            },
+        )?;
+        Ok(out)
     }
 
     /// Header-first read; every failure drains the child and preserves its
@@ -1693,11 +1880,107 @@ mod stdio_publication_tests {
             let db = rusqlite::Connection::open(s.paths().state_db()).expect("fixture");
             let effects:i64=db.query_row("SELECT count(*) FROM operation_intents WHERE phase='FINALIZED' AND idempotency_key=?1",[if create {"boundary-extra-001"} else {"boundary-edit-001"}],|r|r.get(0)).expect("fixture");
             assert_eq!(effects, if stage == Stage::Committing { 1 } else { 0 });
-            // `OwnedRoot` removes the fixture. Not asserted: on Windows a killed
-            // Git reader's real process (behind Git for Windows' launcher) may
-            // keep the repository as its current directory a moment longer.
             drop(db);
             drop(s);
+            std::fs::remove_dir_all(root.parent().expect("fixture")).expect("fixture");
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_read_tests {
+    use super::{GitError, GitRepo, ObjectKind, git_spelling};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    #[test]
+    fn read_checked_batch_streams_chunks_and_aborts_precisely() {
+        let dir = std::env::temp_dir().join(format!(
+            "kb-batch-read-{}",
+            crate::state::new_uuid_v4().expect("uuid")
+        ));
+        let init = std::process::Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(&dir)
+            .status()
+            .expect("git init");
+        assert!(init.success());
+        let repo = GitRepo::open(&dir).expect("open bare");
+        let mut import = std::process::Command::new("git")
+            .args([
+                "--git-dir",
+                &git_spelling(&dir).to_string_lossy(),
+                "fast-import",
+                "--quiet",
+                "--done",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("fast-import");
+        let mut stdin = import.stdin.take().expect("stdin");
+        let mut shas = Vec::with_capacity(135);
+        for i in 0..135 {
+            let body = format!("blob-body-{i:03}\n");
+            let sha = crate::git_write::git_object_sha(
+                crate::git_write::PackObjectKind::Blob,
+                body.as_bytes(),
+            );
+            shas.push(sha);
+            write!(stdin, "blob\ndata {}\n{body}\n", body.len()).expect("write");
+        }
+        writeln!(stdin, "done").expect("done");
+        drop(stdin);
+        assert!(import.wait().expect("wait").success());
+        let refs: Vec<&str> = shas.iter().map(String::as_str).collect();
+
+        // Multi-chunk (>64) happy path returns every object in order.
+        let mut reader = repo.object_reader().expect("reader");
+        let objects = reader
+            .read_checked_batch(&refs, 1024, &mut |_, _, _| Ok(()))
+            .expect("batch");
+        assert_eq!(objects.len(), 135);
+        for (i, (kind, body)) in objects.iter().enumerate() {
+            assert_eq!(*kind, ObjectKind::Blob);
+            assert_eq!(body, format!("blob-body-{i:03}\n").as_bytes());
+        }
+
+        // Caller abort on item 2 must stop before item 3 is prechecked and
+        // poison subsequent calls on the same reader.
+        let mut prechecked = 0usize;
+        let err = reader.read_checked_batch_with(
+            &refs[..10],
+            1024,
+            |_, _, _, _| {
+                prechecked += 1;
+                Ok(())
+            },
+            |idx, _, _| -> Result<(), GitError> {
+                if idx == 2 {
+                    return Err(GitError::Budget("caller stop".into()));
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(err, Err(GitError::Budget(_))));
+        assert_eq!(prechecked, 3, "must not precheck objects past caller abort");
+        assert!(
+            reader
+                .read_checked_batch(&refs[..1], 1024, &mut |_, _, _| Ok(()))
+                .is_err(),
+            "aborted reader must remain poisoned"
+        );
+        drop(reader);
+
+        // Missing object in the middle of a chunk surfaces NotFound.
+        let mut reader = repo.object_reader().expect("reader");
+        let missing = "0000000000000000000000000000000000000000";
+        let err =
+            reader.read_checked_batch(&[refs[0], missing, refs[1]], 1024, &mut |_, _, _| Ok(()));
+        assert!(matches!(err, Err(GitError::NotFound)));
+
+        drop(reader);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

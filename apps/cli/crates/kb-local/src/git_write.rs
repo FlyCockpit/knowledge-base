@@ -459,41 +459,8 @@ pub(crate) fn plan_rollup(packs: &[PackFile], loose_bytes: u64) -> usize {
     roll.min(CONSOLIDATE_MAX_PACKS)
 }
 
-const PACK_INDEX_HEADER: usize = 8 + 256 * 4;
-
-/// Version-2 SHA-1 index, opened without following links and size checked.
-fn pack_index_file(path: &Path) -> Result<(std::fs::File, usize), StoreError> {
-    use std::io::Read;
-    let corrupt = || StoreError::StorageUnavailable("unreadable pack index".into());
-    let mut file = crate::paths::open_regular_read(path)?;
-    let len = file.metadata().map_err(StoreError::Io)?.len();
-    let mut header = [0u8; PACK_INDEX_HEADER];
-    file.read_exact(&mut header).map_err(|_| corrupt())?;
-    if header[..8] != [0xff, b't', b'O', b'c', 0, 0, 0, 2] {
-        return Err(corrupt());
-    }
-    let count = u32::from_be_bytes(header[8 + 255 * 4..].try_into().map_err(|_| corrupt())?);
-    if (header.len() as u64) + u64::from(count) * 28 + 40 > len {
-        return Err(corrupt());
-    }
-    Ok((file, count as usize))
-}
-
-/// Sorted names, validated before they can authorize retirement.
-fn pack_index_names(path: &Path) -> Result<Vec<[u8; 20]>, StoreError> {
-    use std::io::Read;
-    let (mut file, count) = pack_index_file(path)?;
-    let mut names = vec![[0u8; 20]; count];
-    for name in &mut names {
-        file.read_exact(name).map_err(StoreError::Io)?;
-    }
-    if names.windows(2).any(|w| w[0] >= w[1]) {
-        return Err(StoreError::StorageUnavailable(
-            "unreadable pack index".into(),
-        ));
-    }
-    Ok(names)
-}
+use crate::git_pack::{PACK_INDEX_HEADER, encode_pack, pack_index_names, staged_pack_objects};
+pub(crate) use crate::git_pack::{PackObjectKind, git_object_sha};
 
 fn hex(name: &[u8; 20]) -> String {
     name.iter().map(|b| format!("{b:02x}")).collect()
@@ -1031,15 +998,74 @@ impl<'a> ObjectWriter<'a> {
         self.hash_object("blob", bytes)
     }
 
-    /// Write a raw tree object (canonical entry bytes, sorted by the caller).
-    pub(crate) fn tree_raw(&mut self, bytes: &[u8]) -> Result<String, StoreError> {
-        self.hash_object("tree", bytes)
+    /// Write many objects at once. On a staged repository this streams a single
+    /// Git v2 pack through `git index-pack --stdin` (2 files instead of 2*N
+    /// scratch + loose object files) and verifies every object's Git-computed
+    /// SHA-1 against the expected digest in the resulting pack index.
+    pub(crate) fn write_pack(
+        &mut self,
+        objects: &[(PackObjectKind, &[u8])],
+    ) -> Result<Vec<String>, StoreError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.repo.is_staged() {
+            let mut shas = Vec::with_capacity(objects.len());
+            for &(kind, body) in objects {
+                shas.push(self.hash_object(kind.header_type(), body)?);
+            }
+            return Ok(shas);
+        }
+        let mut expected = Vec::with_capacity(objects.len());
+        let mut unique: Vec<(PackObjectKind, &[u8])> = Vec::with_capacity(objects.len());
+        let mut unique_shas: Vec<String> = Vec::with_capacity(objects.len());
+        let mut seen = std::collections::HashSet::with_capacity(objects.len());
+        for &(kind, body) in objects {
+            let sha = git_object_sha(kind, body);
+            if seen.insert(sha.clone()) {
+                unique.push((kind, body));
+                unique_shas.push(sha.clone());
+            }
+            expected.push(sha);
+        }
+        crate::deadline::OperationDeadline::check()?;
+        let pack = encode_pack(&unique)?;
+        let hash = self.repo.index_pack_bytes(pack)?;
+        let idx = self
+            .repo
+            .write_objects_dir()
+            .join("pack")
+            .join(format!("pack-{hash}.idx"));
+        self.repo.check_managed_path(&idx)?;
+        let indexed = pack_index_names(&idx)?;
+        for sha in &unique_shas {
+            if indexed.binary_search(&object_name(sha)?).is_err() {
+                return Err(failed("index-pack"));
+            }
+        }
+        self.written.extend(unique_shas);
+        Ok(expected)
     }
 
-    /// Write many tree objects whose names the caller computed, in a few
-    /// Git processes (chunks bounded for any command-line limit), never one
-    /// per tree; every returned name is checked against the computed one.
+    /// Write many tree objects whose names the caller computed, in one pack on
+    /// a staged repository or in chunked Git processes on a canonical store;
+    /// every returned name is checked against the computed one.
     pub(crate) fn trees_batch(&mut self, trees: &[(String, Vec<u8>)]) -> Result<(), StoreError> {
+        if trees.is_empty() {
+            return Ok(());
+        }
+        if self.repo.is_staged() {
+            let objects: Vec<(PackObjectKind, &[u8])> = trees
+                .iter()
+                .map(|(_, body)| (PackObjectKind::Tree, body.as_slice()))
+                .collect();
+            let got = self.write_pack(&objects)?;
+            if got.len() != trees.len() || got.iter().zip(trees).any(|(got, (want, _))| got != want)
+            {
+                return Err(failed("index-pack"));
+            }
+            return Ok(());
+        }
         const CHUNK: usize = 512;
         for chunk in trees.chunks(CHUNK) {
             crate::deadline::OperationDeadline::check()?;
@@ -1107,15 +1133,21 @@ impl<'a> ObjectWriter<'a> {
         if !ok {
             return Err(failed("rev-list"));
         }
+        let staged_packed = staged_pack_objects(self.repo, &staging)?;
         let mut promoted = Vec::new();
         for line in String::from_utf8_lossy(&out).lines() {
             let sha = line.split(' ').next().unwrap_or_default();
             if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(failed("rev-list"));
             }
-            // Only what this plan wrote; everything else is canonical already.
-            let (fan, rest) = sha.split_at(2);
-            if staging.join(fan).join(rest).exists() {
+            // Only what this plan wrote (either packed or loose in staging);
+            // everything else is canonical already.
+            let in_staged_pack =
+                !staged_packed.is_empty() && staged_packed.contains(&object_name(sha)?);
+            if in_staged_pack || {
+                let (fan, rest) = sha.split_at(2);
+                staging.join(fan).join(rest).exists()
+            } {
                 promoted.push(sha.to_owned());
             }
         }
@@ -1220,6 +1252,9 @@ enum Node {
     },
 }
 
+/// Modified `(sha, raw_tree_body)` entries collected by [`TreeEdit::collect_trees`].
+pub(crate) type TreeBatch = Vec<(String, Vec<u8>)>;
+
 /// A mutable view of a commit tree; unchanged subtrees keep their object.
 pub(crate) struct TreeEdit {
     root: Node,
@@ -1291,6 +1326,15 @@ impl TreeEdit {
     /// Blob identities of the loaded revision, before any edits to this view.
     pub(crate) fn original_blobs(&self) -> &std::collections::HashMap<String, String> {
         &self.original_blobs
+    }
+
+    /// Root tree SHA of the loaded revision, if this view was loaded from a
+    /// commit and has not yet been mutated at the root.
+    pub(crate) fn root_sha(&self) -> Option<&str> {
+        match &self.root {
+            Node::Dir { sha, .. } => sha.as_deref(),
+            Node::Blob(_) => None,
+        }
     }
 
     /// Children of the directory at `segments`; `dirty` invalidates the
@@ -1367,13 +1411,19 @@ impl TreeEdit {
         Ok(())
     }
 
-    /// Write every modified directory; returns the root tree. Names are
-    /// computed bottom-up here and every new tree is written in a few batched
-    /// Git processes (a tree per modified directory would be one process per
-    /// directory, too slow for deep valid trees).
-    pub(crate) fn write(&self, writer: &mut ObjectWriter<'_>) -> Result<String, StoreError> {
+    /// Collect every modified directory's `(sha, body)` bottom-up without writing
+    /// yet, returning `(root_tree_sha, modified_trees)`.
+    pub(crate) fn collect_trees(&self) -> Result<(String, TreeBatch), StoreError> {
         let mut trees = Vec::new();
         let root = tree_names(&self.root, &mut trees)?;
+        Ok((root, trees))
+    }
+
+    /// Write every modified directory; returns the root tree. Names are
+    /// computed bottom-up here and every new tree is written in one staged pack
+    /// (or batched Git processes on a canonical store).
+    pub(crate) fn write(&self, writer: &mut ObjectWriter<'_>) -> Result<String, StoreError> {
+        let (root, trees) = self.collect_trees()?;
         writer.trees_batch(&trees)?;
         Ok(root)
     }
@@ -1415,10 +1465,7 @@ fn remove(node: &mut Node, segments: &[&str]) -> Result<bool, StoreError> {
 
 /// Git's object name of a tree body.
 fn tree_sha(body: &[u8]) -> String {
-    let mut data = format!("tree {}\0", body.len()).into_bytes();
-    data.extend_from_slice(body);
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &data);
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    git_object_sha(PackObjectKind::Tree, body)
 }
 
 /// The name of `node`, collecting every modified tree's (name, body).

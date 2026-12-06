@@ -47,7 +47,7 @@ pub fn check_kb_path(raw: &str) -> Result<(), PathIssue> {
     if raw.contains('\\') {
         return Err(PathIssue::Backslash);
     }
-    if !raw.nfc().eq(raw.chars()) {
+    if !raw.is_ascii() && !raw.nfc().eq(raw.chars()) {
         return Err(PathIssue::NotNfc);
     }
     if raw.len() > PATH_MAX_BYTES {
@@ -66,19 +66,23 @@ pub fn check_kb_path(raw: &str) -> Result<(), PathIssue> {
         if segment == ".." {
             return Err(PathIssue::DotDot);
         }
-        if segment.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+        if segment.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(PathIssue::Control);
         }
-        if segment.contains('\u{feff}') {
+        if !segment.is_ascii() && segment.contains('\u{feff}') {
             return Err(PathIssue::ByteOrderMark);
         }
-        if is_git_metadata_segment(segment) {
+        let folded = casefold_segment(segment);
+        if is_git_metadata_folded(&folded) {
             return Err(PathIssue::GitReserved);
         }
-        if WINDOWS_RESERVED.contains(&windows_reserved_basename(segment).as_str()) {
+        if WINDOWS_RESERVED.contains(&windows_reserved_basename_folded(&folded)) {
             return Err(PathIssue::WindowsReserved);
         }
-        let stem = if segment.to_ascii_lowercase().ends_with(".md") {
+        let stem = if segment.len() >= 3
+            && segment.is_char_boundary(segment.len() - 3)
+            && segment[segment.len() - 3..].eq_ignore_ascii_case(".md")
+        {
             &segment[..segment.len() - 3]
         } else {
             segment
@@ -96,6 +100,9 @@ pub fn check_kb_path(raw: &str) -> Result<(), PathIssue> {
 
 /// Case-fold collision key for a whole path (per-segment full case fold).
 pub fn casefold_path_key(path: &str) -> String {
+    if path.is_ascii() {
+        return path.to_ascii_lowercase();
+    }
     path.split('/')
         .map(casefold_segment)
         .collect::<Vec<_>>()
@@ -105,6 +112,11 @@ pub fn casefold_path_key(path: &str) -> String {
 /// NFKC, full Unicode case fold (CaseFolding.txt C+F exceptions, lowercase
 /// elsewhere), then NFKC again — identical to the TypeScript key.
 fn casefold_segment(segment: &str) -> String {
+    // Every ASCII byte is already NFKC and absent from CASEFOLD_EXPANSIONS
+    // (whose minimum entry is U+00B5), and ASCII lowercasing stays ASCII/NFKC.
+    if segment.is_ascii() {
+        return segment.to_ascii_lowercase();
+    }
     let mut folded = String::with_capacity(segment.len());
     for ch in segment.nfkc() {
         match CASEFOLD_EXPANSIONS.binary_search_by_key(&(ch as u32), |(cp, _)| *cp) {
@@ -115,15 +127,20 @@ fn casefold_segment(segment: &str) -> String {
     folded.nfkc().collect()
 }
 
-fn is_git_metadata_segment(segment: &str) -> bool {
-    let folded: String = casefold_segment(segment)
+fn is_git_metadata_folded(folded: &str) -> bool {
+    if folded.is_ascii() {
+        let head = folded.split(':').next().unwrap_or_default();
+        let basename = head.trim_end_matches([' ', '.']);
+        return basename == ".git" || basename == "git~1";
+    }
+    let cleaned: String = folded
         .chars()
         .filter(|c| {
             !matches!(*c as u32,
                 0x200c..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f | 0xfeff)
         })
         .collect();
-    let head = folded.split(':').next().unwrap_or_default();
+    let head = cleaned.split(':').next().unwrap_or_default();
     let basename = head.trim_end_matches([' ', '.']);
     basename == ".git" || basename == "git~1"
 }
@@ -143,15 +160,13 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
-fn windows_reserved_basename(segment: &str) -> String {
-    let folded = casefold_segment(segment);
+fn windows_reserved_basename_folded(folded: &str) -> &str {
     let without_trailing = folded.trim_end_matches(|c| c == '.' || is_js_space(c));
     let base = match without_trailing.find('.') {
         Some(dot) => &without_trailing[..dot],
         None => without_trailing,
     };
     base.trim_end_matches(|c| c == '.' || is_js_space(c))
-        .to_owned()
 }
 
 /// Copy of `CASEFOLD_EXPANSIONS` in `packages/api/src/lib/kb/paths.ts`,

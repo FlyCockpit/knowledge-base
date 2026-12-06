@@ -143,6 +143,7 @@ pub mod fingerprint;
 pub mod generation_build;
 pub mod generation_maintenance;
 pub mod generations;
+mod git_pack;
 pub mod git_read;
 pub mod git_source;
 pub mod git_tree;

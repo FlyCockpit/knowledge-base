@@ -20,7 +20,7 @@ use kb_client::{casefold_path_key, check_kb_path};
 use crate::markdown::{parse_markdown, sealed_references_in, validate_markdown_bytes};
 use crate::{
     git_read::{GitError, GitRepo, ObjectKind, ObjectReader},
-    git_tree::{EntryKind, IncomingBudget, WalkBudget, walk_tree},
+    git_tree::{EntryKind, IncomingBudget, TreeEntry, WalkBudget, walk_tree},
 };
 
 /// Tree budgets (`KB_TREE_LIMITS` in `packages/api/src/lib/kb/limits.ts`).
@@ -415,185 +415,225 @@ fn validate_tree_with(
         &mut WalkBudget::new(TREE_LIMITS.max_entries),
         incoming,
     )?;
+    const BLOB_BATCH_SIZE: usize = 64;
     let mut paths = PathRegistry::default();
     let mut document_ids: HashMap<String, String> = HashMap::new();
     let mut sealed: Vec<SealedOccurrence> = Vec::new();
     let mut manifest: Option<Vec<u8>> = None;
     let (mut has_gitignore, mut has_manifest, mut has_index) = (false, false, false);
     let (mut files, mut tree_bytes) = (0usize, 0usize);
+    let mut pending: Vec<&TreeEntry> = Vec::with_capacity(BLOB_BATCH_SIZE);
+    let mut flush_blobs = |reader: &mut ObjectReader,
+                           incoming: &mut IncomingBudget,
+                           pending: &mut Vec<&TreeEntry>|
+     -> Result<(), TreeError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let shas: Vec<&str> = pending.iter().map(|entry| entry.sha.as_str()).collect();
+        // Size from the object header, then the shared incoming charge,
+        // both before any content byte is read; each blob is validated and
+        // dropped before the next object in the batch is charged.
+        reader.read_checked_batch_with(
+            &shas,
+            usize::MAX,
+            |_, sha, _, size| {
+                if size > TREE_LIMITS.max_markdown_bytes {
+                    return Err(GitError::Budget("markdown exceeds size budget".into()));
+                }
+                incoming.charge(sha, size)
+            },
+            |idx, object_kind, blob| -> Result<(), TreeError> {
+                let entry = pending[idx];
+                let path = entry.path.as_str();
+                if object_kind != ObjectKind::Blob {
+                    return Err(violation(
+                        TreeCode::Path,
+                        "tree entry does not name a blob",
+                        Some(path),
+                    ));
+                }
+                tree_bytes += blob.len();
+                if tree_bytes > TREE_LIMITS.max_tree_bytes {
+                    return Err(violation(
+                        TreeCode::Budget,
+                        "tree exceeds byte budget",
+                        None,
+                    ));
+                }
+                if path == ".gitignore" {
+                    if blob != MANAGED_GITIGNORE {
+                        return Err(violation(
+                            TreeCode::FileKind,
+                            "gitignore content is not the managed template",
+                            Some(path),
+                        ));
+                    }
+                    return Ok(());
+                }
+                if path == MANIFEST_PATH {
+                    manifest = Some(blob);
+                    return Ok(());
+                }
+                let text = validate_markdown_bytes(&blob).map_err(|issue| {
+                    violation_because(
+                        TreeCode::Markdown,
+                        issue.message,
+                        Some(path),
+                        issue.code.reason(),
+                    )
+                })?;
+                if is_lfs_pointer(&blob) {
+                    return Err(violation(
+                        TreeCode::Markdown,
+                        "git LFS pointers are not supported",
+                        Some(path),
+                    ));
+                }
+                let parsed = parse_markdown(&blob).map_err(|issue| {
+                    violation_because(
+                        TreeCode::Markdown,
+                        issue.message,
+                        Some(path),
+                        issue.code.reason(),
+                    )
+                })?;
+                if let Some(id) = &parsed.document_id {
+                    if document_ids.contains_key(id) {
+                        return Err(violation(
+                            TreeCode::DocumentId,
+                            "duplicate document id",
+                            Some(path),
+                        ));
+                    }
+                    document_ids.insert(id.clone(), path.to_owned());
+                }
+                let mut seen_refs = std::collections::HashSet::new();
+                for reference in sealed_references_in(&parsed, text) {
+                    if seen_refs.insert(reference.clone()) {
+                        sealed.push(SealedOccurrence {
+                            reference,
+                            path: path.to_owned(),
+                            blob: entry.sha.clone(),
+                        });
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        pending.clear();
+        Ok(())
+    };
     for entry in &entries {
         let path = entry.path.as_str();
-        if entry.kind == EntryKind::Commit {
-            return Err(violation(
-                TreeCode::Type,
-                "gitlink (submodule) entries are not allowed",
-                Some(path),
-            ));
-        }
-        if check_kb_path(path).is_err() {
-            return Err(violation(
-                TreeCode::Path,
-                "path is not a valid kb path",
-                Some(path),
-            ));
-        }
-        if path.split('/').count() > TREE_LIMITS.max_tree_depth {
-            return Err(violation(
-                TreeCode::Path,
-                "path exceeds depth budget",
-                Some(path),
-            ));
-        }
-        let kind = if entry.kind == EntryKind::Tree {
-            PathKind::Dir
-        } else {
-            PathKind::File
-        };
-        // The raw tree walk emits every directory before its descendants.
-        // Re-registering every ancestor here case-folds deep paths quadratically.
-        paths
-            .register(path, kind)
-            .map_err(|m| violation(TreeCode::Path, m, Some(path)))?;
-        if entry.kind == EntryKind::Tree {
-            if entry.mode != "040000" {
-                return Err(violation(
+        let meta_error: Option<TreeError> = (|| {
+            if entry.kind == EntryKind::Commit {
+                return Some(violation(
+                    TreeCode::Type,
+                    "gitlink (submodule) entries are not allowed",
+                    Some(path),
+                ));
+            }
+            if check_kb_path(path).is_err() {
+                return Some(violation(
+                    TreeCode::Path,
+                    "path is not a valid kb path",
+                    Some(path),
+                ));
+            }
+            if path.split('/').count() > TREE_LIMITS.max_tree_depth {
+                return Some(violation(
+                    TreeCode::Path,
+                    "path exceeds depth budget",
+                    Some(path),
+                ));
+            }
+            let kind = if entry.kind == EntryKind::Tree {
+                PathKind::Dir
+            } else {
+                PathKind::File
+            };
+            // The raw tree walk emits every directory before its descendants.
+            // Re-registering every ancestor here case-folds deep paths quadratically.
+            if let Err(m) = paths.register(path, kind) {
+                return Some(violation(TreeCode::Path, m, Some(path)));
+            }
+            if entry.kind == EntryKind::Tree {
+                if entry.mode != "040000" {
+                    return Some(violation(
+                        TreeCode::Mode,
+                        "unsupported directory mode",
+                        Some(path),
+                    ));
+                }
+                if path == ".gitignore" || path == MANIFEST_PATH {
+                    return Some(violation(
+                        TreeCode::FileKind,
+                        "reserved root file must be a regular file",
+                        Some(path),
+                    ));
+                }
+                if path.starts_with(".assets/") {
+                    return Some(violation(
+                        TreeCode::FileKind,
+                        "only manifest.json is allowed under .assets",
+                        Some(path),
+                    ));
+                }
+                return None;
+            }
+            if entry.mode != "100644" {
+                return Some(violation(
                     TreeCode::Mode,
-                    "unsupported directory mode",
+                    "unsupported file mode",
                     Some(path),
                 ));
             }
-            if path == ".gitignore" || path == MANIFEST_PATH {
-                return Err(violation(
-                    TreeCode::FileKind,
-                    "reserved root file must be a regular file",
-                    Some(path),
-                ));
-            }
-            if path.starts_with(".assets/") {
-                return Err(violation(
+            if path.starts_with(".assets/") && path != MANIFEST_PATH {
+                return Some(violation(
                     TreeCode::FileKind,
                     "only manifest.json is allowed under .assets",
                     Some(path),
                 ));
             }
-            continue;
-        }
-        if entry.mode != "100644" {
-            return Err(violation(
-                TreeCode::Mode,
-                "unsupported file mode",
-                Some(path),
-            ));
-        }
-        if path.starts_with(".assets/") && path != MANIFEST_PATH {
-            return Err(violation(
-                TreeCode::FileKind,
-                "only manifest.json is allowed under .assets",
-                Some(path),
-            ));
-        }
-        match path {
-            ".gitignore" => has_gitignore = true,
-            MANIFEST_PATH => has_manifest = true,
-            "index.md" => has_index = true,
-            _ if !is_markdown_path(path) => {
-                return Err(violation(
-                    TreeCode::FileKind,
-                    "only Markdown files are allowed",
-                    Some(path),
+            match path {
+                ".gitignore" => has_gitignore = true,
+                MANIFEST_PATH => has_manifest = true,
+                "index.md" => has_index = true,
+                _ if !is_markdown_path(path) => {
+                    return Some(violation(
+                        TreeCode::FileKind,
+                        "only Markdown files are allowed",
+                        Some(path),
+                    ));
+                }
+                _ => {}
+            }
+            files += 1;
+            if files > TREE_LIMITS.max_files {
+                return Some(violation(
+                    TreeCode::Budget,
+                    "tree exceeds file budget",
+                    None,
                 ));
             }
-            _ => {}
+            None
+        })();
+        if let Some(error) = meta_error {
+            // Validate every earlier queued blob first so error precedence and
+            // incoming-budget charges stay identical to sequential traversal.
+            flush_blobs(reader, incoming, &mut pending)?;
+            return Err(error);
         }
-        files += 1;
-        if files > TREE_LIMITS.max_files {
-            return Err(violation(
-                TreeCode::Budget,
-                "tree exceeds file budget",
-                None,
-            ));
-        }
-        // Size from the object header, then the shared incoming charge,
-        // both before any content byte is read.
-        let (object_kind, blob) = reader.read_checked(&entry.sha, usize::MAX, &mut |_, size| {
-            if size > TREE_LIMITS.max_markdown_bytes {
-                return Err(GitError::Budget("markdown exceeds size budget".into()));
-            }
-            incoming.charge(&entry.sha, size)
-        })?;
-        if object_kind != ObjectKind::Blob {
-            return Err(violation(
-                TreeCode::Path,
-                "tree entry does not name a blob",
-                Some(path),
-            ));
-        }
-        tree_bytes += blob.len();
-        if tree_bytes > TREE_LIMITS.max_tree_bytes {
-            return Err(violation(
-                TreeCode::Budget,
-                "tree exceeds byte budget",
-                None,
-            ));
-        }
-        if path == ".gitignore" {
-            if blob != MANAGED_GITIGNORE {
-                return Err(violation(
-                    TreeCode::FileKind,
-                    "gitignore content is not the managed template",
-                    Some(path),
-                ));
-            }
+        if entry.kind == EntryKind::Tree {
             continue;
         }
-        if path == MANIFEST_PATH {
-            manifest = Some(blob);
-            continue;
-        }
-        let text = validate_markdown_bytes(&blob).map_err(|issue| {
-            violation_because(
-                TreeCode::Markdown,
-                issue.message,
-                Some(path),
-                issue.code.reason(),
-            )
-        })?;
-        if is_lfs_pointer(&blob) {
-            return Err(violation(
-                TreeCode::Markdown,
-                "git LFS pointers are not supported",
-                Some(path),
-            ));
-        }
-        let parsed = parse_markdown(&blob).map_err(|issue| {
-            violation_because(
-                TreeCode::Markdown,
-                issue.message,
-                Some(path),
-                issue.code.reason(),
-            )
-        })?;
-        if let Some(id) = &parsed.document_id {
-            if document_ids.contains_key(id) {
-                return Err(violation(
-                    TreeCode::DocumentId,
-                    "duplicate document id",
-                    Some(path),
-                ));
-            }
-            document_ids.insert(id.clone(), path.to_owned());
-        }
-        let mut seen_refs = std::collections::HashSet::new();
-        for reference in sealed_references_in(&parsed, text) {
-            if seen_refs.insert(reference.clone()) {
-                sealed.push(SealedOccurrence {
-                    reference,
-                    path: path.to_owned(),
-                    blob: entry.sha.clone(),
-                });
-            }
+        pending.push(entry);
+        if pending.len() == BLOB_BATCH_SIZE {
+            flush_blobs(reader, incoming, &mut pending)?;
         }
     }
+    flush_blobs(reader, incoming, &mut pending)?;
     if let Some(bytes) = manifest {
         validate_manifest(&bytes, &paths, commit, policy)?;
     }

@@ -860,6 +860,7 @@ impl Store {
         self.publish(&guard, &publication, observer, &mut |guard| {
             let repo = GitRepo::for_kb(&self.paths, &kb)?;
             let base_tree = TreeEdit::load(&repo, &head)?;
+            let base_root = base_tree.root_sha().map(str::to_owned);
             let mut edit = base_tree;
             let scratch = Scratch::new(&self.paths, &op_id)?;
             let mut writer = ObjectWriter::new(&repo, guard, scratch);
@@ -873,8 +874,7 @@ impl Store {
                 }
             }
             let tree = edit.write(&mut writer)?;
-            let base_info = repo.read_commit(&head)?;
-            if tree == base_info.tree.as_str() {
+            if base_root.as_deref() == Some(tree.as_str()) {
                 return Err(StoreError::InvalidArgument(
                     "the change set is empty".into(),
                 ));

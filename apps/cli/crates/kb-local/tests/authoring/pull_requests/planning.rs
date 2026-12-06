@@ -245,48 +245,15 @@ fn status_reads_and_rejected_plans_leave_canonical_objects_unchanged() {
     assert_eq!(object_set(&k), seeded, "refused edits");
 }
 
-/// A commit of the required files plus `docs` (deep paths) built with one
-/// index: `update-index --index-info` then `write-tree`.
+/// A commit of the required files plus `docs` (deep paths) built directly into
+/// a pack via `git fast-import`.
 fn deep_commit(k: &Kb, docs: &[(String, Vec<u8>)], parents: &[&str]) -> Sha {
     let mut files: Vec<(String, Vec<u8>)> = with_required(&[])
         .into_iter()
         .map(|(p, b)| (p.to_owned(), b.to_vec()))
         .collect();
     files.extend(docs.iter().cloned());
-    let shas = bulk_blobs(k, &files.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>());
-    let index = k.git.root.join(format!("deep-index-{}", files.len()));
-    let _ = std::fs::remove_file(&index);
-    let mut info = String::new();
-    for ((path, _), sha) in files.iter().zip(&shas) {
-        info.push_str(&format!("100644 {sha}\t{path}\n"));
-    }
-    let run = |args: &[&str], input: Option<&str>| -> String {
-        let mut child = ChildGuard::new(
-            fixture::scratch_git()
-                .arg("--git-dir")
-                .arg(fixture::git_spelling(&k.git.repo))
-                .args(args)
-                .env("GIT_INDEX_FILE", &index)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("git"),
-        );
-        let mut stdin = child.stdin.take().expect("stdin");
-        let text = input.unwrap_or("").to_owned();
-        let feeder = std::thread::spawn(move || stdin.write_all(text.as_bytes()).expect("fixture"));
-        let out = child.wait_with_output().expect("git");
-        feeder.join().expect("feeder");
-        assert!(out.status.success());
-        String::from_utf8(out.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
-    };
-    run(&["update-index", "--add", "--index-info"], Some(&info));
-    let tree = run(&["write-tree"], None);
-    std::fs::remove_file(&index).expect("fixture");
-    sha(&k.git.commit(&tree, parents))
+    fast_import_commit(k, &files, parents)
 }
 
 /// A valid tree with thousands of distinct subtrees (320
@@ -295,10 +262,6 @@ fn deep_commit(k: &Kb, docs: &[(String, Vec<u8>)], parents: &[&str]) -> Sha {
 /// main and the reviewed merge — trees are written in batches, not one Git
 /// process per directory. The deadline is not raised.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "known Windows timing issue: Defender scans every loose object Git writes; follow-up: write fewer loose objects (cheaper tree-batch and pack writes)"
-)]
 fn thousands_of_distinct_subtrees_fit_the_pr_deadline() {
     let k = Kb::new("deep-subtrees");
     let owner = k.store.owner();

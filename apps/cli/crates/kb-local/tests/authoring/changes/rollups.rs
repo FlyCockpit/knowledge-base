@@ -110,10 +110,6 @@ fn maintain_now(kb: &Kb) {
 /// that already mapped the old packs keeps resolving every object, and
 /// concurrent kb-local reads stay correct throughout.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "known Windows timing issue: Defender scans every loose object Git writes; follow-up: write fewer loose objects (cheaper tree-batch and pack writes)"
-)]
 fn pack_count_stays_bounded_and_reads_stay_correct_across_rollups() {
     let kb = new_kb("pack-bound");
     // A large unreachable pack at the freeze size (`CONSOLIDATE_FROZEN_BYTES`,
@@ -350,21 +346,22 @@ fn rollup_disk_budget(_: &kb_local::StorePaths, _: &Path) -> Result<u64, StoreEr
 #[test]
 fn rollup_admission_includes_the_count_dense_pack_index_before_scratch() {
     let kb = new_kb("rollup-index-budget");
-    let names = loose_blob_batch(&kb.repo, 52_000);
-    for chunk in names.chunks(6_500) {
+    // Seed 8 packs of 6,500 tiny blobs directly via fast-import (16 pack/idx
+    // files instead of 104,000 temp + loose files).
+    for pack_idx in 0..8usize {
+        let mut stream = String::with_capacity(6_500 * 48);
+        for n in 0..6_500usize {
+            let body = format!("tiny fixture blob {}\n", pack_idx * 6_500 + n);
+            stream.push_str(&format!("blob\ndata {}\n{body}", body.len()));
+        }
+        stream.push_str("done\n");
         git_with_input(
             &kb.repo,
-            &[
-                "pack-objects",
-                "-q",
-                scratch_git::git_spelling(&kb.repo.join("objects/pack/pack"))
-                    .to_str()
-                    .unwrap(),
-            ],
-            format!("{}\n", chunk.join("\n")).as_bytes(),
+            &["fast-import", "--quiet", "--done"],
+            stream.as_bytes(),
         );
     }
-    git(&kb.repo, &["prune-packed", "-q"]);
+    assert_eq!(indexed_pack_count(&kb.repo), 8);
     let before = pack_names(&kb.repo);
     let input_bytes: u64 = before
         .iter()

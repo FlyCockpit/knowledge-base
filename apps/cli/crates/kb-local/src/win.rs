@@ -2,6 +2,7 @@
 //! and named kill-on-close jobs. All other kb-local code denies unsafe.
 #![allow(unsafe_code)] // FFI is confined to this OS boundary; each block is audited.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -18,6 +19,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::*;
@@ -889,30 +891,22 @@ impl DrainJob {
                     "job access control is not private",
                 ));
             }
-            let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // SAFETY: job handle and output struct remain alive for both calls.
-            unsafe {
-                bool_result(QueryInformationJobObject(
-                    job.as_raw_handle(),
-                    JobObjectBasicAccountingInformation,
-                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    size_of_val(&accounting) as u32,
-                    null_mut(),
-                ))?;
-                if accounting.ActiveProcesses == 0 {
-                    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if job_active_processes(&job)? == 0 {
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                // SAFETY: owned job handle and fully initialized limit struct.
+                unsafe {
                     bool_result(SetInformationJobObject(
                         job.as_raw_handle(),
                         JobObjectExtendedLimitInformation,
                         (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                         size_of_val(&limits) as u32,
                     ))?;
-                    return Ok(Some(Self {
-                        job: Some(job),
-                        broker: Mutex::new(None),
-                    }));
                 }
+                return Ok(Some(Self {
+                    job: Some(job),
+                    broker: Mutex::new(None),
+                }));
             }
             drop(job); // Never pin a dead owner's kill-on-close job while waiting.
             Ok(None)
@@ -920,29 +914,8 @@ impl DrainJob {
     }
 
     fn anonymous() -> io::Result<Self> {
-        let descriptor = private_descriptor(false)?;
-        let attrs = attributes(&descriptor);
-        // SAFETY: private non-inheritable job, valid security attributes.
-        let job = unsafe { owned(CreateJobObjectW(&attrs, null()))? };
-        if !check_private_handle(job.as_raw_handle(), SE_KERNEL_OBJECT)? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "job access control is not private",
-            ));
-        }
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: owned job and correctly sized limit struct.
-        unsafe {
-            bool_result(SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                size_of_val(&limits) as u32,
-            ))?;
-        }
         Ok(Self {
-            job: Some(job),
+            job: Some(create_kill_on_close_job()?),
             broker: Mutex::new(None),
         })
     }
@@ -969,6 +942,476 @@ impl DrainJob {
     }
 }
 
+/// Create a private, non-inheritable anonymous job configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+fn create_kill_on_close_job() -> io::Result<OwnedHandle> {
+    let descriptor = private_descriptor(false)?;
+    let attrs = attributes(&descriptor);
+    // SAFETY: private non-inheritable anonymous job, valid security attributes.
+    let job = unsafe { owned(CreateJobObjectW(&attrs, null()))? };
+    if !check_private_handle(job.as_raw_handle(), SE_KERNEL_OBJECT)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "job access control is not private",
+        ));
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: owned job handle and fully initialized limit struct.
+    unsafe {
+        bool_result(SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        ))?;
+    }
+    Ok(job)
+}
+
+fn job_active_processes(job: &OwnedHandle) -> io::Result<u32> {
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: `job` is an owned live job handle and `accounting` is sized and live.
+    unsafe {
+        bool_result(QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            size_of_val(&accounting) as u32,
+            null_mut(),
+        ))?;
+    }
+    Ok(accounting.ActiveProcesses)
+}
+
+// Win32 JOB_OBJECT_MSG_* notifications (winnt.h); no SystemServices feature
+// for three constants.
+const JOB_OBJECT_MSG_NEW_PROCESS: u32 = 6;
+const JOB_OBJECT_MSG_EXIT_PROCESS: u32 = 7;
+const JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS: u32 = 8;
+const IOCP_DRAIN_BATCH: usize = 256;
+
+#[derive(Clone, Debug)]
+enum CoverageError {
+    Os(i32),
+    Other(String),
+}
+
+impl CoverageError {
+    fn from_io(error: io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(code) => Self::Os(code),
+            None => Self::Other(error.to_string()),
+        }
+    }
+
+    fn to_io(&self) -> io::Error {
+        match self {
+            Self::Os(code) => io::Error::from_raw_os_error(*code),
+            Self::Other(message) => io::Error::other(message.clone()),
+        }
+    }
+}
+
+/// A private kill-on-close job for one child and its descendants, nested in
+/// the drain job the child inherits from its broker. Closing `job` terminates
+/// any surviving descendants if `ProcessChild` is dropped without waiting, and
+/// `port` plus `tracked` wait until every process in the tree has exited and
+/// closed its handle table (including CWD handles).
+struct TreeJob {
+    // Drop `job` before `port` so kill-on-close fires while the associated
+    // completion port handle is still open.
+    job: OwnedHandle,
+    port: OwnedHandle,
+    // Process handles (`SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`)
+    // verified via `IsProcessInJob`. `TerminateJobObject` drops
+    // `ActiveProcesses` to 0 before terminated descendants finish closing
+    // their handle tables and signaling their process objects, so `wait_empty`
+    // and `try_wait` must also wait for every tracked handle to signal.
+    tracked: HashMap<u32, OwnedHandle>,
+    // Preserves the first handle-capture or freeze failure so `terminate` can
+    // still kill the job while `wait_empty`/`try_wait` fail closed instead of
+    // reporting complete teardown with incomplete coverage.
+    coverage_error: Option<CoverageError>,
+}
+
+impl TreeJob {
+    fn new() -> io::Result<Self> {
+        let job = create_kill_on_close_job()?;
+        // SAFETY: INVALID_HANDLE_VALUE creates a standalone, non-inheritable
+        // completion port owned exclusively by `TreeJob`.
+        let port = unsafe {
+            owned(CreateIoCompletionPort(
+                INVALID_HANDLE_VALUE,
+                null_mut(),
+                0,
+                1,
+            ))?
+        };
+        let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+            CompletionKey: job.as_raw_handle(),
+            CompletionPort: port.as_raw_handle(),
+        };
+        // SAFETY: both handles are owned and live; `port` is dropped after `job`.
+        unsafe {
+            bool_result(SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectAssociateCompletionPortInformation,
+                (&assoc as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
+                size_of_val(&assoc) as u32,
+            ))?;
+        }
+        Ok(Self {
+            job,
+            port,
+            tracked: HashMap::new(),
+            coverage_error: None,
+        })
+    }
+
+    fn assign(&self, process: &OwnedHandle) -> io::Result<()> {
+        // SAFETY: both handles are owned and live for this synchronous call.
+        unsafe {
+            bool_result(AssignProcessToJobObject(
+                self.job.as_raw_handle(),
+                process.as_raw_handle(),
+            ))
+        }
+    }
+
+    fn record_coverage_error(&mut self, error: io::Error) {
+        if self.coverage_error.is_none() {
+            self.coverage_error = Some(CoverageError::from_io(error));
+        }
+    }
+
+    fn check_coverage(&self) -> io::Result<()> {
+        match &self.coverage_error {
+            Some(error) => Err(error.to_io()),
+            None => Ok(()),
+        }
+    }
+
+    fn freeze_new_processes(&self) -> io::Result<()> {
+        // Setting `ActiveProcessLimit = 1` while keeping `KILL_ON_JOB_CLOSE`
+        // atomically prevents any active member from spawning a new descendant
+        // between `snapshot_job_pids` and `TerminateJobObject`: both
+        // `SetInformationJobObject` and process insertion serialize on the
+        // kernel job lock.
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        // SAFETY: `self.job` is an owned live job handle and `limits` is fully initialized.
+        unsafe {
+            bool_result(SetInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            ))
+        }
+    }
+
+    fn track_pid(&mut self, pid: u32) -> io::Result<()> {
+        if pid == 0 || self.tracked.contains_key(&pid) {
+            return Ok(());
+        }
+        // SAFETY: OpenProcess returns NULL on failure (which sets last error)
+        // or a fresh non-inheritable handle immediately wrapped in OwnedHandle.
+        let raw = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            // SAFETY: reads this thread's Win32 error set by the failed call above.
+            let err = unsafe { GetLastError() };
+            // `ERROR_INVALID_PARAMETER` means the kernel already freed the
+            // process object (all its handles are closed). Any other failure
+            // (such as `ERROR_ACCESS_DENIED`) leaves coverage unproven.
+            if err == ERROR_INVALID_PARAMETER {
+                return Ok(());
+            }
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        let handle = owned(raw)?;
+        let mut in_job = 0;
+        // SAFETY: `handle` and `self.job` are both owned, live handles.
+        // Verifying `IsProcessInJob` prevents waiting on an unrelated process
+        // if Windows reused `pid` after the job member exited.
+        unsafe {
+            bool_result(IsProcessInJob(
+                handle.as_raw_handle(),
+                self.job.as_raw_handle(),
+                &mut in_job,
+            ))?;
+        }
+        if in_job != 0 {
+            // Skip handles whose kernel handle-table teardown is already done.
+            // SAFETY: `handle` is owned and live.
+            match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => {
+                    self.tracked.insert(pid, handle);
+                }
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_job_pids(&mut self) -> io::Result<()> {
+        const MAX_CAPACITY: usize = 65_536;
+        let mut capacity: usize = 64;
+        loop {
+            let list_offset = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+            let total_bytes = list_offset
+                .checked_add(
+                    capacity
+                        .checked_mul(size_of::<usize>())
+                        .ok_or_else(|| io::Error::other("job process list size overflow"))?,
+                )
+                .ok_or_else(|| io::Error::other("job process list size overflow"))?;
+            let words = total_bytes.div_ceil(size_of::<usize>());
+            let mut buf = vec![0usize; words];
+            let mut returned = 0u32;
+            // SAFETY: `self.job` is owned and live; `buf` is usize-aligned and
+            // at least `total_bytes` long for `JOBOBJECT_BASIC_PROCESS_ID_LIST`.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr().cast(),
+                    u32::try_from(total_bytes)
+                        .map_err(|_| io::Error::other("job process list too large"))?,
+                    &mut returned,
+                )
+            };
+            if ok == 0 {
+                // SAFETY: reads this thread's Win32 error set by the failed call above.
+                let err = unsafe { GetLastError() };
+                if err == ERROR_MORE_DATA && capacity < MAX_CAPACITY {
+                    capacity = (capacity * 2).min(MAX_CAPACITY);
+                    continue;
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            // SAFETY: `QueryInformationJobObject` succeeded and populated the
+            // header and `NumberOfProcessIdsInList` entries within `buf`.
+            let list = unsafe { &*buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            let count = (list.NumberOfProcessIdsInList as usize).min(capacity);
+            let first_ptr = std::ptr::addr_of!(list.ProcessIdList) as *const usize;
+            // SAFETY: `list_offset + count * size_of::<usize>() <= total_bytes`
+            // because `count <= capacity`, and `buf` is `usize`-aligned.
+            let pids = unsafe { std::slice::from_raw_parts(first_ptr, count) };
+            let mut first_error = None;
+            for &pid in pids {
+                if let Ok(pid) = u32::try_from(pid)
+                    && let Err(error) = self.track_pid(pid)
+                    && first_error.is_none()
+                {
+                    first_error = Some(error);
+                }
+            }
+            return match first_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
+    }
+
+    fn handle_iocp_msg(&mut self, msg: u32, overlapped: usize) -> io::Result<()> {
+        if matches!(
+            msg,
+            JOB_OBJECT_MSG_NEW_PROCESS
+                | JOB_OBJECT_MSG_EXIT_PROCESS
+                | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS
+        ) && let Ok(pid) = u32::try_from(overlapped)
+        {
+            self.track_pid(pid)?;
+        }
+        Ok(())
+    }
+
+    /// Drains up to `max_packets` already-queued completion packets without
+    /// blocking. Returns `Ok(true)` if the queue became empty, or `Ok(false)`
+    /// if the per-call budget was reached and more packets may remain.
+    fn drain_iocp_nonblocking(&mut self, max_packets: usize) -> io::Result<bool> {
+        let mut first_error = None;
+        for _ in 0..max_packets {
+            let mut msg = 0u32;
+            let mut key = 0usize;
+            let mut overlapped = null_mut();
+            // SAFETY: `self.port` is owned and output pointers are valid for
+            // this synchronous non-blocking poll (timeout 0).
+            let ok = unsafe {
+                GetQueuedCompletionStatus(
+                    self.port.as_raw_handle(),
+                    &mut msg,
+                    &mut key,
+                    &mut overlapped,
+                    0,
+                )
+            };
+            if ok == 0 {
+                // SAFETY: reads this thread's Win32 error set by the failed call above.
+                let err = unsafe { GetLastError() };
+                if err == WAIT_TIMEOUT {
+                    return match first_error {
+                        Some(error) => Err(error),
+                        None => Ok(true),
+                    };
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            if let Err(error) = self.handle_iocp_msg(msg, overlapped as usize)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(false),
+        }
+    }
+
+    /// Reaps every tracked handle that has already signaled exit, keeping
+    /// handle count bounded during long-lived job activity. Returns `Ok(true)`
+    /// when no unsignaled tracked handles remain.
+    fn reap_signaled(&mut self) -> io::Result<bool> {
+        let entries = std::mem::take(&mut self.tracked);
+        let mut remaining = HashMap::with_capacity(entries.len());
+        let mut iter = entries.into_iter();
+        while let Some((pid, handle)) = iter.next() {
+            // SAFETY: `handle` is owned and live.
+            match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => {
+                    remaining.insert(pid, handle);
+                }
+                _ => {
+                    let err = io::Error::last_os_error();
+                    remaining.insert(pid, handle);
+                    remaining.extend(iter);
+                    self.tracked = remaining;
+                    return Err(err);
+                }
+            }
+        }
+        self.tracked = remaining;
+        Ok(self.tracked.is_empty())
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        // Freeze new process creation and snapshot live handles before
+        // TerminateJobObject clears ActiveProcesses and
+        // JobObjectBasicProcessIdList: TerminateJobObject sets ActiveProcesses
+        // to 0 before terminated descendants finish ObKillProcess (closing
+        // file/CWD handles) and signal their process objects. Always proceed
+        // to TerminateJobObject even if pre-capture fails; any failure is
+        // recorded so wait/try_wait refuse to report clean completion.
+        if let Err(error) = self.freeze_new_processes() {
+            self.record_coverage_error(error);
+        }
+        if let Err(error) = self.snapshot_job_pids() {
+            self.record_coverage_error(error);
+        }
+        if let Err(error) = self.drain_iocp_nonblocking(IOCP_DRAIN_BATCH) {
+            self.record_coverage_error(error);
+        }
+        // SAFETY: `self.job` remains owned for this call.
+        unsafe { bool_result(TerminateJobObject(self.job.as_raw_handle(), 1)) }
+    }
+
+    fn active_processes(&self) -> io::Result<u32> {
+        job_active_processes(&self.job)
+    }
+
+    /// Wait until every process assigned to this job (the direct child and
+    /// every descendant) has exited and signaled its process object so every
+    /// file and CWD handle it held is closed. Re-entrant: returns immediately
+    /// when `ActiveProcesses` is already zero and no tracked handles remain.
+    fn wait_empty(&mut self) -> io::Result<()> {
+        const RECHECK_MS: u32 = 50;
+        loop {
+            let drained = match self.drain_iocp_nonblocking(IOCP_DRAIN_BATCH) {
+                Ok(drained) => drained,
+                Err(error) => {
+                    self.record_coverage_error(error);
+                    false
+                }
+            };
+            if self.active_processes()? == 0 {
+                if !drained {
+                    self.reap_signaled()?;
+                    continue;
+                }
+                while let Some((&pid, _)) = self.tracked.iter().next() {
+                    let Some(handle) = self.tracked.remove(&pid) else {
+                        break;
+                    };
+                    // SAFETY: `handle` is owned and verified in `self.job` via
+                    // IsProcessInJob; waiting until WAIT_OBJECT_0 ensures the
+                    // kernel has closed the process's handle table (including
+                    // its CWD handle).
+                    if unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) }
+                        == WAIT_FAILED
+                    {
+                        let err = io::Error::last_os_error();
+                        self.tracked.insert(pid, handle);
+                        return Err(err);
+                    }
+                }
+                let final_drained = match self.drain_iocp_nonblocking(IOCP_DRAIN_BATCH) {
+                    Ok(drained) => drained,
+                    Err(error) => {
+                        self.record_coverage_error(error);
+                        true
+                    }
+                };
+                if final_drained && self.tracked.is_empty() && self.active_processes()? == 0 {
+                    return self.check_coverage();
+                }
+                continue;
+            }
+            if let Err(error) = self.snapshot_job_pids() {
+                self.record_coverage_error(error);
+            }
+            self.reap_signaled()?;
+            if !drained {
+                continue;
+            }
+            let mut msg = 0u32;
+            let mut key = 0usize;
+            let mut overlapped = null_mut();
+            // SAFETY: `self.port` is owned and all output pointers are valid
+            // for this synchronous wait. Job completion notifications are best
+            // effort (Microsoft documents they are not guaranteed), so a finite
+            // timeout ensures we always recheck `ActiveProcesses` as the
+            // authoritative completion condition while waking immediately in
+            // the common case.
+            let ok = unsafe {
+                GetQueuedCompletionStatus(
+                    self.port.as_raw_handle(),
+                    &mut msg,
+                    &mut key,
+                    &mut overlapped,
+                    RECHECK_MS,
+                )
+            };
+            if ok == 0 {
+                // SAFETY: reads this thread's Win32 error set by the failed call above.
+                let err = unsafe { GetLastError() };
+                if err == WAIT_TIMEOUT {
+                    continue;
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            if let Err(error) = self.handle_iocp_msg(msg, overlapped as usize) {
+                self.record_coverage_error(error);
+            }
+        }
+    }
+}
+
 pub enum Input {
     Null,
     Pipe,
@@ -978,10 +1421,11 @@ pub enum Input {
 /// Supervision uses the same operations as std::process::Child. OwnedHandle
 /// supplies thread-safe handle ownership without manually implementing Send.
 pub struct ProcessChild {
+    // Drop `tree` first so dropping an unwaited child triggers kill-on-close
+    // across the child and every descendant (Git for Windows' `cmd\git.exe`
+    // runs `mingw64\bin\git.exe`).
+    tree: TreeJob,
     process: OwnedHandle,
-    // This child and every descendant: `kill` must reach a launcher's real
-    // process (Git for Windows' `cmd\git.exe` runs `mingw64\bin\git.exe`).
-    tree: OwnedHandle,
     id: u32,
     pub stdin: Option<File>,
     pub stdout: Option<File>,
@@ -998,8 +1442,7 @@ impl ProcessChild {
         self.id
     }
     pub fn kill(&mut self) -> io::Result<()> {
-        // SAFETY: the child's own job handle remains owned for this call.
-        unsafe { bool_result(TerminateJobObject(self.tree.as_raw_handle(), 1)) }
+        self.tree.terminate()
     }
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         // SAFETY: process handle remains owned until the exit status is read.
@@ -1007,23 +1450,58 @@ impl ProcessChild {
             if WaitForSingleObject(self.process.as_raw_handle(), INFINITE) == WAIT_FAILED {
                 return Err(io::Error::last_os_error());
             }
-            let mut code = 0;
-            bool_result(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
-            // Successful wait ends this supervisor's ownership. If the guard
-            // is already gone, closing this last copy drains the broker/job.
-            drop(self.shared_job.take());
-            Ok(ExitStatus::from_raw(code))
         }
+        // Wait for every process in the tree job (including a launcher's real
+        // child) to finish exiting and release its file/CWD handles.
+        self.tree.wait_empty()?;
+        self.exit_status()
     }
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         // SAFETY: owned process handle; zero timeout never blocks the mutex
-        // used by the deadline killer. A signaled process can then be waited
-        // immediately using the same status/job-release path as wait().
+        // used by the deadline killer. Report exit only once the direct child,
+        // every process in its tree job, and every tracked descendant handle
+        // have finished handle-table teardown and a bounded IOCP drain has
+        // emptied the queue.
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => self.wait().map(Some),
+            WAIT_OBJECT_0 => {
+                if self.tree.active_processes()? != 0 {
+                    if let Err(error) = self.tree.snapshot_job_pids() {
+                        self.tree.record_coverage_error(error);
+                    }
+                    if let Err(error) = self.tree.drain_iocp_nonblocking(IOCP_DRAIN_BATCH) {
+                        self.tree.record_coverage_error(error);
+                    }
+                    self.tree.reap_signaled()?;
+                    return Ok(None);
+                }
+                let drained = match self.tree.drain_iocp_nonblocking(IOCP_DRAIN_BATCH) {
+                    Ok(drained) => drained,
+                    Err(error) => {
+                        self.tree.record_coverage_error(error);
+                        true
+                    }
+                };
+                let all_signaled = self.tree.reap_signaled()?;
+                if !drained || !all_signaled || self.tree.active_processes()? != 0 {
+                    return Ok(None);
+                }
+                self.tree.check_coverage()?;
+                self.exit_status().map(Some)
+            }
             WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error()),
         }
+    }
+    fn exit_status(&mut self) -> io::Result<ExitStatus> {
+        let mut code = 0;
+        // SAFETY: process handle is owned and already signaled exited.
+        unsafe {
+            bool_result(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
+        }
+        // Successful wait ends this supervisor's ownership. If the guard
+        // is already gone, closing this last copy drains the broker/job.
+        drop(self.shared_job.take());
+        Ok(ExitStatus::from_raw(code))
     }
 }
 
@@ -1257,23 +1735,6 @@ pub(crate) fn spawn_credential(
     spawn_inner(command, Input::Pipe, owner, false)
 }
 
-/// A private job for one child and its descendants, nested in the drain job
-/// the child inherits from its broker (whose kill-on-close and drain still
-/// cover the whole tree). No kill-on-close here: only an explicit kill ends it.
-fn tree_job() -> io::Result<OwnedHandle> {
-    let descriptor = private_descriptor(false)?;
-    let attrs = attributes(&descriptor);
-    // SAFETY: private non-inheritable anonymous job, valid security attributes.
-    let job = unsafe { owned(CreateJobObjectW(&attrs, null()))? };
-    if !check_private_handle(job.as_raw_handle(), SE_KERNEL_OBJECT)? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "job access control is not private",
-        ));
-    }
-    Ok(job)
-}
-
 fn spawn_inner(
     command: &Command,
     input: Input,
@@ -1332,7 +1793,7 @@ fn spawn_inner(
     } else {
         None
     };
-    let tree = tree_job()?;
+    let mut tree = TreeJob::new()?;
     let broker = job.broker()?;
     let input_dup = RemoteHandle::new(child_in.as_raw_handle(), &broker)?;
     let output_dup = RemoteHandle::new(child_out.as_raw_handle(), &broker)?;
@@ -1364,8 +1825,10 @@ fn spawn_inner(
     // PARENT_PROCESS inherits the broker's job before the first instruction.
     // The job handle itself is never inherited. Owner handles never become
     // inheritable, including during a concurrent unrelated std Command spawn.
-    // The child starts suspended and runs only once it is in its own tree job,
-    // so every descendant it creates is in that job too.
+    // CREATE_NO_WINDOW prevents flashing a console window on non-console hosts
+    // while keeping any hidden conhost.exe inside `tree`; the child starts
+    // suspended and runs only once it is in `tree`, so every descendant is
+    // tracked and waited on until its process object signals exit.
     unsafe {
         bool_result(CreateProcessW(
             application.as_ptr(),
@@ -1384,17 +1847,21 @@ fn spawn_inner(
         ))?;
         let thread = owned(process.hThread)?;
         let child = owned(process.hProcess)?;
-        if AssignProcessToJobObject(tree.as_raw_handle(), child.as_raw_handle()) == 0
-            || ResumeThread(thread.as_raw_handle()) == u32::MAX
-        {
-            let error = io::Error::last_os_error();
+        if let Err(error) = tree.assign(&child) {
             TerminateProcess(child.as_raw_handle(), 1);
+            let _ = WaitForSingleObject(child.as_raw_handle(), 5_000);
+            return Err(error);
+        }
+        if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+            let error = io::Error::last_os_error();
+            let _ = tree.terminate();
+            let _ = tree.wait_empty();
             return Err(error);
         }
         drop(thread);
         Ok(ProcessChild {
-            process: child,
             tree,
+            process: child,
             id: process.dwProcessId,
             stdin,
             stdout: Some(stdout),
@@ -1589,6 +2056,122 @@ mod tests {
             .expect("every writer of the pipe was killed")
             .expect("pipe read to end");
         assert!(!child.wait().expect("reaped").success());
+        // Calling wait() again after the job is empty must stay re-entrant.
+        assert!(!child.wait().expect("re-entrant wait").success());
+    }
+
+    /// Killing a Git launcher whose real child holds a directory as its current
+    /// working directory must wait until every process in the tree job exits, so
+    /// an immediate `remove_dir_all` succeeds without ERROR_SHARING_VIOLATION.
+    #[test]
+    fn kill_and_wait_allows_immediate_remove_dir_all() {
+        use std::io::Read;
+        for round in 0..15 {
+            let dir = std::env::temp_dir().join(format!(
+                "kb-win-tree-drain-{}-{round}",
+                crate::state::new_uuid_v4().expect("uuid")
+            ));
+            create_private_dir(&dir).expect("private dir");
+            let mut command = Command::new("git");
+            command
+                .args(["-c", "alias.kb-slow=!ping -n 120 127.0.0.1", "kb-slow"])
+                .current_dir(&dir);
+            for key in ["PATH", "SystemRoot"] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+            let mut child = spawn(&command, Input::Null, None).expect("spawn");
+            let mut stdout = child.stdout.take().expect("stdout");
+            let mut first = [0u8; 16];
+            assert!(stdout.read(&mut first).expect("ping output") > 0);
+            child.kill().expect("kill");
+            assert!(!child.wait().expect("wait").success());
+            assert_eq!(child.tree.active_processes().expect("accounting"), 0);
+            std::fs::remove_dir_all(&dir).expect("immediate remove_dir_all after kill+wait");
+        }
+    }
+
+    /// `try_wait` must not report exit while a descendant in the tree job is
+    /// still alive after the direct child exits; once the tree is killed and
+    /// drained, `try_wait` reports the exit and the CWD directory removes cleanly.
+    #[test]
+    fn try_wait_tracks_descendants_until_tree_job_drains() {
+        let dir = std::env::temp_dir().join(format!(
+            "kb-win-try-wait-{}",
+            crate::state::new_uuid_v4().expect("uuid")
+        ));
+        create_private_dir(&dir).expect("private dir");
+        let mut command = Command::new("git");
+        command
+            .args([
+                "-c",
+                "alias.kb-bg=!ping -n 120 127.0.0.1 </dev/null >/dev/null 2>&1 &",
+                "kb-bg",
+            ])
+            .current_dir(&dir);
+        for key in ["PATH", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = spawn(&command, Input::Null, None).expect("spawn");
+        // Wait for the direct `git.exe` launcher to exit while the background
+        // `ping.exe` descendant lives on inside `child.tree`.
+        // SAFETY: `child.process` is owned for the duration of this test.
+        let waited = unsafe { WaitForSingleObject(child.process.as_raw_handle(), 15_000) };
+        assert_eq!(waited, WAIT_OBJECT_0, "direct launcher exited");
+        assert!(
+            child.tree.active_processes().expect("accounting") > 0,
+            "descendant still active in tree job"
+        );
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "try_wait must stay None while descendants remain"
+        );
+        child.kill().expect("kill");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait after kill") {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tree job did not drain after kill"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(status.success(), "launcher itself exited 0");
+        assert_eq!(child.tree.active_processes().expect("accounting"), 0);
+        std::fs::remove_dir_all(&dir).expect("immediate remove_dir_all after try_wait");
+    }
+
+    /// Dropping an unwaited `ProcessChild` closes its kill-on-close tree job
+    /// and terminates descendants holding the stdout pipe.
+    #[test]
+    fn drop_without_kill_terminates_descendants_on_job_close() {
+        use std::io::Read;
+        let mut command = Command::new("git");
+        command.args(["-c", "alias.kb-slow=!ping -n 120 127.0.0.1", "kb-slow"]);
+        for key in ["PATH", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = spawn(&command, Input::Null, None).expect("spawn");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut first = [0u8; 16];
+        assert!(stdout.read(&mut first).expect("ping output") > 0);
+        drop(child);
+        let (done, drained) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            let _ = done.send(stdout.read_to_end(&mut rest).map(|_| ()));
+        });
+        drained
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("kill-on-close terminated descendants")
+            .expect("pipe read to end");
     }
 
     #[test]

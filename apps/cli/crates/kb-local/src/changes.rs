@@ -610,7 +610,8 @@ impl Store {
             Target::Proposal(row) => (row.source_ref.clone(), Some(row.head_sha.clone())),
             Target::NewProposal(number) => (proposal_ref(*number), None),
         };
-        if git_write::read_ref(&repo, &ref_name)? != expected_old {
+        if !matches!(target, Target::Main) && git_write::read_ref(&repo, &ref_name)? != expected_old
+        {
             self.mark_repair(&kb)?;
             return Err(StoreError::RecoveryRequired(
                 "proposal ref changed outside the store".into(),
@@ -1002,11 +1003,13 @@ impl Store {
             _ => vec![&set.base],
         };
         let (commit, validated_tree) = {
+            let mut blob_bodies: Vec<&[u8]> = Vec::new();
             for edit in &edits {
                 match &edit.bytes {
                     Some(bytes) if edit.kind != EditKind::Delete => {
-                        let blob = writer.blob(bytes)?;
-                        tree.put(&edit.path, blob)?;
+                        let sha = git_write::git_object_sha(git_write::PackObjectKind::Blob, bytes);
+                        blob_bodies.push(bytes.as_slice());
+                        tree.put(&edit.path, sha)?;
                     }
                     // A resolution may delete what the merged tree already lacks.
                     _ if !matches!(tree.lookup(&edit.path), Some(Ok(_)))
@@ -1015,15 +1018,30 @@ impl Store {
                     _ => tree.delete(&edit.path)?,
                 }
             }
-            if !assets.is_empty() {
+            let manifest_bytes = if !assets.is_empty() {
+                let bytes = crate::tree::canonical_manifest_bytes(&entries);
+                let sha = git_write::git_object_sha(git_write::PackObjectKind::Blob, &bytes);
                 let path = KbPath::parse(crate::tree::MANIFEST_PATH)
                     .map_err(|_| manifest::unavailable())?;
-                tree.put(
-                    &path,
-                    writer.blob(&crate::tree::canonical_manifest_bytes(&entries))?,
-                )?;
+                tree.put(&path, sha)?;
+                Some(bytes)
+            } else {
+                None
+            };
+            let (root, trees) = tree.collect_trees()?;
+            let mut pack_objects: Vec<(git_write::PackObjectKind, &[u8])> = Vec::with_capacity(
+                blob_bodies.len() + usize::from(manifest_bytes.is_some()) + trees.len(),
+            );
+            for body in blob_bodies {
+                pack_objects.push((git_write::PackObjectKind::Blob, body));
             }
-            let root = tree.write(&mut writer)?;
+            if let Some(bytes) = manifest_bytes.as_deref() {
+                pack_objects.push((git_write::PackObjectKind::Blob, bytes));
+            }
+            for (_, body) in &trees {
+                pack_objects.push((git_write::PackObjectKind::Tree, body.as_slice()));
+            }
+            writer.write_pack(&pack_objects)?;
             let commit = writer.commit_parents(&root, &parents, &message, epoch_now())?;
             let validated = match validate_commit(
                 &staged,
@@ -1082,6 +1100,7 @@ impl Store {
                         // Validated above against main itself (a move onto
                         // main or a new PR): the same policy, no second walk.
                         prevalidated: (tree_rev == main).then_some(&validated_tree),
+                        fast_forward_from_main: parents.contains(&&main),
                     },
                     &asset_delta.entries(),
                     &actor,

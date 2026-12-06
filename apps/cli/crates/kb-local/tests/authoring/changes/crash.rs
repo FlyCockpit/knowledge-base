@@ -143,10 +143,6 @@ fn crash_before_proposal_ref_move_aborts_without_burning_a_number() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "known Windows timing issue: Defender scans every loose object Git writes; follow-up: write fewer loose objects (cheaper tree-batch and pack writes)"
-)]
 fn two_processes_serialize_proposal_number_allocation() {
     let kb = new_kb("alloc");
     let a = kb.principal(&[Permission::Propose]);
