@@ -205,11 +205,59 @@ app.onError((err, c) => {
   return c.json({ error: "Something didn't work on our end. Try again in a moment." }, 500);
 });
 
+// Per-request Retry-After captured from oRPC TOO_MANY_REQUESTS errors whose
+// data carries `retryAfterSeconds`, so HTTP 429 responses also include the
+// standard Retry-After header alongside the typed error payload. Stored in a
+// mutable box under an enumerable symbol so oRPC's shallow context clone keeps
+// the exact same box reference across interceptors.
+const orpcRetryAfterSlot = Symbol("orpcRetryAfter");
+type OrpcRetryAfterBox = { seconds?: number };
+
+function withRetryAfterSlot<T extends object>(
+  context: T,
+  box: OrpcRetryAfterBox,
+): T & { [orpcRetryAfterSlot]: OrpcRetryAfterBox } {
+  return Object.assign({}, context, { [orpcRetryAfterSlot]: box });
+}
+
+function recordOrpcRetryAfter(error: unknown, options?: { context?: unknown }) {
+  if (
+    !(error instanceof ORPCError) ||
+    error.status !== 429 ||
+    !options?.context ||
+    typeof options.context !== "object" ||
+    !error.data ||
+    typeof error.data !== "object" ||
+    !("retryAfterSeconds" in error.data)
+  ) {
+    return;
+  }
+  const box = (options.context as { [orpcRetryAfterSlot]?: OrpcRetryAfterBox })[orpcRetryAfterSlot];
+  if (!box) return;
+  const seconds = (error.data as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    box.seconds = Math.ceil(seconds);
+  }
+}
+
+function withOrpcRetryAfter(response: Response, box: OrpcRetryAfterBox): Response {
+  if (response.status !== 429 || response.headers.has("retry-after")) return response;
+  if (box.seconds === undefined) return response;
+  const headers = new Headers(response.headers);
+  headers.set("Retry-After", String(box.seconds));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 // Shared oRPC error logger. Skips expected client errors (4xx ORPCErrors like
 // UNAUTHORIZED / NOT_FOUND / METHOD_NOT_SUPPORTED) so logs only contain real
 // problems. Transient 5xx codes (502/503/504 — usually upstream infra blipping)
 // log at warn so they don't pollute error dashboards alongside genuine bugs.
-function logOrpcError(error: unknown) {
+function logOrpcError(error: unknown, options?: { context?: unknown }) {
+  recordOrpcRetryAfter(error, options);
   if (error instanceof ORPCError && error.status < 500) {
     return;
   }
@@ -805,24 +853,28 @@ app.use("/*", async (c, next) => {
   // Static assets and SSR never reach oRPC: skip the context (a session
   // lookup on the fallback path) instead of resolving it on every request.
   if (!mayMatchOrpc(c.req.path)) return next();
-  const context = await createContext({ context: c, clientIp: resolveClientIp(c) });
+  const baseContext = await createContext({ context: c, clientIp: resolveClientIp(c) });
+  const retryBox: OrpcRetryAfterBox = {};
+  const context = withRetryAfterSlot(baseContext, retryBox);
 
   const rpcResult = await rpcHandler.handle(c.req.raw, {
     prefix: "/rpc",
-    context: context,
+    context,
   });
 
   if (rpcResult.matched) {
-    return c.newResponse(rpcResult.response.body, rpcResult.response);
+    const response = withOrpcRetryAfter(rpcResult.response, retryBox);
+    return c.newResponse(response.body, response);
   }
 
   const apiResult = await apiHandler.handle(c.req.raw, {
     prefix: "/api-reference",
-    context: context,
+    context,
   });
 
   if (apiResult.matched) {
-    return c.newResponse(apiResult.response.body, apiResult.response);
+    const response = withOrpcRetryAfter(apiResult.response, retryBox);
+    return c.newResponse(response.body, response);
   }
 
   await next();

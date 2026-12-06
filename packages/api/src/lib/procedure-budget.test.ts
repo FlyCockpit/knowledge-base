@@ -44,7 +44,33 @@ describe("createProcedureBudget", () => {
     });
     await consumeBudget("ip:1.1.1.1");
     expect(consume).toHaveBeenCalledWith("ip:1.1.1.1");
-    expect(limiterOptions[0]).toMatchObject({ keyPrefix: "rl:test", points: 10 });
+    expect(limiterOptions[0]).toMatchObject({
+      keyPrefix: "rl:test",
+      points: 10,
+      duration: 60,
+      inMemoryBlockOnConsumed: 11,
+    });
+    // Leaving inMemoryBlockDuration unset lets rate-limiter-flexible block for
+    // the remaining Redis window (msBeforeNext) instead of a full new window.
+    expect(limiterOptions[0]).not.toHaveProperty("inMemoryBlockDuration");
+  });
+
+  it("clamps sub-second retry hints up to at least 1 second", async () => {
+    const consumeBudget = createProcedureBudget({
+      keyPrefix: "rl:test",
+      points: 10,
+      durationSeconds: 60,
+      failClosed: true,
+      overBudgetMessage: (s) => `wait ${s}`,
+      unavailableMessage: "down",
+      unavailableLog: "[test] down",
+    });
+    consume.mockRejectedValue(new RateLimiterRes(0, 0, 11, false));
+    const error = await consumeBudget("anon:x").catch((caught: unknown) => caught);
+    expect(code(error)).toBe("TOO_MANY_REQUESTS");
+    expect((error as ORPCError<string, { retryAfterSeconds: number }>).data).toEqual({
+      retryAfterSeconds: 1,
+    });
   });
 
   it("refuses over budget with a retry hint", async () => {

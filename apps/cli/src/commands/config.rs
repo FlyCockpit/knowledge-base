@@ -170,8 +170,31 @@ pub fn run(args: &Args) -> Result<()> {
                 write_mode: *write_mode,
                 search_all: !*no_search_all,
             };
-            let config = Config::update(|config| {
+            let config = Config::try_update(|config| {
+                if let Some((other_name, _)) = config.servers.iter().find(|(other_name, other)| {
+                    other_name.as_str() != name.as_str()
+                        && kb_client::mcp::origin::McpResource::parse(
+                            &other.url,
+                            kb_client::mcp::origin::TransportPolicy::AllowLoopbackHttp,
+                        )
+                        .map_or_else(
+                            |_| other.url == entry.url,
+                            |parsed| parsed.origin() == entry.url,
+                        )
+                }) {
+                    if crate::config::is_server_name(other_name) {
+                        anyhow::bail!(
+                            "server `{other_name}` already uses origin {}; update it with `kb config add-server {other_name} ...` or remove it first",
+                            entry.url
+                        );
+                    }
+                    anyhow::bail!(
+                        "an existing server entry (with an invalid name) already uses origin {}; remove it from the config file first",
+                        entry.url
+                    );
+                }
                 config.servers.insert(name.clone(), entry.clone());
+                Ok(())
             })?;
             if args.json {
                 output::json(&config.safe_for_output())?;
@@ -237,10 +260,17 @@ pub fn run(args: &Args) -> Result<()> {
             if args.json {
                 output::json(&config)?;
             } else if config == Config::default() {
-                output::line(format!(
-                    "# no settings (defaults); `kb config init` writes a commented template to `{}`",
-                    crate::paths::config_file()?.display()
-                ))?;
+                let path = crate::paths::config_file()?;
+                if path.try_exists().with_context(|| {
+                    format!("checking whether config file `{}` exists", path.display())
+                })? {
+                    output::line(format!("# no settings (defaults) in `{}`", path.display()))?;
+                } else {
+                    output::line(format!(
+                        "# no settings (defaults); `kb config init` writes a commented template to `{}`",
+                        path.display()
+                    ))?;
+                }
             } else {
                 output::text(toml::to_string_pretty(&config)?)?;
             }

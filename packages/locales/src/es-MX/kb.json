@@ -325,6 +325,7 @@
     "retry": "Intentar de nuevo",
     "tryAgain": "Intentar de nuevo",
     "cancelled": "Exportación cancelada.",
+    "discarded": "Exportación descartada.",
     "capacity": "Otra exportación todavía se está preparando o espera a ser descargada. Descárgala o descártala primero, o espera a que caduque.",
     "lookupFailed": "No se pudo comprobar si hay una exportación anterior.",
     "job": "{{kind}} en la revisión {{rev}}",

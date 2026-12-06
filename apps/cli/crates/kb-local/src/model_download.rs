@@ -739,9 +739,7 @@ impl ModelCache {
         observe: &mut dyn FnMut(&'static str) -> Result<(), StoreError>,
     ) -> Result<PathBuf, StoreError> {
         let copies = self.copies_dir();
-        ensure_dir_at(&self.private)?;
-        let private = self.private.canonicalize().map_err(StoreError::Io)?;
-        check_trusted_chain(&private)?;
+        let private = ensure_trusted_dir_at(&self.private)?;
         let _initialization = acquire_lock(&private.join(".verified-dir.lock"))?;
         if self.open_copies_dir()?.is_some() {
             // Also finishes an interrupted final rename's directory barrier.
@@ -898,9 +896,7 @@ impl ModelCache {
     /// One per-user, per-model fence spans BOTH configured and private copies.
     /// Always acquire it before any directory publication/recovery lock.
     fn mutation_lock(&self, m: &ModelDescriptor) -> Result<CacheLock, StoreError> {
-        ensure_dir_at(&self.private)?;
-        let private = self.private.canonicalize().map_err(StoreError::Io)?;
-        check_trusted_chain(&private)?;
+        let private = ensure_trusted_dir_at(&self.private)?;
         acquire_lock(&private.join(format!(".{}.mutation.lock", m.checked_file_name()?)))
     }
     /// Where publications (downloads, adoptions) create our own inode:
@@ -1254,6 +1250,19 @@ fn ensure_dir_at(dir: &Path) -> Result<(), StoreError> {
     }
     Ok(())
 }
+fn ensure_trusted_dir_at(dir: &Path) -> Result<PathBuf, StoreError> {
+    // Check the deepest existing ancestor before creating any directory so a
+    // refused (e.g. group-writable) parent never gets empty subdirectories
+    // created underneath it.
+    if let Some(existing) = dir.ancestors().find(|p| fs::symlink_metadata(p).is_ok()) {
+        let resolved = crate::paths::resolve_entry_path(existing)?;
+        check_trusted_chain(&resolved)?;
+    }
+    ensure_dir_at(dir)?;
+    let canonical = dir.canonicalize().map_err(StoreError::Io)?;
+    check_trusted_chain(&canonical)?;
+    Ok(canonical)
+}
 /// One publisher per directory at a time; waits up to five seconds.
 fn lock_at(dir: &Path) -> Result<CacheLock, StoreError> {
     ensure_dir_at(dir)?;
@@ -1507,6 +1516,24 @@ mod initialization_tests {
             }
         });
         assert!(cache.open_copies_dir().expect("one identity").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_copies_dir_refuses_untrusted_ancestor_without_creating_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = CacheFixture::new();
+        let shared = fixture.0.join("group-writable");
+        fs::create_dir_all(&shared).expect("shared dir");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o775)).expect("chmod");
+        let nested = shared.join("cache").join("kb").join("models");
+        let cache = ModelCache::with_private(nested.clone(), nested.clone()).expect("cache");
+        let err = cache.ensure_copies_dir().unwrap_err();
+        assert!(matches!(err, StoreError::UnsafePath(_)), "got {err:?}");
+        assert!(
+            !shared.join("cache").exists(),
+            "refused ancestor must not get empty subdirectories created under it"
+        );
     }
 }
 

@@ -39,8 +39,10 @@ export function createProcedureBudget(
       keyPrefix: options.keyPrefix,
       points: options.points,
       duration: options.durationSeconds,
+      // Omit `inMemoryBlockDuration` so rate-limiter-flexible blocks in-memory
+      // only for the remaining Redis window (`msBeforeNext`) rather than
+      // resetting to a full `durationSeconds` window on the first refusal.
       inMemoryBlockOnConsumed: options.points + 1,
-      inMemoryBlockDuration: options.durationSeconds,
     });
     return limiter;
   };
@@ -50,7 +52,7 @@ export function createProcedureBudget(
       await getLimiter().consume(key);
     } catch (error) {
       if (error instanceof RateLimiterRes) {
-        const retryAfterSeconds = Math.ceil(error.msBeforeNext / 1000);
+        const retryAfterSeconds = Math.max(1, Math.ceil(error.msBeforeNext / 1000));
         throw new ORPCError("TOO_MANY_REQUESTS", {
           message: options.overBudgetMessage(retryAfterSeconds),
           data: { retryAfterSeconds },

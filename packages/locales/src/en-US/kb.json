@@ -325,6 +325,7 @@
     "retry": "Try again",
     "tryAgain": "Try again",
     "cancelled": "Export cancelled.",
+    "discarded": "Export discarded.",
     "capacity": "Another export is still being prepared or waiting to be downloaded. Download or discard it first, or wait for it to expire.",
     "lookupFailed": "Couldn't check for an earlier export.",
     "job": "{{kind}} at revision {{rev}}",

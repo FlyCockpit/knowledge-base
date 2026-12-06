@@ -49,6 +49,7 @@ export type ExportView =
   | { status: "ready"; job: ExportJob; download: DownloadState | null }
   | { status: "failed"; job: ExportJob }
   | { status: "cancelled"; job: ExportJob }
+  | { status: "discarded"; job: ExportJob }
   | { status: "expired"; job: ExportJob };
 /** Why a start was refused: capacity (another job holds the slot) or anything else. */
 export type StartError = "capacity" | "other";
@@ -87,6 +88,7 @@ export function exportPercent(job: ExportJob): number | null {
 export function exportView(input: {
   job: ExportJob | null;
   startedHere: boolean;
+  discardedHere?: boolean;
   download: DownloadState | null;
   lookupPending: boolean;
   lookupFailed: boolean;
@@ -101,6 +103,9 @@ export function exportView(input: {
   if (job.state === "failed") return { status: "failed", job };
   // A finished download is acknowledged, which releases it (state "expired").
   if (input.download?.status === "done") return { status: "ready", job, download: input.download };
+  // Discarding a ready job in this session shows "discarded" even if it was
+  // prepared in an earlier visit (startedHere === false).
+  if (job.state === "cancelled" && input.discardedHere) return { status: "discarded", job };
   if (!input.startedHere) return { status: "idle", lookupFailed: false };
   return job.state === "cancelled" ? { status: "cancelled", job } : { status: "expired", job };
 }
@@ -140,6 +145,26 @@ export function cancelFailedFor(
   cancel: { failed: boolean; transferId: string | undefined },
 ): boolean {
   return cancel.failed && job !== null && cancel.transferId === job.transferId;
+}
+
+/** Records a ready-export discard only if the same panel is still active and cancel succeeded. */
+export function discardedAfterCancel(input: {
+  active: boolean;
+  kbId: string;
+  wasReady: boolean;
+  updated: Pick<ExportJob, "transferId" | "state">;
+}): { kbId: string; transferId: string } | null {
+  if (!input.active || !input.wasReady || input.updated.state !== "cancelled") return null;
+  return { kbId: input.kbId, transferId: input.updated.transferId };
+}
+
+/** True only when the currently shown job for this KB was discarded from this panel. */
+export function isDiscardedHere(
+  discarded: { kbId: string; transferId: string } | null,
+  kbId: string,
+  job: Pick<ExportJob, "transferId"> | null,
+): boolean {
+  return discarded !== null && discarded.kbId === kbId && discarded.transferId === job?.transferId;
 }
 
 /** Cached job data is hidden once the KB, or the job itself, is denied. */
@@ -242,6 +267,7 @@ function startError(error: unknown): StartError {
 export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
   const queryClient = useQueryClient();
   const [started, setStarted] = useState<{ kbId: string; job: ExportJob } | null>(null);
+  const [discarded, setDiscarded] = useState<{ kbId: string; transferId: string } | null>(null);
   const [startFailure, setStartFailure] = useState<{ kbId: string; error: StartError } | null>(
     null,
   );
@@ -318,6 +344,7 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
   const view = exportView({
     job,
     startedHere: own !== null && own.transferId === job?.transferId,
+    discardedHere: isDiscardedHere(discarded, kbId, job),
     download: job ? (downloads[job.transferId] ?? null) : null,
     lookupPending: latest.isPending,
     lookupFailed: latest.isError,
@@ -326,6 +353,7 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
   const start = async (kind: ExportKind) => {
     if (prepare.isPending || isActiveJob(job)) return;
     setStartFailure(null);
+    setDiscarded(null);
     try {
       const idempotencyKey = crypto.randomUUID();
       const prepared = await prepare.mutateAsync({
@@ -342,8 +370,22 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
   };
   const stop = () => {
     if (!job || cancel.isPending) return;
+    const wasReady = job.state === "ready";
     cancel.reset();
-    cancel.mutate({ kbId, transferId: job.transferId });
+    cancel.mutate(
+      { kbId, transferId: job.transferId },
+      {
+        onSuccess: (updated) => {
+          const next = discardedAfterCancel({
+            active: owner.active,
+            kbId,
+            wasReady,
+            updated,
+          });
+          if (next) setDiscarded(next);
+        },
+      },
+    );
   };
   const download = async () => {
     if (job?.state !== "ready" || job.size === null || !job.contentHash || !job.expiresAt) return;

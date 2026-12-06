@@ -231,8 +231,84 @@ fn config_init_json_reports_whether_it_created_the_file() {
 #[test]
 fn config_init_then_show() {
     let tmp = tempfile::tempdir().unwrap();
+    let before = cli(tmp.path())
+        .args(["config", "show"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&before).contains("`kb config init` writes a commented template")
+    );
+
     cli(tmp.path()).args(["config", "init"]).assert().success();
-    cli(tmp.path()).args(["config", "show"]).assert().success();
+    let after = cli(tmp.path())
+        .args(["config", "show"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let after_str = String::from_utf8_lossy(&after);
+    assert!(after_str.contains("# no settings (defaults) in `"));
+    assert!(!after_str.contains("`kb config init`"));
+}
+
+#[test]
+fn config_add_server_rejects_duplicate_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    cli(tmp.path())
+        .args(["config", "add-server", "prod", "https://kb.example.com"])
+        .assert()
+        .success();
+    // Updating the same name in place stays allowed.
+    cli(tmp.path())
+        .args([
+            "config",
+            "add-server",
+            "prod",
+            "https://kb.example.com",
+            "--read-only",
+        ])
+        .assert()
+        .success();
+    // A second name for the same origin (including /mcp suffix) is refused.
+    let failed = cli(tmp.path())
+        .args([
+            "config",
+            "add-server",
+            "mirror",
+            "https://kb.example.com/mcp",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("server `prod` already uses origin https://kb.example.com"),
+        "{stderr}"
+    );
+    // An invalid existing server key (which may hold a pasted credential) is never echoed.
+    let bad = tempfile::tempdir().expect("config directory");
+    std::fs::write(
+        bad.path().join("config.toml"),
+        "[servers.\"SECRET_TOKEN_VALUE\"]\nurl = \"https://kb.example.com\"\n",
+    )
+    .expect("write malformed config");
+    let failed_bad = cli(bad.path())
+        .args(["config", "add-server", "mirror", "https://kb.example.com"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let bad_stderr = String::from_utf8_lossy(&failed_bad.stderr);
+    assert!(
+        bad_stderr.contains("already uses origin https://kb.example.com"),
+        "{bad_stderr}"
+    );
+    assert!(!bad_stderr.contains("SECRET_TOKEN_VALUE"), "{bad_stderr}");
 }
 
 #[test]

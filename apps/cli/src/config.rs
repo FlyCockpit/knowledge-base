@@ -178,10 +178,19 @@ impl Config {
     /// other setters and initialization. Always read the latest file while
     /// holding the stable lock; the atomically replaced config is not a lock.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self> {
+        Self::try_update(|config| {
+            change(config);
+            Ok(())
+        })
+    }
+
+    /// Fallible counterpart to [`Config::update`]: runs `change` under the
+    /// mutation lock and leaves the file untouched when it returns an error.
+    pub fn try_update(change: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
         let _lock = mutation_lock()?;
         let before = Self::load_unchecked()?;
         let mut config = before.clone();
-        change(&mut config);
+        change(&mut config)?;
         config.save_changed(&before)?;
         Ok(config)
     }

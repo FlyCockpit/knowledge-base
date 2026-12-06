@@ -197,7 +197,10 @@ kb mcp --server work=https://kb.work.example --server lab=https://kb.lab.example
 ```
 
 `--server` takes a URL, `name=<url>` or a configured name (names are 1-32 of
-`a-z`, `0-9`, `-`; `kb config remove-server <name>` drops one). `kb mcp` with no
+`a-z`, `0-9`, `-`; `kb config remove-server <name>` drops one). Each origin may
+have only one configured name (`kb config add-server` refuses a second name for
+an origin that is already configured; update the existing name or remove it
+first). `kb mcp` with no
 `--server` serves `mcp_servers`, else `server`. One selected server is served
 through the single-server forwarder, with no `server` argument. With several, each tool is listed once (the pinned
 description and input schema, about 8k tokens for the whole catalog, instead of

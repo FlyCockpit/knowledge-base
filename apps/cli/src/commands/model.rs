@@ -249,7 +249,7 @@ fn progress(model: &str) -> impl FnMut(u64, u64) {
 
 pub fn run(a: &Args) -> Result<()> {
     let config = Config::load()?;
-    let host = crate::paths::model_host(config.models_dir.as_deref())?;
+    let model_host = || crate::paths::model_host(config.models_dir.as_deref());
     let cache = &crate::paths::model_cache(config.models_dir.as_deref())?;
     let root = a.root.resolve(&config);
     match &a.command {
@@ -285,6 +285,7 @@ pub fn run(a: &Args) -> Result<()> {
             }
         }
         Sub::Status => {
+            let host = model_host()?;
             // A configured root that was never created is just "no store".
             let store = match &root {
                 Some(root) => match Store::open_existing(root) {
@@ -416,6 +417,7 @@ pub fn run(a: &Args) -> Result<()> {
             let owner = s.owner();
             let path = crate::runtime()?.block_on(cache.download(&m, &mut progress(model)))?;
             note_unused_models_dir(cache, &path)?;
+            let host = model_host()?;
             s.model_configure(
                 &owner,
                 &host,
@@ -443,6 +445,7 @@ pub fn run(a: &Args) -> Result<()> {
             let state = s.model_state()?;
             // Free the shared worker's copy now and confirm it (other stores
             // that use the model reload it on their next request).
+            let host = model_host()?;
             host.unload(&state.model_id).map_err(|e| {
                 anyhow::anyhow!(
                     "`{}` is disabled for this store, but {e}; run `kb model disable` again to confirm the release",
@@ -506,6 +509,7 @@ pub fn run(a: &Args) -> Result<()> {
             }
             // Deletes only `kb`'s own copy in its private cache, after the
             // worker confirmed it released the model (else DEADLINE_EXCEEDED).
+            let host = model_host()?;
             let removal = host.remove_model_report(&m)?;
             let reply = Removed {
                 removed: !removal.removed.is_empty(),

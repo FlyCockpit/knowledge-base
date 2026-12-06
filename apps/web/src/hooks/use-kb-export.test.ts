@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cancelFailedFor,
+  discardedAfterCancel,
   downloadPreparedExport,
   EXPORT_POLL_MS,
   type ExportJob,
@@ -10,6 +11,7 @@ import {
   exportPercent,
   exportView,
   isActiveJob,
+  isDiscardedHere,
   kbExportDownloadUrl,
   statusPollInterval,
   visibleJob,
@@ -340,6 +342,17 @@ describe("export job view", () => {
     });
     expect(exportView({ ...base, job: job({ state: "failed" }) }).status).toBe("failed");
     expect(exportView({ ...base, job: job({ state: "cancelled" }) }).status).toBe("cancelled");
+    expect(
+      exportView({ ...base, job: job({ state: "cancelled" }), discardedHere: true }).status,
+    ).toBe("discarded");
+    expect(
+      exportView({
+        ...base,
+        startedHere: false,
+        job: job({ state: "cancelled" }),
+        discardedHere: true,
+      }).status,
+    ).toBe("discarded");
     expect(exportView({ ...base, job: job({ state: "expired" }) }).status).toBe("expired");
   });
 
@@ -349,6 +362,51 @@ describe("export job view", () => {
     expect(exportView({ ...earlier, job: job({ state: "cancelled" }) }).status).toBe("idle");
     expect(exportView({ ...earlier, job: job({ state: "expired" }) }).status).toBe("idle");
     expect(exportView({ ...earlier, job: job() }).status).toBe("preparing");
+  });
+
+  it("records a ready-job discard only for the active KB and never for building or switched KBs", () => {
+    const cancelled = job({ state: "cancelled" });
+    const otherKb = "e".repeat(24);
+    const otherJob = job({
+      state: "cancelled",
+      transferId: "1c5e8d4f-2a3b-4c5d-9e6f-7a8b9c0d1e2f",
+    });
+    // Discarding a resumed ready job marks it discarded even when not started in this visit.
+    const recorded = discardedAfterCancel({
+      active: true,
+      kbId: KB,
+      wasReady: true,
+      updated: cancelled,
+    });
+    expect(recorded).toEqual({ kbId: KB, transferId: cancelled.transferId });
+    expect(
+      exportView({
+        ...base,
+        startedHere: false,
+        job: cancelled,
+        discardedHere: isDiscardedHere(recorded, KB, cancelled),
+      }).status,
+    ).toBe("discarded");
+    // Switching KBs or viewing another job never leaks the discarded state.
+    expect(isDiscardedHere(recorded, otherKb, cancelled)).toBe(false);
+    expect(isDiscardedHere(recorded, KB, otherJob)).toBe(false);
+    // Cancelling a building job stays "cancelled", not "discarded".
+    expect(
+      discardedAfterCancel({ active: true, kbId: KB, wasReady: false, updated: cancelled }),
+    ).toBeNull();
+    // Unmounting / switching KB before cancel settles does not record a discard.
+    expect(
+      discardedAfterCancel({ active: false, kbId: KB, wasReady: true, updated: cancelled }),
+    ).toBeNull();
+    // A cancel response that settled in another terminal state (e.g. expired) is not "discarded".
+    expect(
+      discardedAfterCancel({
+        active: true,
+        kbId: KB,
+        wasReady: true,
+        updated: job({ state: "expired" }),
+      }),
+    ).toBeNull();
   });
 
   it("an acknowledged (released) download still reads as done", () => {

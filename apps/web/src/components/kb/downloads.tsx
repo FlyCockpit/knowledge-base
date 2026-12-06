@@ -196,7 +196,13 @@ function JobPanel({
         view.status === "expired" ? "text-sm text-destructive" : "text-sm text-muted-foreground"
       }
     >
-      {t(view.status === "expired" ? "downloads.expired" : "downloads.cancelled")}
+      {t(
+        view.status === "expired"
+          ? "downloads.expired"
+          : view.status === "discarded"
+            ? "downloads.discarded"
+            : "downloads.cancelled",
+      )}
     </p>
   );
 }

@@ -292,7 +292,7 @@ test("a ready job can be discarded; it is released and a new one can start", asy
   await ready(page);
   const transferId = await startAndAwaitReady(page, "Download whole knowledge base (ZIP)");
   await page.getByRole("button", { name: "Discard" }).click();
-  await expect(page.getByRole("status")).toContainText("Export cancelled.");
+  await expect(page.getByRole("status")).toContainText("Export discarded.");
   const state = await page.request.get(
     `${fx.origin}/fixture/export-state?transferId=${transferId}`,
   );

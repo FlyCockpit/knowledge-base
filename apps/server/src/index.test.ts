@@ -122,6 +122,47 @@ describe("oRPC CSRF protection in same-origin deployments", () => {
       expect(called).toHaveBeenCalledOnce();
     },
   );
+
+  it("attaches HTTP Retry-After when an oRPC procedure throws TOO_MANY_REQUESTS with retryAfterSeconds", async () => {
+    const start = source.indexOf("const orpcRetryAfterSlot = Symbol");
+    const end = source.indexOf("function logOrpcError");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const { withRetryAfterSlot, recordOrpcRetryAfter, withOrpcRetryAfter } = runInNewContext(
+      `${stripTypeScriptTypes(source.slice(start, end))}\n({ withRetryAfterSlot, recordOrpcRetryAfter, withOrpcRetryAfter });`,
+      { ORPCError, Headers, Response },
+    ) as {
+      withRetryAfterSlot: <T extends object>(context: T, box: { seconds?: number }) => T;
+      recordOrpcRetryAfter: (error: unknown, options?: { context?: unknown }) => void;
+      withOrpcRetryAfter: (response: Response, box: { seconds?: number }) => Response;
+    };
+    const retryBox: { seconds?: number } = {};
+    const context = withRetryAfterSlot({}, retryBox);
+    const router = {
+      limited: os.handler(() => {
+        throw new ORPCError("TOO_MANY_REQUESTS", {
+          message: "Slow down",
+          data: { retryAfterSeconds: 12 },
+        });
+      }),
+    };
+    const { onError } = await import("@orpc/server");
+    const handler = new RPCHandler(router, {
+      interceptors: [onError((error, options) => recordOrpcRetryAfter(error, options))],
+    });
+    const result = await handler.handle(
+      new Request("https://app.example.test/rpc/limited", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ json: null }),
+      }),
+      { prefix: "/rpc", context },
+    );
+    expect(result.matched).toBe(true);
+    const response = withOrpcRetryAfter(result.response!, retryBox);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("12");
+  });
 });
 
 describe("readiness dependency checks", () => {

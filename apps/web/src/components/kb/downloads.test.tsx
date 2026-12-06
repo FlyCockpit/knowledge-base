@@ -157,9 +157,12 @@ describe("KbDownloadsView", () => {
     expect(unknown).not.toContain("server text");
   });
 
-  it("shows cancelled, expired, capacity and lookup states", () => {
+  it("shows cancelled, discarded, expired, capacity and lookup states", () => {
     expect(render({ view: { status: "cancelled", job: job({ state: "cancelled" }) } })).toContain(
       "Export cancelled.",
+    );
+    expect(render({ view: { status: "discarded", job: job({ state: "cancelled" }) } })).toContain(
+      "Export discarded.",
     );
     expect(render({ view: { status: "expired", job: job({ state: "expired" }) } })).toMatch(
       /role="alert"[^>]*>[^<]*expired/,
