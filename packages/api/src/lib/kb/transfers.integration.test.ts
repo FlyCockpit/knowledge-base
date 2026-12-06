@@ -300,7 +300,11 @@ describe("export authority at persisted EOF and acknowledgement", () => {
             async (query) =>
               work(async <R>(sql: string, values?: unknown[]) => {
                 const result = await query<R>(sql, values);
-                if (sql.startsWith('SELECT id, "kbId", "actorKey", state FROM "export_artifact"'))
+                if (
+                  sql.startsWith(
+                    'SELECT id, "kbId", "actorKey", state, "idempotencyKey", "creatorDownloadKey", "creatorAcknowledgedAt" FROM "export_artifact"',
+                  )
+                )
                   await race();
                 return result;
               }),

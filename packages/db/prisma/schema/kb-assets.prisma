@@ -150,6 +150,14 @@ model ExportArtifact {
   /// `expiresAt` becomes this + 10 minutes, and frames stay readable (and the
   /// slot held) until the client acknowledges or the window expires.
   downloadCompletedAt DateTime?           @db.Timestamptz(3)
+  /// Reader key that claimed the creator's download slot (NULL until the first
+  /// downloader starts reading; distinguishes a single resumed download from
+  /// two concurrent downloaders).
+  creatorDownloadKey    String?
+  /// When the creator download slot was acknowledged (NULL while pending).
+  /// Together with `requestKeys[].acknowledgedAt`, keeps a shared READY
+  /// artifact alive until every attached downloader acknowledges (or expires).
+  creatorAcknowledgedAt DateTime?         @db.Timestamptz(3)
   createdAt           DateTime            @default(now()) @db.Timestamptz(3)
   /// Stable reason a build ended FAILED (for example `DEADLINE_EXCEEDED`).
   failureCode         String?
@@ -180,6 +188,8 @@ model ExportRequestKey {
   requestHash    String
   exportId       String         @db.Uuid
   export         ExportArtifact @relation(fields: [exportId], references: [id], onDelete: Cascade)
+  /// When this attached downloader acknowledged (NULL while still reading).
+  acknowledgedAt DateTime?      @db.Timestamptz(3)
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([actorKey, kbId, idempotencyKey])

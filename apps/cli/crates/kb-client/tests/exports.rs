@@ -4,10 +4,11 @@ mod common;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kb_client::host::export::{
-    ExportError, cancel_export, download_export, export_status, start_export, wait_for_export,
+    ExportError, cancel_export, download_export, download_export_with_key, export_status,
+    start_export, wait_for_export,
 };
 use kb_client::host::snapshot::content_hash;
-use kb_client::types::{ExportJob, ExportPrepareInput, ExportState, KbId};
+use kb_client::types::{ExportJob, ExportPrepareInput, ExportState, IdempotencyKey, KbId};
 use kb_client::{CallControl, CancellationToken, ClientError, ErrorCode, KbError};
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -99,19 +100,30 @@ async fn exact_bounded_bytes_verify_before_explicit_completion_and_failed_ack_is
     .await;
     let client = server.client();
     let mut saved = Vec::new();
-    let verified = download_export(
+    let ack_key = IdempotencyKey::parse("0123456789abcdef").expect("key");
+    let verified = download_export_with_key(
         &client,
         &kb(),
         &ready_job(b"verified"),
+        Some(&ack_key),
         &mut saved,
         &common::ctl(),
         |_| {},
     )
     .await
     .expect("test fixture");
+    let key_reads = server.calls_to("knowledge_transfer_read");
+    assert_eq!(key_reads.len(), 1);
+    assert_eq!(key_reads[0].arguments["idempotencyKey"], ack_key.as_str());
     assert!(verified.complete(&common::ctl()).await.is_err());
     assert_eq!(saved, b"verified");
-    assert_eq!(server.calls_to("knowledge_export_complete").len(), 2);
+    let completes = server.calls_to("knowledge_export_complete");
+    assert_eq!(completes.len(), 2);
+    assert_eq!(
+        completes[0].arguments,
+        json!({"kbId": KB, "transferId": ID, "idempotencyKey": ack_key.as_str()})
+    );
+    assert_eq!(completes[1].arguments, completes[0].arguments);
 }
 
 #[tokio::test]

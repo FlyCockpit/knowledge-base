@@ -14,8 +14,8 @@ use ring::digest::{Context, SHA256};
 
 use crate::tools::{ExportCancel, ExportComplete, ExportPrepare, ExportStatus, TransferRead};
 use crate::types::{
-    ExportCompleteOutput, ExportJob, ExportPrepareInput, ExportState, KbId, TransferReadInput,
-    TransferReadOutput, TransferRef, Uuid,
+    ExportCompleteInput, ExportCompleteOutput, ExportJob, ExportPrepareInput, ExportState,
+    IdempotencyKey, KbId, TransferReadInput, TransferReadOutput, TransferRef, Uuid,
 };
 use crate::{CallControl, ClientError, Deadline, KbError, McpClient};
 
@@ -81,11 +81,20 @@ pub struct VerifiedExport<'a> {
     client: &'a McpClient,
     kb_id: KbId,
     descriptor: ExportJob,
+    idempotency_key: Option<IdempotencyKey>,
 }
 
 impl VerifiedExport<'_> {
     pub fn descriptor(&self) -> &ExportJob {
         &self.descriptor
+    }
+
+    /// Binds this verified export to the downloader's prepare idempotency key
+    /// so acknowledgement retries are idempotent when several same-user
+    /// downloaders share a job.
+    pub fn with_idempotency_key(mut self, key: IdempotencyKey) -> Self {
+        self.idempotency_key = Some(key);
+        self
     }
 
     /// A failed acknowledgement leaves the saved bytes valid; the server's
@@ -94,9 +103,10 @@ impl VerifiedExport<'_> {
         let output = self
             .client
             .call_with_retry::<ExportComplete>(
-                &TransferRef {
+                &ExportCompleteInput {
                     kb_id: self.kb_id.clone(),
                     transfer_id: self.descriptor.transfer_id.clone(),
+                    idempotency_key: self.idempotency_key.clone(),
                 },
                 ctl,
                 2,
@@ -271,6 +281,22 @@ pub async fn download_export<'a>(
     job: &ExportJob,
     destination: &mut impl Write,
     ctl: &CallControl,
+    on_wait: impl FnMut(Duration),
+) -> Result<VerifiedExport<'a>, ExportError> {
+    download_export_with_key(client, kb_id, job, None, destination, ctl, on_wait).await
+}
+
+/// Like [`download_export`], binding the download and its eventual
+/// [`VerifiedExport::complete`] acknowledgement to `reader_key` so concurrent
+/// same-user downloads (including `--transfer` resumptions) each hold an
+/// independent durable reader attachment.
+pub async fn download_export_with_key<'a>(
+    client: &'a McpClient,
+    kb_id: &KbId,
+    job: &ExportJob,
+    reader_key: Option<&IdempotencyKey>,
+    destination: &mut impl Write,
+    ctl: &CallControl,
     mut on_wait: impl FnMut(Duration),
 ) -> Result<VerifiedExport<'a>, ExportError> {
     if job.state != ExportState::Ready {
@@ -287,6 +313,7 @@ pub async fn download_export<'a>(
             transfer_id: job.transfer_id.clone(),
             offset,
             max_bytes: Some(FRAME_BYTES),
+            idempotency_key: reader_key.cloned(),
         };
         let frame = read_frame(client, &input, ctl, &mut on_wait).await?;
         if frame.transfer_id != job.transfer_id
@@ -327,5 +354,6 @@ pub async fn download_export<'a>(
         client,
         kb_id: kb_id.clone(),
         descriptor: job.clone(),
+        idempotency_key: reader_key.cloned(),
     })
 }

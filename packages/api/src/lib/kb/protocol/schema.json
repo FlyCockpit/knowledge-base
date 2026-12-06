@@ -3798,6 +3798,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "idempotencyKey": {
+            "maxLength": 128,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_-]{16,128}$",
+            "type": "string"
+          },
           "kbId": {
             "pattern": "^[a-z0-9]{24,32}$",
             "type": "string"
@@ -6850,6 +6856,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "idempotencyKey": {
+            "maxLength": 128,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_-]{16,128}$",
+            "type": "string"
+          },
           "kbId": {
             "pattern": "^[a-z0-9]{24,32}$",
             "type": "string"

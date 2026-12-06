@@ -526,6 +526,7 @@ export async function dispatchTool<N extends KbToolName>(
       const transfer = kbReadToolSchemas.knowledge_transfer_read.input.parse(input);
       await readTransfer(requestRuntime(ctx.runtime, ctx.signal), ctx.actor, transfer, {
         signal: ctx.signal,
+        cleanupRuntime: ctx.runtime,
         finalize: async (frame) => {
           ctx.signal.throwIfAborted();
           await ctx.actor.recheck();

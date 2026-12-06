@@ -1,6 +1,6 @@
 import { KB_EXPORT_ACK_TIMEOUT_MS } from "@knowledge-base/config/orpc-batch";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isAccessLoss, useKbAccessLoss } from "@/hooks/use-kb-editor";
 import { fetchWithExpectedIdentity } from "@/lib/document-identity";
@@ -35,7 +35,11 @@ export type ExportOutcome =
   | { status: "done"; kind: ExportKind; size: number }
   | { status: "expired"; kind: ExportKind }
   | { status: "error"; kind: ExportKind };
-export type ExportCompleteInput = { kbId: string; transferId: string };
+export type ExportCompleteInput = {
+  kbId: string;
+  transferId: string;
+  idempotencyKey?: string;
+};
 
 /** What the downloads panel shows. */
 export type ExportView =
@@ -160,13 +164,14 @@ export async function downloadPreparedExport(input: {
   kbId: string;
   kind: ExportKind;
   prepared: ExportPrepared;
+  readerKey?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
   save: (blob: Blob, filename: string) => void;
   /** Tells the server the download is complete (releases the slot). */
-  acknowledge: (input: { kbId: string; transferId: string }) => Promise<unknown>;
+  acknowledge: (input: ExportCompleteInput) => Promise<unknown>;
 }): Promise<ExportOutcome> {
-  const { kind, prepared } = input;
+  const { kind, prepared, readerKey } = input;
   const now = input.now ?? Date.now;
   const expiresAt = Date.parse(prepared.expiresAt);
   if (!Number.isFinite(expiresAt) || now() >= expiresAt) return { status: "expired", kind };
@@ -180,6 +185,7 @@ export async function downloadPreparedExport(input: {
     const response = await (input.fetchImpl ?? fetchWithExpectedIdentity)(url, {
       credentials: "same-origin",
       cache: "no-store",
+      ...(readerKey ? { headers: { "X-Export-Reader-Key": readerKey } } : {}),
     });
     if ([401, 403, 404].includes(response.status)) return { status: "expired", kind };
     if (!response.ok) return { status: "error", kind };
@@ -194,7 +200,13 @@ export async function downloadPreparedExport(input: {
     // acknowledgement is not a failed download: the server's grace window
     // releases the export on its own.
     void Promise.resolve()
-      .then(() => input.acknowledge({ kbId: input.kbId, transferId: prepared.transferId }))
+      .then(() =>
+        input.acknowledge({
+          kbId: input.kbId,
+          transferId: prepared.transferId,
+          ...(readerKey ? { idempotencyKey: readerKey } : {}),
+        }),
+      )
       .catch(() => undefined);
     return { status: "done", kind, size: bytes.byteLength };
   } catch {
@@ -234,6 +246,7 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
     null,
   );
   const [downloads, setDownloads] = useState<Record<string, DownloadState>>({});
+  const readerKeys = useRef<Record<string, string>>({});
   const latest = useQuery(orpc.kbExports.latest.queryOptions({ input: { kbId }, staleTime: 0 }));
   const own = started?.kbId === kbId ? started.job : null;
   const trackedId = own?.transferId ?? latest.data?.transferId ?? null;
@@ -314,12 +327,14 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
     if (prepare.isPending || isActiveJob(job)) return;
     setStartFailure(null);
     try {
+      const idempotencyKey = crypto.randomUUID();
       const prepared = await prepare.mutateAsync({
         kbId,
         rev,
         kind,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey,
       });
+      readerKeys.current[prepared.transferId] = idempotencyKey;
       if (owner.active) setStarted({ kbId, job: prepared });
     } catch (error) {
       if (owner.active) setStartFailure({ kbId, error: startError(error) });
@@ -344,10 +359,13 @@ export function useKbExport({ kbId, rev }: { kbId: string; rev: string }) {
     };
     if (downloads[target.transferId]?.status === "downloading") return;
     publish({ status: "downloading" });
+    const readerKey = readerKeys.current[target.transferId] ?? crypto.randomUUID();
+    readerKeys.current[target.transferId] = readerKey;
     const outcome = await downloadPreparedExport({
       kbId,
       kind: target.kind,
       prepared,
+      readerKey,
       save: saveBlob,
       acknowledge: acknowledge.mutateAsync,
     });

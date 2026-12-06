@@ -25,11 +25,18 @@ pub struct Migration {
 /// The 1.0.0 initial schema (`PRAGMA user_version = 1`); immutable once shipped.
 pub const INITIAL_SQL: &str = include_str!("db/0001_initial.sql");
 /// Ordered forward migrations starting at the 1.0.0 baseline (`user_version = 1`).
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial",
-    sql: INITIAL_SQL,
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial",
+        sql: INITIAL_SQL,
+    },
+    Migration {
+        version: 2,
+        name: "0002_export_reader_acks",
+        sql: include_str!("db/0002_export_reader_acks.sql"),
+    },
+];
 /// Target schema version written to `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 /// SQLite busy timeout for every store connection.

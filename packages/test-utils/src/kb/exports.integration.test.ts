@@ -163,17 +163,13 @@ describe("exports real Git/CAS/SQL", () => {
           ...runtime,
           prisma: new Proxy(prisma, {
             get(target, key, receiver) {
-              if (key !== "exportArtifact") return Reflect.get(target, key, receiver);
-              return new Proxy(target.exportArtifact, {
-                get(model, method, modelReceiver) {
-                  if (method !== "updateMany") return Reflect.get(model, method, modelReceiver);
-                  return async (args: Prisma.ExportArtifactUpdateManyArgs) => {
-                    entered.release();
-                    await resume.wait;
-                    return model.updateMany(args);
-                  };
-                },
-              });
+              if (key !== "$transaction") return Reflect.get(target, key, receiver);
+              return (work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+                target.$transaction(async (tx) => {
+                  entered.release();
+                  await resume.wait;
+                  return work(tx);
+                });
             },
           }),
         };
@@ -1010,6 +1006,562 @@ describe("exports real Git/CAS/SQL", () => {
       };
     },
   );
+  preparedCase(
+    "two parallel downloads of the same scope stay alive until the last acknowledgement, even on ack retries",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, [await asset(base, 256 * 1024)]);
+      return async () => {
+        const firstReq = request(pinned);
+        const secondReq = request(pinned);
+        expect(secondReq.idempotencyKey).not.toBe(firstReq.idempotencyKey);
+        const first = await readyExport(runtime, base.actor, firstReq);
+        const second = await prepareExport(runtime, base.actor, secondReq);
+        expect(second.transferId).toBe(first.transferId);
+        expect(second.state).toBe("ready");
+        // Replaying either key never creates a second reader row.
+        expect((await prepareExport(runtime, base.actor, firstReq)).transferId).toBe(
+          first.transferId,
+        );
+        expect((await prepareExport(runtime, base.actor, secondReq)).transferId).toBe(
+          first.transferId,
+        );
+        expect(
+          await prisma.exportRequestKey.count({
+            where: { exportId: first.transferId, acknowledgedAt: null },
+          }),
+        ).toBe(1);
+        // Downloader 2 starts reading (first frame), while Downloader 1 reads to EOF and acks.
+        const secondFirst = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          offset: 0,
+        });
+        expect(secondFirst.eof).toBe(false);
+        const firstBytes = await frames(base, first.transferId);
+        expect(`sha256:${createHash("sha256").update(firstBytes).digest("hex")}`).toBe(
+          first.contentHash,
+        );
+        // Downloader 1 acknowledges TWICE (simulating a lost reply + client retry):
+        // its retry must be idempotent and never consume Downloader 2's attachment.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await expect(
+            completeExport(runtime, base.actor, {
+              kbId: base.kbId,
+              transferId: first.transferId,
+              idempotencyKey: firstReq.idempotencyKey,
+            }),
+          ).resolves.toEqual({ transferId: first.transferId, released: true });
+        }
+        const afterFirstAck = await prisma.exportArtifact.findUniqueOrThrow({
+          where: { id: first.transferId },
+        });
+        expect(afterFirstAck).toMatchObject({ state: "READY", reclaimedAt: null });
+        expect(afterFirstAck.creatorAcknowledgedAt).not.toBeNull();
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+        // Slot stays held while Downloader 2 is still attached.
+        await expect(
+          prepareExport(runtime, base.actor, request(pinned, "assets")),
+        ).rejects.toMatchObject({ code: "RATE_LIMITED" });
+        // Downloader 2 reads the remaining frames and acknowledges: now the export releases.
+        const chunks = [Buffer.from(secondFirst.bytesBase64, "base64")];
+        let offset = secondFirst.nextOffset;
+        while (offset < first.size) {
+          const frame = await readTransfer(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: first.transferId,
+            offset,
+          });
+          chunks.push(Buffer.from(frame.bytesBase64, "base64"));
+          offset = frame.nextOffset;
+        }
+        const secondBytes = Buffer.concat(chunks);
+        expect(`sha256:${createHash("sha256").update(secondBytes).digest("hex")}`).toBe(
+          first.contentHash,
+        );
+        await expect(
+          completeExport(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: first.transferId,
+            idempotencyKey: secondReq.idempotencyKey,
+          }),
+        ).resolves.toEqual({ transferId: first.transferId, released: true });
+        await released(first.transferId, "DOWNLOADED");
+        expect(
+          await prisma.exportRequestKey.count({
+            where: { exportId: first.transferId, acknowledgedAt: null },
+          }),
+        ).toBe(0);
+        // Slot is free again for another scope.
+        const next = await readyExport(runtime, base.actor, request(pinned, "assets"));
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: next.transferId,
+        });
+        await released(next.transferId, "ABORTED");
+      };
+    },
+  );
+  preparedCase(
+    "two browser tabs downloading a shared READY export via readerKey stay isolated until both ack; a single reopened tab releases at once",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, [await asset(base, 256 * 1024)]);
+      return async () => {
+        const creatorReq = request(pinned);
+        const job = await readyExport(runtime, base.actor, creatorReq);
+        const tabTwoKey = request(pinned).idempotencyKey;
+        // Tab 2 resumes the READY job first and claims the creator slot; Tab 1 also downloads.
+        const tabTwoStream = await downloadExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: job.transferId,
+          readerKey: tabTwoKey,
+          signal: new AbortController().signal,
+        });
+        const tabOneStream = await downloadExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: job.transferId,
+          readerKey: creatorReq.idempotencyKey,
+          signal: new AbortController().signal,
+        });
+        // Tab 1 finishes and acknowledges (twice) while Tab 2 has not finished consuming its stream.
+        const tabOneBytes = Buffer.from(await new Response(tabOneStream.body).arrayBuffer());
+        expect(`sha256:${createHash("sha256").update(tabOneBytes).digest("hex")}`).toBe(
+          job.contentHash,
+        );
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await completeExport(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: job.transferId,
+            idempotencyKey: creatorReq.idempotencyKey,
+          });
+        }
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: job.transferId } })).state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(job.transferId))).toBe(true);
+        // Tab 2 finishes reading the full ZIP and acknowledges with its readerKey.
+        const tabTwoBytes = Buffer.from(await new Response(tabTwoStream.body).arrayBuffer());
+        expect(`sha256:${createHash("sha256").update(tabTwoBytes).digest("hex")}`).toBe(
+          job.contentHash,
+        );
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: job.transferId,
+          idempotencyKey: tabTwoKey,
+        });
+        await released(job.transferId, "DOWNLOADED");
+
+        // Close-and-reopen single tab: creator never downloads; reopened tab's ack releases at once.
+        const single = await readyExport(runtime, base.actor, request(pinned, "assets"));
+        const reopenedKey = request(pinned, "assets").idempotencyKey;
+        const reopenedStream = await downloadExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: single.transferId,
+          readerKey: reopenedKey,
+          signal: new AbortController().signal,
+        });
+        await new Response(reopenedStream.body).arrayBuffer();
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: single.transferId,
+          idempotencyKey: reopenedKey,
+        });
+        await released(single.transferId, "DOWNLOADED");
+      };
+    },
+  );
+  preparedCase(
+    "repeated keyless completion is conservative and two concurrent --transfer resumptions both finish",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, [await asset(base, 256 * 1024)]);
+      return async () => {
+        // 1. Repeated keyless completion never consumes a sibling's alias.
+        const shared = await readyExport(runtime, base.actor, request(pinned));
+        const siblingReq = request(pinned);
+        expect((await prepareExport(runtime, base.actor, siblingReq)).transferId).toBe(
+          shared.transferId,
+        );
+        await frames(base, shared.transferId);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          await completeExport(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: shared.transferId,
+          });
+        }
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: shared.transferId } }))
+            .state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(shared.transferId))).toBe(true);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: shared.transferId,
+          idempotencyKey: siblingReq.idempotencyKey,
+        });
+        await released(shared.transferId, "DOWNLOADED");
+
+        // 2. Two concurrent `--transfer` resumptions attach via readTransfer(idempotencyKey).
+        const resumed = await readyExport(runtime, base.actor, request(pinned, "assets"));
+        const keyA = request(pinned, "assets").idempotencyKey;
+        const keyB = request(pinned, "assets").idempotencyKey;
+        const frameA0 = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: resumed.transferId,
+          offset: 0,
+          idempotencyKey: keyA,
+        });
+        const frameB0 = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: resumed.transferId,
+          offset: 0,
+          idempotencyKey: keyB,
+        });
+        expect(frameA0.eof).toBe(false);
+        expect(frameB0.eof).toBe(false);
+        // Resumer A finishes and acknowledges twice; Resumer B still reads to EOF and releases.
+        let offA = frameA0.nextOffset;
+        while (offA < resumed.size) {
+          const next = await readTransfer(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: resumed.transferId,
+            offset: offA,
+            idempotencyKey: keyA,
+          });
+          offA = next.nextOffset;
+        }
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await completeExport(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: resumed.transferId,
+            idempotencyKey: keyA,
+          });
+        }
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: resumed.transferId } }))
+            .state,
+        ).toBe("READY");
+        let offB = frameB0.nextOffset;
+        while (offB < resumed.size) {
+          const next = await readTransfer(runtime, base.actor, {
+            kbId: base.kbId,
+            transferId: resumed.transferId,
+            offset: offB,
+            idempotencyKey: keyB,
+          });
+          offB = next.nextOffset;
+        }
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: resumed.transferId,
+          idempotencyKey: keyB,
+        });
+        await released(resumed.transferId, "DOWNLOADED");
+      };
+    },
+  );
+  preparedCase(
+    "failed-read cleanup serializes with a concurrent attachment and preserves the shared artifact",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, []);
+      return async () => {
+        const firstReq = request(pinned);
+        const first = await readyExport(runtime, base.actor, firstReq);
+        // Non-EOF read claims creatorDownloadKey so the subsequent failing EOF read
+        // proceeds directly into the EOF catch -> discardUnfinishedExport path.
+        const head = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          offset: 0,
+          maxBytes: 1,
+          idempotencyKey: firstReq.idempotencyKey,
+        });
+        expect(head.eof).toBe(false);
+
+        const offsetUpdated = barrier();
+        const allowThrow = barrier();
+        const inserted = barrier();
+        const releaseAttach = barrier();
+        const cleanupQueued = barrier();
+        const originalTx = runtime.coordinator.run.bind(runtime.coordinator);
+        let attachHeld = false;
+        const raceRuntime: KbRuntimeConfig = {
+          ...runtime,
+          coordinator: {
+            run: (options) =>
+              originalTx({
+                ...options,
+                run: (ctx) =>
+                  options.run({
+                    ...ctx,
+                    lease: {
+                      ...ctx.lease,
+                      transaction: (work, reservation) =>
+                        ctx.lease.transaction((query) => {
+                          const wrappedQuery: LockQuery = async <R = Record<string, unknown>>(
+                            sql: string,
+                            values?: unknown[],
+                          ) => {
+                            const res = await query<R>(sql, values);
+                            if (!attachHeld && sql.startsWith('INSERT INTO "export_request_key"')) {
+                              attachHeld = true;
+                              inserted.release();
+                              await releaseAttach.wait;
+                            }
+                            return res;
+                          };
+                          return work(wrappedQuery);
+                        }, reservation),
+                    } as typeof ctx.lease,
+                  }),
+              }),
+          },
+        };
+        const siblingReq = request(pinned);
+        // Start failedRead first and pause it right after its non-transactional
+        // offset UPDATE commits, before entering the EOF authority coordinator.
+        // That avoids Postgres row-lock deadlock between the offset UPDATE and
+        // attaching's FOR UPDATE, while faithfully exercising the race where
+        // failed-read cleanup starts while attaching holds authority + FOR UPDATE.
+        const aborted = new AbortController();
+        aborted.abort();
+        let offsetPaused = false;
+        const origExecuteRawUnsafe = runtime.prisma.$executeRawUnsafe.bind(runtime.prisma);
+        const abortedReadRuntime: KbRuntimeConfig = {
+          ...runtime,
+          prisma: new Proxy(runtime.prisma, {
+            get(target, prop, receiver) {
+              if (prop === "$executeRawUnsafe") {
+                return async (sql: string, ...values: unknown[]) => {
+                  const res = await origExecuteRawUnsafe(sql, ...values);
+                  if (!offsetPaused && sql.startsWith('UPDATE "export_artifact" SET "offset"=')) {
+                    offsetPaused = true;
+                    offsetUpdated.release();
+                    await allowThrow.wait;
+                  }
+                  return res;
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          }),
+          coordinator: {
+            run: () => {
+              aborted.signal.throwIfAborted();
+              throw new Error("unreachable");
+            },
+          },
+        };
+        let cleanupAcquiredRowLock = false;
+        const cleanupRuntime: KbRuntimeConfig = {
+          ...runtime,
+          prisma: new Proxy(runtime.prisma, {
+            get(target, prop, receiver) {
+              if (prop !== "$transaction") return Reflect.get(target, prop, receiver);
+              return (work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+                target.$transaction(async (tx) => {
+                  cleanupQueued.release();
+                  const wrappedTx = new Proxy(tx, {
+                    get(txTarget, txProp, txReceiver) {
+                      if (txProp !== "$queryRawUnsafe")
+                        return Reflect.get(txTarget, txProp, txReceiver);
+                      return async (sql: string, ...values: unknown[]) => {
+                        const res = await txTarget.$queryRawUnsafe(sql, ...values);
+                        if (sql.includes("FOR UPDATE")) cleanupAcquiredRowLock = true;
+                        return res;
+                      };
+                    },
+                  });
+                  return work(wrappedTx);
+                });
+            },
+          }),
+        };
+        const failedRead = readTransfer(
+          abortedReadRuntime,
+          base.actor,
+          {
+            kbId: base.kbId,
+            transferId: first.transferId,
+            offset: 0,
+            idempotencyKey: firstReq.idempotencyKey,
+          },
+          { signal: aborted.signal, cleanupRuntime },
+        );
+        // Attach the rejection handler immediately so a rejection before `attaching`
+        // resolves is never reported as an unhandled promise rejection.
+        const failedReadAssertion = expect(failedRead).rejects.toMatchObject({
+          name: "AbortError",
+        });
+        let attaching: Promise<Awaited<ReturnType<typeof prepareExport>>> | undefined;
+        try {
+          await offsetUpdated.wait;
+          attaching = prepareExport(raceRuntime, base.actor, siblingReq);
+          await inserted.wait;
+
+          // Release failedRead so it enters the EOF coordinator, throws synchronously,
+          // and blocks on the export_artifact FOR UPDATE row lock held by attaching.
+          allowThrow.release();
+          await cleanupQueued.wait;
+          await new Promise((r) => setTimeout(r, 40));
+          expect(cleanupAcquiredRowLock).toBe(false);
+        } finally {
+          allowThrow.release();
+          releaseAttach.release();
+        }
+        await expect(attaching!).resolves.toMatchObject({ transferId: first.transferId });
+        await failedReadAssertion;
+        expect(cleanupAcquiredRowLock).toBe(true);
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          idempotencyKey: firstReq.idempotencyKey,
+        });
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          idempotencyKey: siblingReq.idempotencyKey,
+        });
+        await released(first.transferId, "ABORTED");
+      };
+    },
+  );
+  preparedCase(
+    "keyed resumption cannot steal an active keyless reader's slot, and early-acked reader cancellation preserves sibling",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, []);
+      return async () => {
+        // Part 1: prepare with key K, start a keyless read, then read with key K
+        // (attaching K as its own alias). Completing with K must acknowledge the
+        // alias rather than the keyless creator slot, and completing both must
+        // release immediately without stranding the alias until expiry.
+        const firstReq = request(pinned);
+        const first = await readyExport(runtime, base.actor, firstReq);
+        const keylessHead = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          offset: 0,
+          maxBytes: 1,
+        });
+        expect(keylessHead.eof).toBe(false);
+        const keyedKey = firstReq.idempotencyKey;
+        const keyedHead = await readTransfer(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          offset: 0,
+          maxBytes: 1,
+          idempotencyKey: keyedKey,
+        });
+        expect(keyedHead.eof).toBe(false);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+        });
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+
+        // Part 2: A already acknowledged; A's stream subsequently cancels before EOF.
+        // Reader-owned cleanup must not abort B's remaining unacknowledged artifact.
+        const aborted = new AbortController();
+        aborted.abort();
+        await expect(
+          readTransfer(
+            runtime,
+            base.actor,
+            { kbId: base.kbId, transferId: first.transferId, offset: 0 },
+            { signal: aborted.signal },
+          ),
+        ).rejects.toMatchObject({ name: "AbortError" });
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+
+        // B finishes reading to EOF and acknowledges -> artifact now releases cleanly.
+        await frames(base, first.transferId);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          idempotencyKey: keyedKey,
+        });
+        await released(first.transferId, "DOWNLOADED");
+      };
+    },
+  );
+  preparedCase(
+    "parallel export with one abandoned downloader releases on grace expiry and frees the slot",
+    async () => {
+      const base = await fixture();
+      const pinned = await commit(base, []);
+      return async () => {
+        const firstReq = request(pinned);
+        const first = await readyExport(runtime, base.actor, firstReq);
+        const attached = await prepareExport(runtime, base.actor, request(pinned));
+        expect(attached.transferId).toBe(first.transferId);
+        // One downloader aborts a read before EOF: the shared artifact stays alive for its sibling.
+        const aborted = new AbortController();
+        aborted.abort();
+        await expect(
+          readTransfer(
+            runtime,
+            base.actor,
+            { kbId: base.kbId, transferId: first.transferId, offset: 0 },
+            { signal: aborted.signal },
+          ),
+        ).rejects.toMatchObject({ name: "AbortError" });
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        // The active downloader reads to EOF and acknowledges; the abandoned sibling never acks.
+        await frames(base, first.transferId);
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: first.transferId,
+          idempotencyKey: firstReq.idempotencyKey,
+        });
+        const waiting = await prisma.exportArtifact.findUniqueOrThrow({
+          where: { id: first.transferId },
+        });
+        expect(waiting).toMatchObject({ state: "READY", reclaimedAt: null });
+        expect(waiting.creatorAcknowledgedAt).not.toBeNull();
+        expect(existsSync(artifactPath(first.transferId))).toBe(true);
+        const graceEnd = waiting.downloadCompletedAt!.getTime() + EXPORT_LIMITS.graceMs;
+        // Before grace ends, the abandoned downloader keeps the artifact alive.
+        await reclaimExports(runtime, { now: new Date(graceEnd - 1000) });
+        expect(
+          (await prisma.exportArtifact.findUniqueOrThrow({ where: { id: first.transferId } }))
+            .state,
+        ).toBe("READY");
+        // After grace ends, reclamation releases the artifact and frees the slot.
+        await reclaimExports(runtime, { now: new Date(graceEnd + 1000) });
+        await released(first.transferId, "DOWNLOADED");
+        const next = await readyExport(runtime, base.actor, request(pinned, "assets"));
+        await completeExport(runtime, base.actor, {
+          kbId: base.kbId,
+          transferId: next.transferId,
+        });
+        await released(next.transferId, "ABORTED");
+      };
+    },
+  );
   preparedCase("terminal failure still releases immediately", async () => {
     const base = await fixture();
     const pinned = await commit(base, [await asset(base)]);
@@ -1372,20 +1924,15 @@ describe("exports real Git/CAS/SQL", () => {
           ...runtime,
           prisma: new Proxy(prisma, {
             get(target, key, receiver) {
-              if (key !== "exportArtifact") return Reflect.get(target, key, receiver);
-              return new Proxy(target.exportArtifact, {
-                get(model, method, modelReceiver) {
-                  if (method !== "updateMany") return Reflect.get(model, method, modelReceiver);
-                  return async (args: Prisma.ExportArtifactUpdateManyArgs) => {
-                    // Actual PostgreSQL statement failure, with no row mutation.
-                    await target.$executeRawUnsafe(
-                      `UPDATE "export_artifact" SET "offset"=1/0 WHERE id=$1::uuid`,
-                      descriptor.transferId,
-                    );
-                    return model.updateMany(args);
-                  };
-                },
-              });
+              if (key !== "$transaction") return Reflect.get(target, key, receiver);
+              return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+                // Actual PostgreSQL statement failure, with no row mutation.
+                await target.$executeRawUnsafe(
+                  `UPDATE "export_artifact" SET "offset"=1/0 WHERE id=$1::uuid`,
+                  descriptor.transferId,
+                );
+                return target.$transaction(work);
+              };
             },
           }),
         };

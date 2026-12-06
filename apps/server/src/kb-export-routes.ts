@@ -4,7 +4,7 @@ import {
   demandToolGroups,
   type TokenPrincipal,
 } from "@knowledge-base/api/lib/kb/principal";
-import { kbIdSchema, uuidSchema } from "@knowledge-base/api/lib/kb/protocol/common";
+import { kbIdSchema, keySchema, uuidSchema } from "@knowledge-base/api/lib/kb/protocol/common";
 import type { KbRuntimeConfig } from "@knowledge-base/api/lib/kb/runtime";
 import { downloadExport } from "@knowledge-base/api/lib/kb/transfers";
 import { logInternalError } from "@knowledge-base/env/log";
@@ -47,12 +47,20 @@ export function createKbExportRoutes(options: {
       }
       const kbId = kbIdSchema.safeParse(c.req.param("kbId"));
       const id = uuidSchema.safeParse(c.req.param("transferId"));
-      if (!kbId.success || !id.success || new URL(c.req.url).search)
+      const rawReaderKey = c.req.header("x-export-reader-key");
+      const readerKey = rawReaderKey === undefined ? undefined : keySchema.safeParse(rawReaderKey);
+      if (
+        !kbId.success ||
+        !id.success ||
+        new URL(c.req.url).search ||
+        (readerKey && !readerKey.success)
+      )
         return c.json({ error: "INVALID_ARGUMENT" }, 400);
       const { body, size } = await downloadExport(runtime, actor, {
         kbId: kbId.data,
         transferId: id.data,
         signal: c.req.raw.signal,
+        readerKey: readerKey?.data,
         isShuttingDown: options.isShuttingDown,
       });
       c.header("Content-Type", "application/zip");
@@ -64,6 +72,7 @@ export function createKbExportRoutes(options: {
       if (code === "NOT_FOUND") return c.json({ error: "NOT_FOUND" }, 404);
       if (code === "UNAUTHORIZED") return c.json({ error: "UNAUTHORIZED" }, 401);
       if (code === "FORBIDDEN") return c.json({ error: "FORBIDDEN" }, 403);
+      if (code === "IDEMPOTENCY_MISMATCH") return c.json({ error: "IDEMPOTENCY_MISMATCH" }, 409);
       // Unexpected: the client sees only 503, so the operator log carries the
       // cause. A disconnect is not an outage.
       if (!c.req.raw.signal.aborted)

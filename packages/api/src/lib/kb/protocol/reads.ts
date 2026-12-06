@@ -310,6 +310,7 @@ export const kbReadToolSchemas = {
         transferId: uuidSchema,
         offset: safeIntSchema.min(0),
         maxBytes: z.number().int().min(1).max(196608).optional(),
+        idempotencyKey: keySchema.optional(),
       }),
     ),
     output: closed({
@@ -322,7 +323,9 @@ export const kbReadToolSchemas = {
     }),
   },
   knowledge_export_complete: {
-    input: kbBaseInputSchema.merge(closed({ transferId: uuidSchema })),
+    input: kbBaseInputSchema.merge(
+      closed({ transferId: uuidSchema, idempotencyKey: keySchema.optional() }),
+    ),
     output: closed({ transferId: uuidSchema, released: z.literal(true) }),
   },
 

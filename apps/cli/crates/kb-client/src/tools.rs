@@ -169,7 +169,7 @@ catalog! {
     KnowledgeTransferRead => TransferRead, "knowledge_transfer_read", true,
         TransferReadInput, TransferReadOutput;
     KnowledgeExportComplete => ExportComplete, "knowledge_export_complete", true,
-        TransferRef, ExportCompleteOutput;
+        ExportCompleteInput, ExportCompleteOutput;
     KnowledgeIndexStatus => IndexStatusGet, "knowledge_index_status", true, KbRef, IndexStatus;
     KnowledgeIndexRebuild => IndexRebuild, "knowledge_index_rebuild", false,
         IndexRebuildInput, GenerationJobOutput;

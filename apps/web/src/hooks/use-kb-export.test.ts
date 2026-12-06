@@ -115,6 +115,25 @@ describe("downloadPreparedExport", () => {
     expect(name).toBe(`knowledge-base-${KB}-whole.zip`);
   });
 
+  it("sends X-Export-Reader-Key on fetch and forwards idempotencyKey to acknowledge", async () => {
+    const fetchImpl = vi.fn(async () => new Response(BYTES, { status: 200 }));
+    const readerKey = "0123456789abcdef";
+    const { outcome, acknowledge } = run(fetchImpl as unknown as typeof fetch, { readerKey });
+    expect(await outcome).toEqual({ status: "done", kind: "whole", size: BYTES.length });
+    expect(fetchImpl).toHaveBeenCalledWith(`/kb-exports/${KB}/${TRANSFER}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "X-Export-Reader-Key": readerKey },
+    });
+    await vi.waitFor(() =>
+      expect(acknowledge).toHaveBeenCalledWith({
+        kbId: KB,
+        transferId: TRANSFER,
+        idempotencyKey: readerKey,
+      }),
+    );
+  });
+
   it("an already expired transfer fails visibly without fetching", async () => {
     const fetchImpl = vi.fn();
     const { outcome, save } = run(fetchImpl as unknown as typeof fetch, {

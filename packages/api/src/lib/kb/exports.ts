@@ -496,11 +496,12 @@ async function admitAndStart(
         const {
           rows: [same],
         } = await query<{ id: string }>(
-          `SELECT id FROM "export_artifact" WHERE "actorKey"=$1 AND "kbId"=$2 AND kind=$3 AND rev=$4 AND "reclaimedAt" IS NULL AND (state IN ('PENDING','WRITING') OR (state='READY' AND "expiresAt">now())) ORDER BY "createdAt" DESC LIMIT 1`,
+          `SELECT id FROM "export_artifact" WHERE "actorKey"=$1 AND "kbId"=$2 AND kind=$3 AND rev=$4 AND "reclaimedAt" IS NULL AND (state IN ('PENDING','WRITING') OR (state='READY' AND "expiresAt">now())) ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`,
           [actorKey, input.kbId, input.kind, rev],
         );
         if (same) {
-          // From now on this key replays the reused job, whatever its state.
+          // From now on this key replays the reused job, whatever its state,
+          // and holds an unacknowledged reader attachment (`acknowledgedAt IS NULL`).
           await query(
             `INSERT INTO "export_request_key" (id, "actorKey", "kbId", "idempotencyKey", "requestHash", "exportId", "createdAt") VALUES ($1::uuid,$2,$3,$4,$5,$6::uuid,now())`,
             [randomUUID(), actorKey, input.kbId, input.idempotencyKey, requestHash, same.id],

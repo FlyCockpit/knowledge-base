@@ -51,6 +51,8 @@ beforeEach(async () => {
     state: "READY",
     reclaimedAt: null,
     downloadCompletedAt: null,
+    creatorDownloadKey: null,
+    creatorAcknowledgedAt: null,
     createdAt: new Date(),
   };
   const lease = mockDeep<HeldLockLease>();
@@ -75,12 +77,14 @@ beforeEach(async () => {
     },
   } as KbRuntimeConfig;
   prisma.exportArtifact.findUnique.mockImplementation(async () => row);
+  prisma.exportArtifact.updateMany.mockResolvedValue({ count: 1 });
+  prisma.$transaction.mockImplementation((async (fn: (tx: typeof prisma) => unknown) =>
+    fn(prisma)) as never);
   prisma.$executeRawUnsafe.mockResolvedValue(1);
   // Mirrors Postgres' 1-based inclusive `"frameHashes"[from:to]` slice.
   prisma.$queryRawUnsafe.mockImplementation((async (sql: string, ...args: unknown[]) => {
     if (sql.startsWith("SELECT id,")) {
-      const selected = await prisma.exportArtifact.findUnique({ where: { id: row.id } });
-      return selected ? [selected] : [];
+      return [row];
     }
     if (sql.startsWith("UPDATE")) return [];
     return [{ hashes: row.frameHashes.slice(Number(args[1]) - 1, Number(args[2])) }];
@@ -198,7 +202,7 @@ describe("actor-bound immutable transfer frames", () => {
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       row = original;
     }
-    prisma.exportArtifact.findUnique.mockResolvedValueOnce(null);
+    prisma.$queryRawUnsafe.mockResolvedValueOnce([]);
     await expect(
       completeExport(runtime, actor, { kbId: row.kbId, transferId: row.id }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -217,5 +221,50 @@ describe("actor-bound immutable transfer frames", () => {
         .filter(([sql]) => String(sql).includes('SELECT "frameHashes"'))
         .map((call) => call.slice(1)),
     ).toEqual([[row.id, 2, 2]]);
+  });
+  it("keeps READY alive when another reader remains unacknowledged and releases on the last ack", async () => {
+    let remaining = true;
+    prisma.$queryRawUnsafe.mockImplementation((async (sql: string) => {
+      if (sql.startsWith("SELECT id,")) return [row];
+      if (sql.includes("AS remaining")) return [{ remaining }];
+      if (sql.startsWith("UPDATE")) return [];
+      return [];
+    }) as never);
+    // Creator acknowledges with its idempotencyKey while a sibling reader remains.
+    await expect(
+      completeExport(runtime, actor, {
+        kbId: row.kbId,
+        transferId: row.id,
+        idempotencyKey: row.idempotencyKey,
+      }),
+    ).resolves.toEqual({ transferId: row.id, released: true });
+    // Retry of creator's ack is idempotent and still does not trigger reclamation.
+    await expect(
+      completeExport(runtime, actor, {
+        kbId: row.kbId,
+        transferId: row.id,
+        idempotencyKey: row.idempotencyKey,
+      }),
+    ).resolves.toEqual({ transferId: row.id, released: true });
+    const releaseUpdates = prisma.$queryRawUnsafe.mock.calls.filter(([sql]) =>
+      String(sql).includes("SET state=CASE"),
+    );
+    expect(releaseUpdates).toHaveLength(0);
+    expect(prisma.exportArtifact.findMany).not.toHaveBeenCalled();
+
+    // Once the final sibling acknowledges (remaining=false), the artifact transitions and reclaims.
+    remaining = false;
+    await expect(
+      completeExport(runtime, actor, {
+        kbId: row.kbId,
+        transferId: row.id,
+        idempotencyKey: "b".repeat(16),
+      }),
+    ).resolves.toEqual({ transferId: row.id, released: true });
+    const finalReleaseUpdates = prisma.$queryRawUnsafe.mock.calls.filter(([sql]) =>
+      String(sql).includes("SET state=CASE"),
+    );
+    expect(finalReleaseUpdates).toHaveLength(1);
+    expect(prisma.exportArtifact.findMany).toHaveBeenCalledOnce();
   });
 });

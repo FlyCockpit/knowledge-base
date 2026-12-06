@@ -1165,12 +1165,18 @@ tool_structs! {
         content_hash: null ContentHash, expires_at: null IsoInstant, error: null ExportFailure,
         mime: req ZipMime,
     }
-    TransferReadInput { kb_id: req KbId, transfer_id: req Uuid, offset: req u64, max_bytes: opt u64 }
+    TransferReadInput {
+        kb_id: req KbId, transfer_id: req Uuid, offset: req u64, max_bytes: opt u64,
+        idempotency_key: opt IdempotencyKey,
+    }
     TransferReadOutput {
         transfer_id: req Uuid, offset: req u64, next_offset: req u64, bytes_base64: req String,
         eof: req bool, content_hash: req ContentHash,
     }
     TransferRef { kb_id: req KbId, transfer_id: req Uuid }
+    ExportCompleteInput {
+        kb_id: req KbId, transfer_id: req Uuid, idempotency_key: opt IdempotencyKey,
+    }
     ExportCompleteOutput { transfer_id: req Uuid, released: req True }
     IndexRebuildInput { kb_id: req KbId, idempotency_key: req IdempotencyKey, confirm: req RunConfirm }
     /// Output of `knowledge_index_rebuild`.

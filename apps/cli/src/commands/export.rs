@@ -5,7 +5,8 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use kb_client::host::export::{
-    ExportError, cancel_export, download_export, export_status, start_export, wait_for_export,
+    ExportError, cancel_export, download_export_with_key, export_status, start_export,
+    wait_for_export,
 };
 use kb_client::types::{
     ExportJob, ExportKind, ExportPrepareInput, IdempotencyKey, KbId, Sha, Uuid,
@@ -205,7 +206,7 @@ pub fn run(args: &Args) -> Result<()> {
     }
     crate::runtime()?.block_on(async {
         let call = || CallControl::timeout(CALL_TIMEOUT);
-        let job = match &args.transfer {
+        let (job, ack_key) = match &args.transfer {
             Some(id) if args.cancel => {
                 let job = cancel_export(&client, &args.kb, id, &call())
                     .await
@@ -219,9 +220,13 @@ pub fn run(args: &Args) -> Result<()> {
                 if args.status {
                     return print_job(&job, args.json);
                 }
-                job
+                (job, new_key()?)
             }
             None => {
+                let key = match &args.idempotency_key {
+                    Some(key) => key.clone(),
+                    None => new_key()?,
+                };
                 let input = ExportPrepareInput {
                     kb_id: args.kb.clone(),
                     rev: args.rev.clone(),
@@ -229,10 +234,7 @@ pub fn run(args: &Args) -> Result<()> {
                         Kind::Whole => ExportKind::Whole,
                         Kind::Assets => ExportKind::Assets,
                     },
-                    idempotency_key: match &args.idempotency_key {
-                        Some(key) => key.clone(),
-                        None => new_key()?,
-                    },
+                    idempotency_key: key.clone(),
                 };
                 let job = start_export(&client, &input, &call())
                     .await
@@ -240,7 +242,7 @@ pub fn run(args: &Args) -> Result<()> {
                 if args.no_wait {
                     return print_job(&job, args.json);
                 }
-                job
+                (job, key)
             }
         };
         let Some(output_path) = args.output.as_deref() else {
@@ -280,12 +282,20 @@ pub fn run(args: &Args) -> Result<()> {
             .unwrap_or_else(|| std::path::Path::new("."));
         let mut temp = NamedTempFile::new_in(parent).context("creating private export file")?;
         let ctl = CallControl::timeout(download_timeout(ready.size.unwrap_or(0)));
-        let verified = download_export(&client, &args.kb, &ready, temp.as_file_mut(), &ctl, |wait| {
-            let _ = output::diagnostic(format!(
-                "the server's rate limit paused the download; waiting {}s, then continuing from the last saved frame",
-                wait.as_secs()
-            ));
-        })
+        let verified = download_export_with_key(
+            &client,
+            &args.kb,
+            &ready,
+            Some(&ack_key),
+            temp.as_file_mut(),
+            &ctl,
+            |wait| {
+                let _ = output::diagnostic(format!(
+                    "the server's rate limit paused the download; waiting {}s, then continuing from the last saved frame",
+                    wait.as_secs()
+                ));
+            },
+        )
         .await
         .map_err(|error| {
             // A server that kept refusing or could not be reached: the job is

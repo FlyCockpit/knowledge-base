@@ -44,12 +44,20 @@ fn handle(kb: &KbId, id: &Uuid) -> TransferRef {
         transfer_id: id.clone(),
     }
 }
+fn complete_handle(kb: &KbId, id: &Uuid) -> ExportCompleteInput {
+    ExportCompleteInput {
+        kb_id: kb.clone(),
+        transfer_id: id.clone(),
+        idempotency_key: None,
+    }
+}
 fn frame(kb: &KbId, id: &Uuid, offset: u64, max_bytes: Option<u64>) -> TransferReadInput {
     TransferReadInput {
         kb_id: kb.clone(),
         transfer_id: id.clone(),
         offset,
         max_bytes,
+        idempotency_key: None,
     }
 }
 #[path = "../support/parked_git.rs"]
@@ -119,7 +127,7 @@ impl Setup {
     fn complete(&self, id: &Uuid) {
         let o = self
             .s
-            .export_complete(&self.s.owner(), handle(&self.kb, id))
+            .export_complete(&self.s.owner(), complete_handle(&self.kb, id))
             .expect("fixture operation");
         wire::<ExportComplete>(&o);
     }
@@ -464,7 +472,10 @@ fn every_frame_and_receipt_rechecks_actor_kb_live_read_and_expiry() {
         .expect("fixture operation");
     code(t.read(&thief, &o.transfer_id, 0, None), ErrorCode::NotFound);
     code(
-        t.s.export_complete(&thief, handle(&t.kb.clone(), &o.transfer_id.clone())),
+        t.s.export_complete(
+            &thief,
+            complete_handle(&t.kb.clone(), &o.transfer_id.clone()),
+        ),
         ErrorCode::NotFound,
     );
     assert_eq!(t.active(), 1);
@@ -552,7 +563,7 @@ fn status_and_cancel_report_the_job_and_only_to_its_actor() {
         .prepare(&p, "assets", "status-export-0001", None)
         .expect("fixture operation");
     reconstruct(&t, &p, &o);
-    t.s.export_complete(&p, handle(&t.kb, &o.transfer_id))
+    t.s.export_complete(&p, complete_handle(&t.kb, &o.transfer_id))
         .expect("fixture operation");
     let done = status(&p, &o.transfer_id).expect("fixture operation");
     assert_eq!(done.state, ExportState::Expired);
@@ -728,9 +739,9 @@ fn store_concurrency_is_two_and_one_per_actor_even_after_restart() {
     );
     s.transfer_read(&p, frame(&t.kb.clone(), &a.transfer_id.clone(), 0, None))
         .expect("fixture operation");
-    s.export_complete(&p, handle(&t.kb.clone(), &a.transfer_id))
+    s.export_complete(&p, complete_handle(&t.kb.clone(), &a.transfer_id))
         .expect("fixture operation");
-    s.export_complete(&q, handle(&t.kb.clone(), &b.transfer_id))
+    s.export_complete(&q, complete_handle(&t.kb.clone(), &b.transfer_id))
         .expect("fixture operation");
     assert_eq!(t.active(), 0);
 }
@@ -919,7 +930,7 @@ fn restart_replay_discards_partial_artifacts_and_keeps_ready_receipt() {
                 s.transfer_read(&s.owner(), frame(&kb.clone(), &id.clone(), 0, None))
                     .is_ok()
             );
-            s.export_complete(&s.owner(), handle(&kb, &id))
+            s.export_complete(&s.owner(), complete_handle(&kb, &id))
                 .expect("fixture operation");
         } else {
             let replay = replay.expect("fixture operation");
@@ -1250,7 +1261,7 @@ fn minute_timer_and_unlink_failure_retry_reclaim_only_artifacts() {
     std::fs::remove_file(&path).expect("fixture operation");
     std::fs::create_dir(&path).expect("fixture operation");
     assert!(
-        t.s.export_complete(&t.s.owner(), handle(&t.kb, &o.transfer_id))
+        t.s.export_complete(&t.s.owner(), complete_handle(&t.kb, &o.transfer_id))
             .is_err()
     );
     assert_eq!(t.active(), 0);
@@ -1299,7 +1310,7 @@ fn minute_timer_and_unlink_failure_retry_reclaim_only_artifacts() {
     assert!(!t.artifact(&n.transfer_id).exists());
     assert!(t.artifact(&live.transfer_id).exists());
     assert!(t.read(&reader, &live.transfer_id, 0, None).is_ok());
-    t.s.export_complete(&reader, handle(&t.kb, &live.transfer_id))
+    t.s.export_complete(&reader, complete_handle(&t.kb, &live.transfer_id))
         .expect("complete live export");
     assert_eq!(t.active(), 0);
     assert!(kb_local::cas::blob_path(t.s.paths(), &content_hash(&payload)).exists());
@@ -1379,7 +1390,7 @@ fn fresh_exports_charge_shared_window_but_replay_frames_and_ack_are_exempt() {
         out.transfer_id
     );
     reconstruct(&t, &p, &out);
-    t.s.export_complete(&p, handle(&t.kb, &out.transfer_id))
+    t.s.export_complete(&p, complete_handle(&t.kb, &out.transfer_id))
         .expect("ack");
     code(
         t.prepare(&p, "assets", "rate-export-next0", None),
@@ -1394,7 +1405,7 @@ fn fresh_exports_charge_shared_window_but_replay_frames_and_ack_are_exempt() {
     let next = t
         .prepare(&p, "assets", "rate-export-next0", None)
         .expect("expired window");
-    t.s.export_complete(&p, handle(&t.kb, &next.transfer_id))
+    t.s.export_complete(&p, complete_handle(&t.kb, &next.transfer_id))
         .expect("ack");
     window(json!(["corrupt"]));
     code(
@@ -1716,5 +1727,110 @@ fn exact_256_mib_assets_fit_with_exact_zip_disk_reservation() {
         ARCHIVE
     );
     t.complete(&out.transfer_id);
+    assert_eq!(t.active(), 0);
+}
+
+#[test]
+fn parallel_keyed_and_keyless_readers_keep_local_export_alive_until_all_ack() {
+    let t = Setup::new("parallel-readers");
+    let p = t.s.owner();
+
+    // Scenario 1: two same-scope prepares share one artifact; neither reader's
+    // ack (including retries) deletes the file until both acknowledge.
+    let a = t
+        .prepare(&p, "whole", "parallel-local-a-000", None)
+        .expect("prepare A");
+    let b = t
+        .prepare(&p, "whole", "parallel-local-b-000", None)
+        .expect("prepare B");
+    assert_eq!(a.transfer_id, b.transfer_id);
+
+    let frame_a =
+        t.s.transfer_read(
+            &p,
+            input::<TransferRead>(json!({
+                "kbId": t.kb,
+                "transferId": a.transfer_id,
+                "offset": 0,
+                "idempotencyKey": "parallel-local-a-000",
+            })),
+        )
+        .expect("read A");
+    assert!(frame_a.eof);
+    // Reader A acknowledges twice (retry): artifact must stay READY for B.
+    for _ in 0..2 {
+        t.s.export_complete(
+            &p,
+            input::<ExportComplete>(json!({
+                "kbId": t.kb,
+                "transferId": a.transfer_id,
+                "idempotencyKey": "parallel-local-a-000",
+            })),
+        )
+        .expect("ack A");
+    }
+    assert!(t.artifact(&a.transfer_id).exists());
+    assert_eq!(t.active(), 1);
+
+    // Reader B can still read the complete archive and then release it.
+    let frame_b =
+        t.s.transfer_read(
+            &p,
+            input::<TransferRead>(json!({
+                "kbId": t.kb,
+                "transferId": b.transfer_id,
+                "offset": 0,
+                "idempotencyKey": "parallel-local-b-000",
+            })),
+        )
+        .expect("read B");
+    assert!(frame_b.eof);
+    assert_eq!(frame_b.bytes_base64, frame_a.bytes_base64);
+    t.s.export_complete(
+        &p,
+        input::<ExportComplete>(json!({
+            "kbId": t.kb,
+            "transferId": b.transfer_id,
+            "idempotencyKey": "parallel-local-b-000",
+        })),
+    )
+    .expect("ack B");
+    assert!(!t.artifact(&a.transfer_id).exists());
+    assert_eq!(t.active(), 0);
+
+    // Scenario 2: prepare with key K, start a keyless reader first, then attach
+    // a keyed reader using the same prepare key K; completing with K must
+    // acknowledge the alias (not the creator slot), and completing both must
+    // release the artifact immediately.
+    let job = t
+        .prepare(&p, "assets", "keyless-vs-keyed-000", None)
+        .expect("prepare keyless");
+    let keyless_frame = t.read(&p, &job.transfer_id, 0, None).expect("keyless read");
+    assert!(keyless_frame.eof);
+    let keyed_frame =
+        t.s.transfer_read(
+            &p,
+            input::<TransferRead>(json!({
+                "kbId": t.kb,
+                "transferId": job.transfer_id,
+                "offset": 0,
+                "idempotencyKey": "keyless-vs-keyed-000",
+            })),
+        )
+        .expect("keyed resumption read");
+    assert!(keyed_frame.eof);
+    t.complete(&job.transfer_id);
+    assert!(t.artifact(&job.transfer_id).exists());
+    assert_eq!(t.active(), 1);
+    t.s.export_complete(
+        &p,
+        input::<ExportComplete>(json!({
+            "kbId": t.kb,
+            "transferId": job.transfer_id,
+            "idempotencyKey": "keyless-vs-keyed-000",
+        })),
+    )
+    .expect("ack keyed resumption");
+    assert!(!t.artifact(&job.transfer_id).exists());
     assert_eq!(t.active(), 0);
 }

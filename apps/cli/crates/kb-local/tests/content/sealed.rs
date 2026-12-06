@@ -820,6 +820,7 @@ fn fix_revoked_symbols_export_from_current_and_historical_revisions() {
                     transfer_id: out.transfer_id.clone(),
                     offset: 0,
                     max_bytes: None,
+                    idempotency_key: None,
                 },
             )
             .unwrap();
@@ -833,9 +834,10 @@ fn fix_revoked_symbols_export_from_current_and_historical_revisions() {
         }
         t.s.export_complete(
             &reader,
-            TransferRef {
+            ExportCompleteInput {
                 kb_id: t.kb.id.clone(),
                 transfer_id: out.transfer_id,
+                idempotency_key: None,
             },
         )
         .unwrap();
