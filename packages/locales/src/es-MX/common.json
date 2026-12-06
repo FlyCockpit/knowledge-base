@@ -117,6 +117,13 @@
       }
     }
   },
+  "toast": {
+    "error": "Error",
+    "success": "Listo",
+    "warning": "Advertencia",
+    "info": "Información",
+    "message": "Aviso"
+  },
   "offline": {
     "backOnline": "Conexión restablecida.",
     "band": "No tienes conexión. Los cambios que hagas no se guardarán hasta que te vuelvas a conectar.",

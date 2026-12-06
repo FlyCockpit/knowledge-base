@@ -2146,11 +2146,14 @@ test("a deleted document comes back with Undo, with no false not-found toast", a
   await openDelete(page);
   await confirmDelete(page);
   await expect(
-    page.getByText(enKb.document.deletedToast.replace("{{path}}", docPath)),
+    page
+      .locator("[data-sileo-toast]")
+      .getByText(enKb.document.deletedToast.replace("{{path}}", docPath)),
   ).toBeVisible();
   await expect(page.getByText(enErrors.notFound)).toHaveCount(0);
   // The toast shows its action once expanded (hover, or its own autopilot).
   await page
+    .locator("[data-sileo-toast]")
     .getByText(enKb.document.deletedToast.replace("{{path}}", docPath))
     .hover({ timeout: ACTION_MS });
   // The flattened toast keeps a single <button data-sileo-toast> and renders the
@@ -2175,7 +2178,9 @@ test("Recently deleted on the KB page lists a deleted document and says its wind
   await openDelete(page);
   await confirmDelete(page);
   await expect(
-    page.getByText(enKb.document.deletedToast.replace("{{path}}", docPath)),
+    page
+      .locator("[data-sileo-toast]")
+      .getByText(enKb.document.deletedToast.replace("{{path}}", docPath)),
   ).toBeVisible();
   await go(page, `/en-US/kbs/${kb.id}`);
   const toggle = page.getByTestId("deleted-documents-toggle");

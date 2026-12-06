@@ -309,14 +309,17 @@ export default defineConfig(({ mode }) => {
             ) {
               return "tanstack";
             }
-            // `sileo` (Toaster) and `next-themes` (ThemeProvider) render in the
-            // root, so they're genuinely needed at first paint — keep them in the
-            // eager `ui` chunk. `lucide-react` is NOT listed here on purpose: a
-            // named chunk would collapse every icon used anywhere in the app
-            // (admin, dashboard, settings…) into one eager chunk, so first paint
-            // pays for icons it never renders. Left unlisted, Rollup splits icons
-            // into their owning route chunks and hoists shared ones automatically.
-            if (id.includes("/node_modules/sileo/") || id.includes("/node_modules/next-themes/")) {
+            // `next-themes` (ThemeProvider) renders in the root, so it's
+            // genuinely needed at first paint. `sileo` is NOT listed: it
+            // (plus the second `motion` copy it depends on) loads lazily
+            // via `@knowledge-base/ui/components/sileo`'s queueing facade, and a
+            // group here would drag it back into the eager graph.
+            // `lucide-react` is NOT listed here on purpose: a named chunk would
+            // collapse every icon used anywhere in the app (admin, dashboard,
+            // settings…) into one eager chunk, so first paint pays for icons it
+            // never renders. Left unlisted, Rollup splits icons into their
+            // owning route chunks and hoists shared ones automatically.
+            if (id.includes("/node_modules/next-themes/")) {
               return "ui";
             }
             if (

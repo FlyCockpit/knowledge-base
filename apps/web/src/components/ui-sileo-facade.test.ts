@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const backend = vi.hoisted(() => ({
   show: vi.fn((options: { id?: string }) => options.id ?? "sileo-default"),
@@ -6,20 +6,27 @@ const backend = vi.hoisted(() => ({
   error: vi.fn((options: { id?: string }) => options.id ?? "sileo-default"),
   info: vi.fn((options: { id?: string }) => options.id ?? "sileo-default"),
   warning: vi.fn((options: { id?: string }) => options.id ?? "sileo-default"),
+  action: vi.fn((options: { id?: string }) => options.id ?? "sileo-default"),
+  promise: vi.fn(),
   dismiss: vi.fn(),
   clear: vi.fn(),
 }));
 
-vi.mock("sileo", () => ({ sileo: backend, Toaster: () => null }));
-vi.mock("sileo/styles.css", () => ({}));
-
-const { pillTitleBudget, titleOverflowsPill, toast } = await import(
+const { pillTitleBudget, titleOverflowsPill, toast, toastQueue } = await import(
   "@knowledge-base/ui/components/sileo"
 );
 
+toastQueue.attach(backend as unknown as typeof import("sileo").sileo);
+
 describe("toast facade", () => {
   beforeEach(() => {
+    vi.stubGlobal("window", {});
     for (const fn of Object.values(backend)) fn.mockClear();
+  });
+
+  afterEach(() => {
+    toast.clear();
+    vi.unstubAllGlobals();
   });
 
   it("gives every toast its own id so two toasts stack instead of merging", () => {
@@ -31,14 +38,18 @@ describe("toast facade", () => {
     expect(backend.error.mock.calls.map(([options]) => options.id)).toEqual([first, second]);
   });
 
-  it("repeats a long message in the description so the clipped pill loses nothing", () => {
+  it("promotes a long message into a wrapped description under a short status title", () => {
     const long = "That code didn't work. Check your authenticator and try again.";
 
     toast.error(long);
     toast.success("Saved", { duration: 5000 });
 
     expect(backend.error).toHaveBeenCalledWith(
-      expect.objectContaining({ title: long, description: long }),
+      expect.objectContaining({
+        title: "Error",
+        description: long,
+        autopilot: { expand: 0, collapse: 0 },
+      }),
     );
     expect(backend.success).toHaveBeenCalledWith({
       id: expect.any(String),

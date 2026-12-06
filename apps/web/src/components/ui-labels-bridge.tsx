@@ -5,6 +5,23 @@ import { useTranslation } from "react-i18next";
 export function UiLabelsBridge({ children }: { children: ReactNode }) {
   const { t } = useTranslation("common");
   const close = t("actions.close");
-  const labels = useMemo(() => ({ close }), [close]);
+  const toastError = t("toast.error");
+  const toastSuccess = t("toast.success");
+  const toastWarning = t("toast.warning");
+  const toastInfo = t("toast.info");
+  const toastMessage = t("toast.message");
+  const labels = useMemo(
+    () => ({
+      close,
+      toast: {
+        error: toastError,
+        success: toastSuccess,
+        warning: toastWarning,
+        info: toastInfo,
+        message: toastMessage,
+      },
+    }),
+    [close, toastError, toastSuccess, toastWarning, toastInfo, toastMessage],
+  );
   return <UiLabelsProvider labels={labels}>{children}</UiLabelsProvider>;
 }

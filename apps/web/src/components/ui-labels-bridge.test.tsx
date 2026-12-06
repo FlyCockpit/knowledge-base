@@ -3,6 +3,7 @@ import esCommon from "@knowledge-base/locales/src/es-MX/common.json";
 import { AlertDialogContent } from "@knowledge-base/ui/components/alert-dialog";
 import { DialogContent } from "@knowledge-base/ui/components/dialog";
 import { SheetContent } from "@knowledge-base/ui/components/sheet";
+import { useUiLabels } from "@knowledge-base/ui/components/ui-labels";
 import { createInstance } from "i18next";
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -144,5 +145,35 @@ describe("modal accessibility", () => {
     if (!isValidElement<{ className: string }>(body)) throw new Error("Missing dialog body");
     for (const part of ["min-h-0", "overflow-y-auto", "overflow-x-hidden", "overscroll-contain"])
       expect(body.props.className.split(" ")).toContain(part);
+  });
+});
+
+function ToastLabelsProbe({ sink }: { sink: { toast?: ReturnType<typeof useUiLabels>["toast"] } }) {
+  sink.toast = useUiLabels().toast;
+  return null;
+}
+
+describe("UiLabelsBridge toast labels", () => {
+  it.each([
+    ["en-US", enCommon.toast],
+    ["es-MX", esCommon.toast],
+  ] as const)("supplies localized toast status titles for %s", async (language, expected) => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: language,
+      resources: { "en-US": { common: enCommon }, "es-MX": { common: esCommon } },
+      defaultNS: "common",
+      interpolation: { escapeValue: false },
+      react: { useSuspense: false },
+    });
+    const sink: { toast?: ReturnType<typeof useUiLabels>["toast"] } = {};
+    renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <UiLabelsBridge>
+          <ToastLabelsProbe sink={sink} />
+        </UiLabelsBridge>
+      </I18nextProvider>,
+    );
+    expect(sink.toast).toEqual(expected);
   });
 });

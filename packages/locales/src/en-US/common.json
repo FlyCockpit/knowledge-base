@@ -117,6 +117,13 @@
       }
     }
   },
+  "toast": {
+    "error": "Error",
+    "success": "Success",
+    "warning": "Warning",
+    "info": "Info",
+    "message": "Notice"
+  },
   "offline": {
     "backOnline": "Back online.",
     "band": "You're offline. Changes you make won't be saved until you reconnect.",

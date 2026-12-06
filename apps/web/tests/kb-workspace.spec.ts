@@ -684,7 +684,9 @@ test("phone: deleting an open main document removes it from Recent and offers Un
   await confirm.getByPlaceholder("DELETE").fill("DELETE");
   await confirm.getByRole("button", { name: enCommon.actions.delete, exact: true }).click();
   await expect(
-    page.getByText(enKb.document.deletedToast.replace("{{path}}", README)),
+    page
+      .locator("[data-sileo-toast]")
+      .getByText(enKb.document.deletedToast.replace("{{path}}", README)),
   ).toBeVisible();
   await expect(
     page.locator("[data-sileo-toast] [data-sileo-button]", { hasText: enKb.document.undo }),

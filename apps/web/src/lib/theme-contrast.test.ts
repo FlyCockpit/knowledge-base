@@ -462,6 +462,29 @@ describe("state inks and toasts follow the theme", () => {
     ]) {
       expect(alias(declarations(selector).get("color")), selector).toBe("popover-foreground");
     }
+    // Narrow phones shrink the toast width below 350px, and card toasts with a
+    // wrapped description paint the same popover surface and foreground tokens.
+    expect(viewport.get("--sileo-width")).toBe("min(350px, calc(100vw - 1.5rem))");
+    const card = declarations(
+      ":root [data-sileo-viewport] [data-sileo-toast]:has([data-sileo-content])",
+    );
+    expect(alias(card.get("background-color"))).toBe("popover");
+    expect(alias(card.get("color"))).toBe("popover-foreground");
+    // Short pills clip empty SVG margins and align cleanly on narrow phones in
+    // left, center, and right viewport positions.
+    expect(
+      declarations(
+        ":root [data-sileo-viewport] [data-sileo-toast]:not(:has([data-sileo-content])) [data-sileo-canvas]",
+      ).get("overflow-x"),
+    ).toBe("clip");
+    for (const edge of ["left", "center", "right"]) {
+      expect(
+        declarations(
+          `:root\n  [data-sileo-viewport][data-position$="${edge}"]\n  [data-sileo-toast]:not(:has([data-sileo-content]))\n  [data-sileo-svg]`,
+        ).get("position"),
+        `short pill SVG alignment for ${edge}`,
+      ).toBe("relative");
+    }
     expect(contrast(token(scope, "popover-foreground"), surface)).toBeGreaterThanOrEqual(AA);
   });
 });
@@ -667,8 +690,8 @@ describe("toast placement and touch targets", () => {
     expect(nav.match(/paddingBottom: "var\(--safe-area-bottom\)"/g)?.length).toBe(2);
   });
 
-  it("keeps the action content visible and in the toast hit area after pointer leave", () => {
-    const toast = ":root [data-sileo-toast]:has([data-sileo-button])";
+  it("keeps card content visible and in the toast hit area after pointer leave", () => {
+    const toast = ":root [data-sileo-viewport] [data-sileo-toast]:has([data-sileo-content])";
     const content = `${toast} [data-sileo-content]`;
     expect(find(toast, "height")).toEqual([{ value: "auto", media: "" }]);
     expect(find(content, "content-visibility")).toEqual([{ value: "visible", media: "" }]);
