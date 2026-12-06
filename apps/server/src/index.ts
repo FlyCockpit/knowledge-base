@@ -60,6 +60,12 @@ import {
 import { expectedIdentity } from "./expected-identity";
 import { createGitHttp } from "./git-http.js";
 import { httpServerOptions } from "./http-server-options.js";
+import {
+  createSlidingWindowRedisLimiter,
+  KB_ASSET_HTTP_POINTS,
+  KB_ASSET_HTTP_WINDOW_SECONDS,
+  KB_ASSET_IP_AUTH_CEILING_POINTS,
+} from "./kb-asset-rate-limit.js";
 import { createKbAssetRoutes } from "./kb-asset-routes.js";
 import { createKbExportRoutes } from "./kb-export-routes.js";
 import { createKbTokenRoutes } from "./kb-token-routes.js";
@@ -381,14 +387,42 @@ app.route(
   }),
 );
 
-const kbAssetHttpLimiter = new RateLimiterRedis({
+const kbAssetHttpLimiter = createSlidingWindowRedisLimiter({
   storeClient: redisConnection,
-  keyPrefix: "rl:kb-asset-http",
-  points: 120,
-  duration: 60,
+  // Versioned namespace (`:v2`) so Hash keys never collide with prior fixed-window strings.
+  keyPrefix: "rl:kb-asset-http:v2",
+  points: KB_ASSET_HTTP_POINTS,
+  durationSeconds: KB_ASSET_HTTP_WINDOW_SECONDS,
+});
+const kbAssetCredLimiter = createSlidingWindowRedisLimiter({
+  storeClient: redisConnection,
+  keyPrefix: "rl:kb-asset-cred:v1",
+  points: KB_ASSET_HTTP_POINTS,
+  durationSeconds: KB_ASSET_HTTP_WINDOW_SECONDS,
+});
+const kbAssetIpAuthCeiling = createSlidingWindowRedisLimiter({
+  storeClient: redisConnection,
+  keyPrefix: "rl:kb-asset-ip-auth:v1",
+  points: KB_ASSET_IP_AUTH_CEILING_POINTS,
+  durationSeconds: KB_ASSET_HTTP_WINDOW_SECONDS,
+});
+const kbAssetOuterRateLimit = createRateLimiterMiddleware(kbAssetHttpLimiter, {
+  failClosed: true,
 });
 
-app.use("/kb-assets/*", createRateLimiterMiddleware(kbAssetHttpLimiter, { failClosed: true }));
+// Malformed `/kb-assets/*` paths and non-GET/HEAD methods are IP-throttled
+// before returning 404 without touching Postgres. Valid GET/HEAD asset paths
+// enforce pre-auth per-credential + NAT-tolerant IP reserve/refund limits and
+// per-account (`uid:<userId>`) or anonymous IP sliding windows inside the route.
+app.use("/kb-assets/*", async (c, next) => {
+  if (
+    (c.req.method === "GET" || c.req.method === "HEAD") &&
+    /^\/kb-assets\/[^/]+\/[^/]+$/.test(c.req.path)
+  ) {
+    return next();
+  }
+  return kbAssetOuterRateLimit(c, next);
+});
 app.route(
   "/",
   createKbAssetRoutes({
@@ -399,9 +433,10 @@ app.route(
       return isImpersonatedSession(session) ? null : session;
     },
     isShuttingDown: lifecycle.isShuttingDown,
-    chargeAssetWork: async (c, points) => {
-      if (points > 0) await kbAssetHttpLimiter.consume(resolveKey(c), points);
-    },
+    rateLimiter: kbAssetHttpLimiter,
+    credLimiter: kbAssetCredLimiter,
+    ipAuthCeiling: kbAssetIpAuthCeiling,
+    resolveIp: resolveClientIp,
   }),
 );
 

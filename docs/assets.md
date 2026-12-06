@@ -40,6 +40,20 @@ commit. One bounded Range is supported (206/416); no multipart ranges or public
 signed download URL. Responses are private/no-store, nosniff and sandboxed.
 Missing/corrupt catalog bytes fail STORAGE_UNAVAILABLE, never a partial success.
 Removing HEAD's reference does not break a historical citation's manifest.
+Asset-read rate limits use a 60-second sliding window (120 points per 60 s: 1
+point per request plus whole-asset verification work of `ceil(assetSize / 256 KiB)`
+points, or `ceil(rangeBytes / 256 KiB)` when larger — `HEAD` and small `Range`
+reads still verify the asset and pay whole-asset verification points), keyed per
+account for signed-in browser and bearer users and per client IP
+(`TRUST_PROXY_HOPS`) for anonymous and rejected-credential requests. Signed-in
+users behind a shared NAT IP do not block each other, and hitting the ceiling
+waits only until the oldest spent points slide out of the 60-second window
+instead of starting a full new window. Presented cookies and bearer tokens also
+pass a pre-auth per-credential sliding window (short-circuited when an account's
+quota is exhausted) and a separate reserve-and-refund per-IP unverified-auth
+ceiling (600 failures per 60 s; valid authentications refund their reservation)
+so replaying exhausted credentials or flooding invalid tokens is throttled before
+hitting Postgres or JWKS.
 
 ## ZIP and clone
 

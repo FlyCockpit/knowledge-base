@@ -5,6 +5,7 @@ All notable changes to this project are documented in this file. The project fol
 ## Unreleased
 
 - Keep shared same-user export artifacts alive until every attached downloader acknowledges (or the download window expires), so parallel exports of the same knowledge base no longer fail with `NOT_FOUND` when one finishes first.
+- Key `/kb-assets/*` read rate limits per account for signed-in users (browser sessions and bearer tokens) and per IP for anonymous requests, using a 60-second sliding window instead of a full new window on block so users behind a shared NAT IP no longer block each other.
 - Prefer hybrid post-quantum key exchange (X25519MLKEM768) for TLS. Every HTTPS connection the `kb` CLI and `kb-client` make (remote MCP, `kb login`, embedding providers, model downloads) now uses rustls with the aws-lc-rs provider instead of ring and offers X25519MLKEM768 first; servers without it still connect with X25519. Building from source needs a C compiler for AWS-LC (already required for llama.cpp).
 - Release usability and provenance: `/ready` now reports `version` alongside `commit`; `/install.sh` extracts release archives with `tar -xoJf` so root installs keep root ownership instead of the archive builder UID; `docs/deploy.md` includes a self-hosting Compose recipe for the published GHCR images; container images and all attached GitHub Release assets receive SLSA build provenance (`source.tar.gz` is documented as the `apps/cli` workspace only); and `TURBO_TOKEN` uses a BuildKit secret mount in both Dockerfiles.
 

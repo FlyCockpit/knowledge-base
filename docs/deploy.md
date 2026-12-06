@@ -310,7 +310,7 @@ demoted identity. Instance administration does not confer private KB access.
 
 ### Client IP and reverse proxies
 
-Anonymous rate limits (sign-in, 2FA, MCP, public pages) key on the client IP.
+Anonymous rate limits (sign-in, 2FA, MCP, anonymous `/kb-assets` reads, public pages) key on the client IP. Signed-in `/kb-assets` reads key on the authenticated account using a 60-second sliding window (see [assets](./assets.md#media-and-historical-reads)).
 The server never trusts `X-Forwarded-For` by itself; `TRUST_PROXY_HOPS` is the
 exact number of proxies you run between the client and the server, and the
 client is the address the outermost of them appended:
