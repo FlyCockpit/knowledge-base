@@ -1,15 +1,15 @@
--- kb-local durable store schema, version 1.
+-- kb-local durable store schema, version 1 (shipped in 1.0.0).
 --
--- This is the ONLY durable schema file. The project is unreleased: later local chunks
--- extend this file in place (same user_version) instead of appending a
--- migration. `state.sqlite` is NOT disposable — it holds the store identity,
--- the KB registry, local authority and the operation journal. Derived index
--- files under `indexes/` are disposable and are never referenced by anything
--- that cannot be rebuilt from Git.
+-- Shipped migrations are immutable: never edit this file in place after 1.0.0;
+-- add numbered forward migrations (`0002_<name>.sql`, ...) to `MIGRATIONS` in
+-- `src/state.rs`. `state.sqlite` is NOT disposable — it holds the store
+-- identity, the KB registry, local authority and the operation journal. Derived
+-- index files under `indexes/` are disposable and are never referenced by
+-- anything that cannot be rebuilt from Git.
 --
 -- Applied once, inside one transaction, by the process that initializes an
--- empty store under the store lock. `PRAGMA user_version = 1` is set by the
--- initializer in the same transaction.
+-- empty store under the store lock. `PRAGMA user_version` is updated atomically
+-- with each migration step.
 
 -- Singleton store identity. `id = 1` enforces a single row.
 CREATE TABLE store_meta (

@@ -6,14 +6,32 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kb_client::types::{KbId, Permission, Uuid};
 use ring::rand::{SecureRandom, SystemRandom};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::StoreError;
 
-/// Schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
-/// The single initial schema; later local chunks extend it in place.
+/// One numbered forward migration of `state.sqlite`.
+///
+/// Shipped migrations are immutable once released (starting with `0001_initial`
+/// in 1.0.0): never edit an existing migration; append `0002_<name>.sql` with
+/// `version = 2` (and so on) so existing stores upgrade forward in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// The 1.0.0 initial schema (`PRAGMA user_version = 1`); immutable once shipped.
 pub const INITIAL_SQL: &str = include_str!("db/0001_initial.sql");
+/// Ordered forward migrations starting at the 1.0.0 baseline (`user_version = 1`).
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "0001_initial",
+    sql: INITIAL_SQL,
+}];
+/// Target schema version written to `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 /// SQLite busy timeout for every store connection.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -281,15 +299,15 @@ pub(crate) fn open_existing_bound(
     path: &Path,
     expected: Option<&Uuid>,
 ) -> Result<Connection, StoreError> {
-    let conn = Connection::open_with_flags(path, base_flags()).map_err(recovery_on_corrupt)?;
+    let mut conn = Connection::open_with_flags(path, base_flags()).map_err(recovery_on_corrupt)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    // Check identity before any pragma could write to a foreign file.
+    // Check version and identity before any pragma could write to a foreign file.
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(recovery_on_corrupt)?;
-    if version != SCHEMA_VERSION {
+    if version <= 0 || version > SCHEMA_VERSION {
         return Err(StoreError::RecoveryRequired(format!(
-            "state.sqlite schema version {version} is not {SCHEMA_VERSION}"
+            "state.sqlite schema version {version} is not supported (expected 1..={SCHEMA_VERSION})"
         )));
     }
     if let Some(expected) = expected {
@@ -305,7 +323,85 @@ pub(crate) fn open_existing_bound(
         }
     }
     apply_pragmas(&conn, true).map_err(recovery_on_corrupt_store)?;
+    if version < SCHEMA_VERSION {
+        apply_migrations(&mut conn, MIGRATIONS)?;
+    }
     Ok(conn)
+}
+
+/// Apply numbered forward migrations (`user_version` -> latest in `migrations`)
+/// to an initialized `state.sqlite` connection.
+///
+/// Each migration runs inside its own `BEGIN IMMEDIATE` transaction that
+/// re-reads `PRAGMA user_version` under SQLite's write lock before executing
+/// SQL and bumping `user_version`, so concurrent openers never double-apply and
+/// a failing migration rolls back cleanly without advancing `user_version`.
+pub fn apply_migrations(
+    conn: &mut Connection,
+    migrations: &[Migration],
+) -> Result<i64, StoreError> {
+    if migrations.is_empty() {
+        return Err(StoreError::RecoveryRequired(
+            "state.sqlite migration table is empty".into(),
+        ));
+    }
+    for (idx, migration) in migrations.iter().enumerate() {
+        let expected = i64::try_from(idx + 1).map_err(|_| {
+            StoreError::RecoveryRequired("state.sqlite migration version overflow".into())
+        })?;
+        if migration.version != expected {
+            return Err(StoreError::RecoveryRequired(format!(
+                "state.sqlite migration `{}` has version {}, expected {expected}",
+                migration.name, migration.version
+            )));
+        }
+    }
+    let target = migrations[migrations.len() - 1].version;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(recovery_on_corrupt)?;
+    if version <= 0 {
+        return Err(StoreError::RecoveryRequired(format!(
+            "state.sqlite schema version {version} is not initialized"
+        )));
+    }
+    if version > target {
+        return Err(StoreError::RecoveryRequired(format!(
+            "state.sqlite schema version {version} is newer than supported {target}"
+        )));
+    }
+    if version == target {
+        return Ok(version);
+    }
+    for migration in migrations.iter().filter(|m| m.version > version) {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(recovery_on_corrupt)?;
+        let current: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(recovery_on_corrupt)?;
+        if current > target {
+            return Err(StoreError::RecoveryRequired(format!(
+                "state.sqlite schema version {current} is newer than supported {target}"
+            )));
+        }
+        if current >= migration.version {
+            tx.commit().map_err(recovery_on_corrupt)?;
+            continue;
+        }
+        if current != migration.version - 1 {
+            return Err(StoreError::RecoveryRequired(format!(
+                "state.sqlite schema version {current} cannot step to {}",
+                migration.version
+            )));
+        }
+        tx.execute_batch(migration.sql)
+            .map_err(recovery_on_corrupt)?;
+        tx.pragma_update(None, "user_version", migration.version)
+            .map_err(recovery_on_corrupt)?;
+        tx.commit().map_err(recovery_on_corrupt)?;
+    }
+    Ok(target)
 }
 
 /// Open an existing `state.sqlite` read-only for metadata reads: no setting
@@ -367,7 +463,7 @@ pub(crate) fn initialize(path: &Path, store: &Uuid, owner: &Uuid) -> Result<(), 
     // needs an exclusive lock and can fail busy without waiting).
     apply_pragmas(&conn, true)?;
     let tx = conn.transaction()?;
-    tx.execute_batch(INITIAL_SQL)?;
+    tx.execute_batch(MIGRATIONS[0].sql)?;
     tx.execute(
         "INSERT INTO store_meta (id, store_uuid, owner_principal_id, cursor_key, created_at) \
          VALUES (1, ?1, ?2, ?3, ?4)",
@@ -378,6 +474,9 @@ pub(crate) fn initialize(path: &Path, store: &Uuid, owner: &Uuid) -> Result<(), 
             now_utc(),
         ),
     )?;
+    for migration in &MIGRATIONS[1..] {
+        tx.execute_batch(migration.sql)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     conn.close()

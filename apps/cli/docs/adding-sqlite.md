@@ -2,8 +2,10 @@
 
 kb-local already uses bundled rusqlite. Reuse its `Store`/database helpers and
 existing owner-only, no-follow filesystem/locking boundaries; do not add another
-`kb.db` or an independent migration system. The fresh durable schema is
-`crates/kb-local/src/db/0001_initial.sql`, extended in place. `state.sqlite`
+`kb.db` or an independent migration system. The durable schema uses numbered forward migrations starting at
+`crates/kb-local/src/db/0001_initial.sql` (`PRAGMA user_version = 1`, shipped in
+1.0.0). Never edit a shipped migration in place; append `0002_<name>.sql` (and
+so on) to `MIGRATIONS` in `crates/kb-local/src/state.rs`. `state.sqlite`
 contains authority, identities, receipts/journals, proposals and provider/sealed
 metadata and is not disposable. Missing state in a nonempty root fails closed.
 
