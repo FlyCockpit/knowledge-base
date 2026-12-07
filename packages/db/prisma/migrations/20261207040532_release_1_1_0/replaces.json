@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "release": "20261207040532_release_1_1_0",
+  "tag": "v1.0.0",
+  "replaces": [
+    {
+      "name": "20261206000000_export_reader_acks",
+      "checksum": "b7caec07c36ab920aa015a2fe69486c32b8e0c675eaa6854a79425d47af5c25d",
+      "contractChecksum": null
+    }
+  ]
+}
