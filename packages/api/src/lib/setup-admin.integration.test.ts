@@ -258,7 +258,11 @@ describe("boot-log [bootstrap] token against disposable Postgres", () => {
         expiresAt: new Date(Date.now() + 60_000),
       },
     });
-    const adapter = createBootstrapDatabaseAdapter(prisma)({} as never);
+    // Register `role` on the Better Auth user schema so `prismaAdapter` does
+    // not strip `role: "admin"` when `adapter.create` wins the race.
+    const adapter = createBootstrapDatabaseAdapter(prisma)({
+      user: { additionalFields: { role: { type: "string", required: false } } },
+    } as never);
 
     const [bootResult, baResult] = await Promise.allSettled([
       claimBootstrapAdmin({
