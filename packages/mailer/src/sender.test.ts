@@ -1,7 +1,7 @@
 import { smtpFromSchema } from "@knowledge-base/env/mailbox";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { senderHeader } from "./sender";
+import { senderHeader, senderName } from "./sender";
 
 describe("senderHeader", () => {
   it("names a bare SMTP_FROM address after the app", () => {
@@ -23,5 +23,21 @@ describe("senderHeader", () => {
     const header = senderHeader("a@kb.example", 'Say "hi"');
     expect(header).toBe('"Say \\"hi\\"" <a@kb.example>');
     expect(smtpFromSchema.safeParse(header).success).toBe(true);
+  });
+});
+
+describe("senderName", () => {
+  const original = process.env.VITE_APP_NAME;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.VITE_APP_NAME;
+    else process.env.VITE_APP_NAME = original;
+  });
+
+  it("normalizes whitespace consistently with resolveAppName", () => {
+    process.env.VITE_APP_NAME = "   ";
+    expect(senderName()).toBe("KnowledgeBase");
+    process.env.VITE_APP_NAME = "  Acme Docs  ";
+    expect(senderName()).toBe("Acme Docs");
   });
 });

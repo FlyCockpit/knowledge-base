@@ -1225,8 +1225,9 @@ export const ENV_VARS: EnvVar[] = [
     defaultFrom: "app",
     example: "Acme Docs",
     comment: [
-      "Optional product name override: page titles, header brand, PWA manifest",
-      "and the email sender name. Unset shows KnowledgeBase (KB on phones).",
+      "Optional product name override: page titles, header brand, PWA manifest,",
+      "the email sender name, and the 2FA authenticator label. Unset shows",
+      "KnowledgeBase (KB on phones).",
     ],
   },
   {

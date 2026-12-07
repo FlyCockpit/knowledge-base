@@ -531,7 +531,8 @@ describe("/$lang/setup", () => {
     fixture.twoFactorEnable.mockResolvedValueOnce({
       data: {
         method: "totp",
-        totpURI: "otpauth://totp/knowledge-base:admin@example.test?secret=JBSWY3DPEHPK3PXP",
+        totpURI:
+          "otpauth://totp/KnowledgeBase:admin@example.test?secret=JBSWY3DPEHPK3PXP&issuer=KnowledgeBase",
         backupCodes: ["CODE-1", "CODE-2"],
       },
       error: null,

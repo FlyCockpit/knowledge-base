@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APP_NAME_MAX_LENGTH, normalizeAppNameInput } from "../app-name.js";
 import { originUrl } from "../url.js";
 
 // ---------------------------------------------------------------------------
@@ -9,7 +10,10 @@ import { originUrl } from "../url.js";
 // ---------------------------------------------------------------------------
 
 export const webVars = {
-  VITE_APP_NAME: z.string().min(1).max(80).optional(),
+  VITE_APP_NAME: z.preprocess(
+    (value) => (typeof value === "string" ? normalizeAppNameInput(value) : value),
+    z.string().min(1).max(APP_NAME_MAX_LENGTH).optional(),
+  ),
   VITE_SERVER_URL: originUrl("VITE_SERVER_URL").optional(),
   VITE_DEV_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
   VITE_DEV_SERVER_URL: originUrl("VITE_DEV_SERVER_URL").optional(),

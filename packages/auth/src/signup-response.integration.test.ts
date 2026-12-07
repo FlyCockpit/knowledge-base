@@ -33,6 +33,7 @@ vi.mock("@knowledge-base/env/server", () => ({
   },
   SSO_ENABLED: false,
   FORCE_SSO: false,
+  resolveAppName: () => "KnowledgeBase",
 }));
 vi.mock("@knowledge-base/mailer", () => ({
   isEmailConfigured: () => envState.EMAIL_CONFIGURED,

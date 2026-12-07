@@ -146,12 +146,13 @@ RUN node -e "const f='package.json';const p=JSON.parse(require('fs').readFileSyn
 RUN find apps/web/src/routes -name '*.js' -delete 2>/dev/null || true
 
 # Build-time client env. Vite inlines VITE_* into the SPA bundle during the
-# build below — they are NOT read at runtime, so they must be present here.
-# Platforms that forward env vars into the Docker build inject them as build
-# args with matching keys. Both are
-# optional; an empty value falls back to the app default (VITE_APP_NAME -> "KnowledgeBase",
-# VITE_SERVER_URL -> window.location.origin). Changing either requires a REBUILD,
-# not just a restart.
+# build below; VITE_APP_NAME is also carried into the runner stage below so
+# server-side branding (2FA/otpauth issuer, /llms.txt, email sender) matches
+# the web bundle even when supplied only as a build arg. Platforms that forward
+# env vars into the Docker build inject them as build args with matching keys.
+# Both are optional; an empty value falls back to the app default
+# (VITE_APP_NAME -> "KnowledgeBase", VITE_SERVER_URL -> window.location.origin).
+# Changing either in the web bundle requires a REBUILD, not just a restart.
 # Worker note: Dockerfile.worker does NOT build the web SPA, so it needs no
 # matching ARG block — this is the one build-arg surface that legitimately
 # differs between the two Dockerfiles.
@@ -278,9 +279,15 @@ COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /app/
 # Smart HTTP must be present in the actual runtime stage.
 RUN test -x "$(git --exec-path)/git-http-backend"
 
+# Carry the build-time display name into the server runtime so 2FA/otpauth
+# issuers, /llms.txt, and outgoing mail match the built web SPA even when
+# VITE_APP_NAME was only supplied as a build arg. A runtime `-e VITE_APP_NAME=...`
+# still overrides this default.
+ARG VITE_APP_NAME=""
 ENV NODE_ENV=production \
     KB_DATA_ROOT=/var/lib/knowledge-base \
-    BACKUP_DIR=/app/backups
+    BACKUP_DIR=/app/backups \
+    VITE_APP_NAME=$VITE_APP_NAME
 # Default Node heap cap so the server behaves predictably on small hosts.
 # Deploy-time env always wins (`docker run -e NODE_OPTIONS=…` / the
 # orchestrator's env panel). SSR + Prisma + request handling live on the V8

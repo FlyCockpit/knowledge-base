@@ -25,6 +25,7 @@ vi.mock("@knowledge-base/env/server", () => ({
   SIGNUP_ENABLED: true,
   SSO_ENABLED: false,
   FORCE_SSO: false,
+  resolveAppName: () => "KnowledgeBase",
 }));
 vi.mock("@knowledge-base/mailer", () => ({
   isEmailConfigured: () => true,

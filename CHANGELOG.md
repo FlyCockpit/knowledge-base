@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file. The project follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **2FA authenticator issuer and icon use the deployment's branding:** TOTP setup QR codes and `otpauth://` URIs now use the deployment's configured display name (`VITE_APP_NAME`, defaulting to `KnowledgeBase`) instead of the `knowledge-base` slug, and include an `image` parameter pointing at `<origin>/pwa-512x512.png`. Existing authenticator entries continue working and keep their old label until re-added.
+
 ## 1.1.0 — 2026-12-07
 
 - **First-admin browser setup without SMTP:** on a fresh install with no administrator, the server now prints a single-use `[bootstrap]` token in the server container logs (30-minute expiry, re-printed every 5 minutes while unclaimed and unexpired so container-log viewers keep it visible, SHA-256 digest stored only, fail-closed per-IP rate limiting) for creating the first verified administrator at `/$lang/setup` with optional immediate TOTP setup — no `SMTP_*`, `SETUP_KEY`, or `ADMIN_EMAIL` required. Existing `SETUP_KEY` and SMTP `ADMIN_EMAIL` bootstrap flows remain supported. See [deploy](docs/deploy.md) and [hosting](docs/hosting.md).

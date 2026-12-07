@@ -16,6 +16,6 @@ export function senderHeader(from: string, appName: string): string {
 
 /** The display name for mail: VITE_APP_NAME validated by its canonical schema, else the default. */
 export function senderName(): string {
-  // Same canonical schema as the server's resolveAppName; empty counts as unset.
-  return webVars.VITE_APP_NAME.parse(process.env.VITE_APP_NAME || undefined) ?? DEFAULT_APP_NAME;
+  // Same canonical schema as the server's resolveAppName; blank counts as unset.
+  return webVars.VITE_APP_NAME.parse(process.env.VITE_APP_NAME) ?? DEFAULT_APP_NAME;
 }

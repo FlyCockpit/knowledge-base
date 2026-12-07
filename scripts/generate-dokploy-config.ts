@@ -249,6 +249,9 @@ function environments(compose: boolean, project: string) {
         "SETUP_KEY",
         "SIGNUP_ENABLED",
         "KB_MASTER_KEY",
+        // Optional display-name override (2FA/otpauth issuer, /llms.txt, mail);
+        // unset falls back to KnowledgeBase.
+        "VITE_APP_NAME",
       ]),
       NODE_ENV: "production",
       KB_DATA_ROOT: kbDataRoot,
@@ -264,7 +267,7 @@ function environments(compose: boolean, project: string) {
       ...values(assetRoleKeys.worker),
       ...values(smtpKeys),
       ...values(monitorKeys),
-      ...values(["KB_MASTER_KEY"]),
+      ...values(["KB_MASTER_KEY", "VITE_APP_NAME"]),
       NODE_ENV: "production",
       KB_DATA_ROOT: kbDataRoot,
       MIGRATE_ON_START: "false",
@@ -580,7 +583,8 @@ ${placement}
       context: ${context}
       dockerfile: Dockerfile
       args:
-        BUILD_VERSION: \${BUILD_VERSION:-}${keepGitDir}
+        BUILD_VERSION: \${BUILD_VERSION:-}
+        VITE_APP_NAME: \${VITE_APP_NAME:-}${keepGitDir}
     restart: unless-stopped
     stop_grace_period: 100s
 ${depends}

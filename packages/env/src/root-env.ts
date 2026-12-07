@@ -27,7 +27,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { config as loadEnv } from "dotenv";
+import { config as loadEnv, parse as parseDotenv } from "dotenv";
 
 /**
  * Files that only exist at the monorepo root. Checked as a set rather than a
@@ -88,6 +88,141 @@ export function resolveRootEnvPath(): string | null {
 // import plus a direct call), and repeating the same advice makes it read like
 // two distinct problems.
 
+export interface LoadRootDotenvOptions {
+  /** Override the repo root (for tests). */
+  root?: string;
+  /**
+   * Mirror `VITE_APP_NAME` from `apps/web/.env*` (following Vite's precedence)
+   * when unset in `process.env` and the repo-root `.env`. Defaults to `true`
+   * for server/worker processes; Vite's own config passes `false` so Vite's
+   * native `loadEnv(mode, ...)` keeps sole control of web `.env*` precedence.
+   */
+  includeWebAppName?: boolean;
+  /** Mode for `apps/web/.env.<mode>*` lookup (defaults to `process.env.NODE_ENV || "development"`). */
+  mode?: string;
+}
+
+function resolveExpandedVar(
+  name: string,
+  parsed: Record<string, string>,
+  processEnv: Record<string, string | undefined>,
+  seen: Set<string>,
+): string | undefined {
+  if (seen.has(name)) return undefined;
+  const fromProcess = processEnv[name];
+  if (fromProcess !== undefined) return fromProcess;
+  if (!Object.hasOwn(parsed, name)) return undefined;
+  const nextSeen = new Set(seen);
+  nextSeen.add(name);
+  return expandEnvValue(parsed[name]!, parsed, processEnv, nextSeen);
+}
+
+function findClosingBrace(source: string, openIndex: number): number {
+  let depth = 1;
+  for (let i = openIndex + 1; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "\\" && source[i + 1] === "$") {
+      i++;
+      continue;
+    }
+    if (ch === "$" && source[i + 1] === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function expandEnvValue(
+  raw: string,
+  parsed: Record<string, string>,
+  processEnv: Record<string, string | undefined>,
+  seen: Set<string>,
+): string {
+  // Match dotenv-expand / Vite's expansion syntax against a private env map,
+  // including balanced nested defaults like `${BRAND:-${FALLBACK:-Default}}`:
+  //   \$ (escaped literal $), ${VAR}, ${VAR:-default}, ${VAR-default}, $VAR
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === "\\" && raw[i + 1] === "$") {
+      out += "$";
+      i += 2;
+      continue;
+    }
+    if (raw[i] === "$" && raw[i + 1] === "{") {
+      const close = findClosingBrace(raw, i + 1);
+      if (close !== -1) {
+        const inner = raw.slice(i + 2, close);
+        const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([\s\S]*))?$/.exec(inner);
+        if (match) {
+          const [, name, op, fallback] = match;
+          const resolved = resolveExpandedVar(name!, parsed, processEnv, seen);
+          if (op === ":-") {
+            out +=
+              resolved !== undefined && resolved !== ""
+                ? resolved
+                : fallback
+                  ? expandEnvValue(fallback, parsed, processEnv, seen)
+                  : "";
+          } else if (op === "-") {
+            out +=
+              resolved !== undefined
+                ? resolved
+                : fallback
+                  ? expandEnvValue(fallback, parsed, processEnv, seen)
+                  : "";
+          } else {
+            out += resolved ?? "";
+          }
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (raw[i] === "$") {
+      const bare = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(raw.slice(i));
+      if (bare) {
+        out += resolveExpandedVar(bare[1]!, parsed, processEnv, seen) ?? "";
+        i += bare[0].length;
+        continue;
+      }
+    }
+    out += raw[i];
+    i++;
+  }
+  return out;
+}
+
+function webAppNameFromEnvFiles(root: string, mode: string): string | undefined {
+  // Match Vite's exact env-file order (lowest to highest priority, later wins):
+  //   .env < .env.local < .env.<mode> < .env.<mode>.local
+  const webDir = path.join(root, "apps", "web");
+  const files = [".env", ".env.local", ...(mode ? [`.env.${mode}`, `.env.${mode}.local`] : [])];
+  const parsed: Record<string, string> = {};
+  for (const filename of files) {
+    const filePath = path.join(webDir, filename);
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      Object.assign(parsed, parseDotenv(fs.readFileSync(filePath, "utf8")));
+    } catch {
+      // Unreadable optional web env file is ignored; env validation still runs.
+    }
+  }
+  if (!Object.hasOwn(parsed, "VITE_APP_NAME")) return undefined;
+  return expandEnvValue(
+    parsed.VITE_APP_NAME!,
+    parsed,
+    { ...process.env },
+    new Set(["VITE_APP_NAME"]),
+  );
+}
+
 /**
  * Load the repository-root `.env` into `process.env`.
  *
@@ -98,8 +233,8 @@ export function resolveRootEnvPath(): string | null {
  * A missing `.env` is a no-op, not an error — production containers inject env
  * vars and ship no `.env` file.
  */
-export function loadRootDotenv(): LoadRootDotenvResult {
-  const root = resolveRepoRoot();
+export function loadRootDotenv(options: LoadRootDotenvOptions = {}): LoadRootDotenvResult {
+  const root = options.root ?? resolveRepoRoot();
 
   if (!root) {
     // No pnpm-workspace.yaml / turbo.json above this module or the cwd (a
@@ -112,6 +247,21 @@ export function loadRootDotenv(): LoadRootDotenvResult {
   const envPath = path.join(root, ".env");
   // quiet: dotenv would otherwise print its own banner to stdout.
   const result = loadEnv({ path: envPath, quiet: true });
+
+  // `apps/web/.env*` is the documented local place for `VITE_APP_NAME` (Vite
+  // reads it for the web SPA). Mirror ONLY `VITE_APP_NAME` (in Vite's file
+  // precedence order) when unset in both the real environment and the root
+  // `.env` so local server branding (2FA issuer, `/llms.txt`, email sender)
+  // stays in lockstep without pulling web-only dev knobs (`VITE_DEV_PORT`, etc.)
+  // into server processes. Vite's own config opts out via `includeWebAppName: false`
+  // so `process.env` never outranks Vite's `.env.local` / `.env.<mode>` loading.
+  if (options.includeWebAppName !== false && process.env.VITE_APP_NAME === undefined) {
+    const mode = options.mode ?? (process.env.NODE_ENV || "development");
+    const webAppName = webAppNameFromEnvFiles(root, mode);
+    if (webAppName !== undefined) {
+      process.env.VITE_APP_NAME = webAppName;
+    }
+  }
 
   return {
     root,

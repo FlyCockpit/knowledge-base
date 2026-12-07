@@ -15,6 +15,10 @@ import {
 import { auth, passwordPepper } from "./index";
 
 const { Secret } = await vi.hoisted(() => import("@knowledge-base/env/secret"));
+const serverEnvMock = vi.hoisted(() => ({
+  corsOrigin: "https://web.example.test" as string | undefined,
+  resolveAppName: vi.fn(() => "KnowledgeBase"),
+}));
 
 vi.mock("@knowledge-base/env/server", () => ({
   env: {
@@ -22,12 +26,15 @@ vi.mock("@knowledge-base/env/server", () => ({
     BETTER_AUTH_URL: "https://api.example.test",
     PUBLIC_APP_URL: "https://web.example.test",
     BETTER_AUTH_SECRET: new Secret("sso-unit-fixture-secret-sso-unit-fixture-secret"),
-    CORS_ORIGIN: "https://web.example.test",
+    get CORS_ORIGIN() {
+      return serverEnvMock.corsOrigin;
+    },
   },
   ADMIN_EMAIL: undefined,
   SIGNUP_ENABLED: true,
   SSO_ENABLED: false,
   FORCE_SSO: false,
+  resolveAppName: () => serverEnvMock.resolveAppName(),
 }));
 vi.mock("@knowledge-base/mailer", () => ({
   isEmailConfigured: () => false,
@@ -1469,6 +1476,7 @@ describe("__Host- auth cookies and session IP minimization", () => {
       twoFactor: [],
     };
     const httpsAuth = betterAuth({
+      appName: "KnowledgeBase",
       baseURL: "https://kb.example.test",
       secret: "disposable-unit-test-secret-with-no-external-use",
       database: memoryAdapter(httpsDb),
@@ -1483,7 +1491,7 @@ describe("__Host- auth cookies and session IP minimization", () => {
       },
       emailAndPassword: { enabled: true },
       rateLimit: { enabled: false },
-      plugins: [realAdmin({ defaultRole: "user" }), realTwoFactor({ issuer: "knowledge-base" })],
+      plugins: [realAdmin({ defaultRole: "user" }), realTwoFactor({ issuer: "KnowledgeBase" })],
     });
     const ctx = await httpsAuth.$context;
     for (const cookieKey of ["session_token", "session_data", "two_factor", "admin_session"]) {
@@ -1644,5 +1652,262 @@ describe("__Host- auth cookies and session IP minimization", () => {
     expect(result).toEqual({
       data: { ...baseSession, ipAddress: "" },
     });
+  });
+});
+
+describe("two-factor TOTP issuer", () => {
+  function configuredTwoFactorIssuer(instance: { options: { plugins?: unknown[] } }): unknown {
+    const plugin = instance.options.plugins?.find(
+      (entry): entry is { id: string; options?: { issuer?: unknown } } =>
+        Boolean(entry && typeof entry === "object" && "id" in entry && entry.id === "two-factor"),
+    );
+    return plugin?.options?.issuer;
+  }
+
+  async function issueTotpUrisForConfiguredName(configuredName: string, requestedIssuer?: string) {
+    const [{ memoryAdapter }, { twoFactor: realTwoFactor }] = await Promise.all([
+      import("better-auth/adapters/memory"),
+      import("better-auth/plugins"),
+    ]);
+    serverEnvMock.resolveAppName.mockReturnValue(configuredName);
+    vi.resetModules();
+    const { auth: reloadedAuth } = await import("./index");
+    const resolvedIssuer = configuredTwoFactorIssuer(reloadedAuth);
+    const resolvedAppName = reloadedAuth.options.appName;
+    expect(resolvedAppName).toBe(configuredName);
+    expect(resolvedIssuer).toBe(configuredName);
+
+    const db: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      twoFactor: [],
+      verification: [],
+    };
+    const testSecret = "disposable-totp-issuer-test-secret-with-no-external-use";
+    const instance = betterAuth({
+      appName: resolvedAppName,
+      baseURL: "https://kb.example.test",
+      secret: testSecret,
+      database: memoryAdapter(db),
+      emailAndPassword: { enabled: true },
+      hooks: {
+        before: reloadedAuth.options.hooks.before,
+        after: reloadedAuth.options.hooks.after,
+      },
+      rateLimit: { enabled: false },
+      plugins: [realTwoFactor({ issuer: String(resolvedIssuer) })],
+    });
+    const email = "totp-user@example.test";
+    const password = "test-password-12345";
+    const signUp = await instance.handler(
+      new Request("https://kb.example.test/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://kb.example.test" },
+        body: JSON.stringify({ name: "Totp User", email, password }),
+      }),
+    );
+    expect(signUp.status).toBe(200);
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((entry) => entry.split(";")[0])
+      .filter(Boolean)
+      .join("; ");
+
+    const enablePayload =
+      requestedIssuer === undefined
+        ? { password, method: "totp" }
+        : { password, method: "totp", issuer: requestedIssuer };
+    const enabled = await instance.handler(
+      new Request("https://kb.example.test/api/auth/two-factor/enable", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://kb.example.test",
+          cookie,
+        },
+        body: JSON.stringify(enablePayload),
+      }),
+    );
+    expect(enabled.status).toBe(200);
+    const enableBody = (await enabled.json()) as { totpURI?: string };
+
+    const fetched = await instance.handler(
+      new Request("https://kb.example.test/api/auth/two-factor/get-totp-uri", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://kb.example.test",
+          cookie,
+        },
+        body: JSON.stringify({ password }),
+      }),
+    );
+    expect(fetched.status).toBe(200);
+    const fetchBody = (await fetched.json()) as { totpURI?: string };
+
+    return {
+      email,
+      password,
+      cookie,
+      db,
+      testSecret,
+      enableTotpURI: enableBody.totpURI ?? "",
+      getTotpURI: fetchBody.totpURI ?? "",
+    };
+  }
+
+  afterEach(() => {
+    serverEnvMock.corsOrigin = "https://web.example.test";
+    serverEnvMock.resolveAppName.mockReturnValue("KnowledgeBase");
+  });
+
+  it("uses the product display name by default on both enable and get-totp-uri (never the slug)", async () => {
+    expect(auth.options.appName).toBe("KnowledgeBase");
+    expect(configuredTwoFactorIssuer(auth)).toBe("KnowledgeBase");
+
+    const expectedImage = "https://web.example.test/pwa-512x512.png";
+    const { email, enableTotpURI, getTotpURI } =
+      await issueTotpUrisForConfiguredName("KnowledgeBase");
+    for (const uri of [enableTotpURI, getTotpURI]) {
+      const parsed = new URL(uri);
+      expect(parsed.protocol).toBe("otpauth:");
+      expect(parsed.host).toBe("totp");
+      expect(parsed.pathname).toBe(
+        `/${encodeURIComponent("KnowledgeBase")}:${encodeURIComponent(email)}`,
+      );
+      expect(parsed.searchParams.get("issuer")).toBe("KnowledgeBase");
+      expect(parsed.searchParams.get("image")).toBe(expectedImage);
+      expect(uri).toContain(`image=${encodeURIComponent(expectedImage)}`);
+      expect(uri).not.toContain("knowledge-base");
+      expect(uri).not.toContain("Better%20Auth");
+    }
+  });
+
+  it("flows a custom configured display name through to both enable and get-totp-uri", async () => {
+    const customName = "Acme Docs";
+    const expectedImage = "https://web.example.test/pwa-512x512.png";
+    const { email, enableTotpURI, getTotpURI } = await issueTotpUrisForConfiguredName(customName);
+    for (const uri of [enableTotpURI, getTotpURI]) {
+      const parsed = new URL(uri);
+      expect(parsed.protocol).toBe("otpauth:");
+      expect(parsed.host).toBe("totp");
+      expect(parsed.pathname).toBe(
+        `/${encodeURIComponent(customName)}:${encodeURIComponent(email)}`,
+      );
+      expect(parsed.searchParams.get("issuer")).toBe(customName);
+      expect(parsed.searchParams.get("image")).toBe(expectedImage);
+      expect(uri).toContain(`image=${encodeURIComponent(expectedImage)}`);
+    }
+  });
+
+  it.each(["knowledge-base", "Better Auth"])(
+    "ignores a client-supplied issuer override (%s) on /two-factor/enable via the production before hook",
+    async (spoofedIssuer) => {
+      const customName = "Acme Docs";
+      const expectedImage = "https://web.example.test/pwa-512x512.png";
+      const { email, enableTotpURI, getTotpURI } = await issueTotpUrisForConfiguredName(
+        customName,
+        spoofedIssuer,
+      );
+      for (const uri of [enableTotpURI, getTotpURI]) {
+        const parsed = new URL(uri);
+        expect(parsed.pathname).toBe(
+          `/${encodeURIComponent(customName)}:${encodeURIComponent(email)}`,
+        );
+        expect(parsed.searchParams.get("issuer")).toBe(customName);
+        expect(parsed.searchParams.get("image")).toBe(expectedImage);
+        expect(uri).not.toContain(encodeURIComponent(spoofedIssuer));
+      }
+    },
+  );
+
+  it("falls back to BETTER_AUTH_URL origin for the otpauth image param when CORS_ORIGIN is unset", async () => {
+    serverEnvMock.corsOrigin = undefined;
+    const expectedImage = "https://api.example.test/pwa-512x512.png";
+    const { enableTotpURI, getTotpURI } = await issueTotpUrisForConfiguredName("KnowledgeBase");
+    for (const uri of [enableTotpURI, getTotpURI]) {
+      const parsed = new URL(uri);
+      expect(parsed.searchParams.get("image")).toBe(expectedImage);
+      expect(uri).toContain(`image=${encodeURIComponent(expectedImage)}`);
+    }
+  });
+
+  it("verifies existing TOTP enrolments created under the legacy slug after the issuer changes", async () => {
+    const [{ memoryAdapter }, { symmetricDecrypt }, { twoFactor: realTwoFactor }] =
+      await Promise.all([
+        import("better-auth/adapters/memory"),
+        import("better-auth/crypto"),
+        import("better-auth/plugins"),
+      ]);
+    const db: Record<string, Record<string, unknown>[]> = {
+      user: [],
+      account: [],
+      session: [],
+      twoFactor: [],
+      verification: [],
+    };
+    const testSecret = "disposable-totp-compat-test-secret-with-no-external-use";
+    const password = "test-password-12345";
+    const legacyAuth = betterAuth({
+      baseURL: "https://kb.example.test",
+      secret: testSecret,
+      database: memoryAdapter(db),
+      emailAndPassword: { enabled: true },
+      rateLimit: { enabled: false },
+      plugins: [realTwoFactor({ issuer: "knowledge-base" })],
+    });
+    const signUp = await legacyAuth.handler(
+      new Request("https://kb.example.test/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://kb.example.test" },
+        body: JSON.stringify({ name: "Legacy User", email: "legacy@example.test", password }),
+      }),
+    );
+    expect(signUp.status).toBe(200);
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((entry) => entry.split(";")[0])
+      .filter(Boolean)
+      .join("; ");
+    const enabled = await legacyAuth.handler(
+      new Request("https://kb.example.test/api/auth/two-factor/enable", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://kb.example.test",
+          cookie,
+        },
+        body: JSON.stringify({ password, method: "totp" }),
+      }),
+    );
+    expect(enabled.status).toBe(200);
+    const encryptedSecret = String(db.twoFactor?.[0]?.secret ?? "");
+    const rawSecret = await symmetricDecrypt({ key: testSecret, data: encryptedSecret });
+
+    // Upgrade the server's configured display name and verify a TOTP code against
+    // the same stored secret — issuer is only an otpauth URI label.
+    const upgradedAuth = betterAuth({
+      appName: "Acme Docs",
+      baseURL: "https://kb.example.test",
+      secret: testSecret,
+      database: memoryAdapter(db),
+      emailAndPassword: { enabled: true },
+      rateLimit: { enabled: false },
+      plugins: [realTwoFactor({ issuer: "Acme Docs" })],
+    });
+    const { code } = await upgradedAuth.api.generateTOTP({ body: { secret: rawSecret } });
+    const verified = await upgradedAuth.handler(
+      new Request("https://kb.example.test/api/auth/two-factor/verify-totp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://kb.example.test",
+          cookie,
+        },
+        body: JSON.stringify({ code }),
+      }),
+    );
+    expect(verified.status).toBe(200);
   });
 });

@@ -271,29 +271,43 @@ describe("server env — dedicated worker topology", () => {
 });
 
 describe("server env — resolveAppName", () => {
-  it("defaults to App when unset or empty (Docker exports empty-string ARGs)", async () => {
+  it("defaults to App when unset, empty, or whitespace-only (Docker exports empty-string ARGs)", async () => {
     const mod = await importServerEnv();
     expect(mod.resolveAppName(undefined)).toBe("KnowledgeBase");
     expect(mod.resolveAppName("")).toBe("KnowledgeBase");
+    expect(mod.resolveAppName("   ")).toBe("KnowledgeBase");
   });
 
-  it("passes through a configured name via the canonical web schema", async () => {
+  it("passes through and trims a configured name via the canonical web schema", async () => {
     const mod = await importServerEnv();
+    const { normalizeAppName } = await import("./app-name.js");
+    const { webVars } = await import("./vars/web.js");
     expect(mod.resolveAppName("Acme")).toBe("Acme");
+    expect(mod.resolveAppName("  Acme Docs  ")).toBe("Acme Docs");
+    expect(webVars.VITE_APP_NAME.parse("   ")).toBeUndefined();
+    expect(webVars.VITE_APP_NAME.parse("  Acme Docs  ")).toBe("Acme Docs");
+    expect(normalizeAppName("   ")).toBe("KnowledgeBase");
+    expect(normalizeAppName("  Acme Docs  ")).toBe("Acme Docs");
+    // Length limit applies to the trimmed display name across all consumers.
+    const maxName = "x".repeat(80);
+    expect(mod.resolveAppName(`  ${maxName}  `)).toBe(maxName);
+    expect(webVars.VITE_APP_NAME.parse(`  ${maxName}  `)).toBe(maxName);
   });
 
   it("fails fast on names the client schema rejects", async () => {
     const mod = await importServerEnv();
-    try {
-      mod.resolveAppName("x".repeat(81));
-      throw new Error("expected validation to fail");
-    } catch (error) {
-      const { logRecord } = await import("./log.js");
-      expect(logRecord("server.startup", {}, error)).toMatchObject({
-        setting: "VITE_APP_NAME",
-        reason: "TOO_BIG",
-        errorCode: "INVALID_ENV",
-      });
+    for (const bad of ["x".repeat(81), `  ${"x".repeat(81)}  `]) {
+      try {
+        mod.resolveAppName(bad);
+        throw new Error("expected validation to fail");
+      } catch (error) {
+        const { logRecord } = await import("./log.js");
+        expect(logRecord("server.startup", {}, error)).toMatchObject({
+          setting: "VITE_APP_NAME",
+          reason: "TOO_BIG",
+          errorCode: "INVALID_ENV",
+        });
+      }
     }
   });
 });

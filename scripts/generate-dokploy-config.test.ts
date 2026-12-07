@@ -211,12 +211,22 @@ test("native applications reference only the five set-once keys; the rest are li
     ["server", "BETTER_AUTH_SECRET_PREVIOUS"],
     ["server", "SMTP_HOST"],
     ["server", "BACKUP_AGE_RECIPIENT"],
+    ["server", "VITE_APP_NAME"],
     ["worker", "SMTP_HOST"],
+    ["worker", "VITE_APP_NAME"],
     ["backup", "BACKUP_S3_SECRET_ACCESS_KEY"],
   ] as const) {
     assert.ok(!(key in app(role).environment), `${role} ${key}`);
     assert.ok(config.optionalEnvironmentKeys[role]?.includes(key), `${role} ${key}`);
   }
+  const yaml = generateDokployCompose(defaults);
+  const serverYaml = service(yaml, "server");
+  assert.match(serverYaml, /VITE_APP_NAME: \$\{VITE_APP_NAME:-\}/);
+  assert.match(serverYaml, /VITE_APP_NAME: "\$\{VITE_APP_NAME:-\}"/);
+  assert.match(service(yaml, "worker"), /VITE_APP_NAME: "\$\{VITE_APP_NAME:-\}"/);
+  const runnerStage = read("Dockerfile").split(/^FROM .+ AS runner$/im)[1] ?? "";
+  assert.match(runnerStage, /^ARG VITE_APP_NAME=""$/m);
+  assert.match(runnerStage, /VITE_APP_NAME=\$VITE_APP_NAME/);
   // Without the backup service there is no backup list.
   assert.equal(
     generateDokployConfig({ ...defaults, backups: false }).optionalEnvironmentKeys.backup,

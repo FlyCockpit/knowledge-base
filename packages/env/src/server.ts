@@ -105,12 +105,13 @@ export const SIGNUP_ENABLED: boolean = env.SIGNUP_ENABLED;
 // Server-side display name. VITE_APP_NAME is declared exactly once — in
 // ./vars/web.ts (the one-surface rule in scripts/lib/env-schema.ts forbids
 // re-declaring it here) — but the server needs it too (seo.ts renders it into
-// /llms.txt, and the Docker image carries it as a runtime ENV). resolveAppName
-// validates the raw runtime value against that same canonical schema instead
-// of reading process.env inline, so an overlong/mistyped value fails fast at
-// boot like every other env var instead of shipping into public SEO files.
+// /llms.txt, auth uses it as the 2FA/otpauth issuer and app name, and the
+// Docker image carries it as a runtime ENV). resolveAppName validates the raw
+// runtime value against that same canonical schema instead of reading
+// process.env inline, so an overlong/mistyped value fails fast at boot like
+// every other env var instead of shipping into public SEO files or TOTP URIs.
 export function resolveAppName(raw: string | undefined = process.env.VITE_APP_NAME): string {
-  const result = webVars.VITE_APP_NAME.safeParse(raw || undefined);
+  const result = webVars.VITE_APP_NAME.safeParse(raw);
   if (!result.success) {
     onEnvValidationError(
       result.error.issues.map((issue) => ({ ...issue, path: ["VITE_APP_NAME", ...issue.path] })),

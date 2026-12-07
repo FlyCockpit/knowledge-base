@@ -1,7 +1,7 @@
 import { DEFAULT_LOCALE, isSupportedLocale } from "@knowledge-base/config/locales";
 import prisma from "@knowledge-base/db";
 import { errorClassOf, logInternalError } from "@knowledge-base/env/log";
-import { env, FORCE_SSO, SSO_ENABLED } from "@knowledge-base/env/server";
+import { env, FORCE_SSO, resolveAppName, SSO_ENABLED } from "@knowledge-base/env/server";
 import {
   isEmailConfigured,
   renderResetPassword,
@@ -62,6 +62,7 @@ import {
   wasUserCreatedInRequest,
 } from "./signup-response.js";
 import { TWO_FACTOR_ALLOW_PASSWORDLESS_ENROLLMENT } from "./two-factor-policy.js";
+import { applyTwoFactorTotpBranding, resolveTwoFactorTotpBranding } from "./two-factor-totp-uri.js";
 import { ADMIN_CREATE_USER_PATH } from "./user-columns.js";
 import {
   BOOTSTRAP_TOKEN_IDENTIFIER,
@@ -87,8 +88,21 @@ export const passwordPepper = createPasswordPepper({
   previousSecret: env.BETTER_AUTH_SECRET_PREVIOUS?.reveal(),
 });
 
+// Single source of truth for the deployment's TOTP branding: configured display
+// name (`VITE_APP_NAME`, defaulting to `DEFAULT_APP_NAME`, never a slug) plus
+// the public 512px logo URL. The display name is passed to both
+// `betterAuth({ appName })` — which Better Auth's `/two-factor/get-totp-uri`
+// reads via `ctx.context.appName` because `twoFactor` does not forward
+// `options.issuer` to its TOTP sub-plugin — and `twoFactor({ issuer })` —
+// which `/two-factor/enable` reads — and `hooks.after` post-processes every
+// returned `totpURI` through `applyTwoFactorTotpBranding` to attach `image=`.
+const twoFactorBranding = resolveTwoFactorTotpBranding({
+  appName: resolveAppName(),
+  webOrigin: env.CORS_ORIGIN || env.BETTER_AUTH_URL,
+});
+
 const twoFactorPlugin = twoFactor({
-  issuer: "knowledge-base",
+  issuer: twoFactorBranding.issuer,
   // SSO-only users have no credential password to confirm. Better Auth
   // still requires a password whenever a credential account exists, so
   // this lets an authenticated SSO session enroll without weakening the
@@ -166,6 +180,7 @@ function logRevocationFailure(
 }
 
 export const auth = betterAuth({
+  appName: twoFactorBranding.issuer,
   // The base Prisma adapter keeps Better Auth's default transaction:false.
   // This app's bootstrap/identity wrapper deliberately supplies explicit
   // transactions for singleton selection and identity writes (bootstrap.ts).
@@ -247,6 +262,20 @@ export const auth = betterAuth({
       }
       // Endpoint work may mutate sessions and needs the original live adapter.
       ctx.context.internalAdapter = adapter;
+      if (
+        ctx.path === "/two-factor/enable" &&
+        ctx.body &&
+        typeof ctx.body === "object" &&
+        !Array.isArray(ctx.body)
+      ) {
+        // Always emit TOTP URIs with the deployment's configured display name;
+        // never let a request body override `issuer` to a slug or arbitrary string.
+        return {
+          context: {
+            body: { ...(ctx.body as Record<string, unknown>), issuer: twoFactorBranding.issuer },
+          },
+        };
+      }
       if (ctx.path !== RESET_PASSWORD_PATH) return;
       // A reset link that was not mailed to the account's own address is
       // spendable only while the account is a pending invite: one left over
@@ -291,6 +320,25 @@ export const auth = betterAuth({
       // credentials stay revoked.
     }),
     after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/two-factor/enable" || ctx.path === "/two-factor/get-totp-uri") {
+        const returned = ctx.context.returned;
+        if (
+          !isAPIError(returned) &&
+          returned &&
+          typeof returned === "object" &&
+          "totpURI" in returned &&
+          typeof (returned as { totpURI?: unknown }).totpURI === "string"
+        ) {
+          return ctx.json({
+            ...(returned as Record<string, unknown>),
+            totpURI: applyTwoFactorTotpBranding(
+              (returned as { totpURI: string }).totpURI,
+              twoFactorBranding,
+            ),
+          });
+        }
+        return;
+      }
       if (ctx.path === "/change-password") {
         // Better Auth verifies the old password before its transaction. This
         // sweep runs only after the new password commits, so a failure cannot
