@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { auth } from "@knowledge-base/auth";
 import { recordTwoFactorGraceStartAtCreation } from "@knowledge-base/auth/ban";
 import {
@@ -9,11 +9,16 @@ import {
   FIRST_USER_ROLE,
   lockBootstrapState,
 } from "@knowledge-base/auth/bootstrap";
-import { DEFAULT_LOCALE } from "@knowledge-base/config/locales";
+import {
+  BOOTSTRAP_TOKEN_IDENTIFIER,
+  SETUP_TOKEN_PREFIX,
+} from "@knowledge-base/auth/user-creation-policy";
+import { DEFAULT_LOCALE, isSupportedLocale, type Locale } from "@knowledge-base/config/locales";
 import prisma, { type Prisma } from "@knowledge-base/db";
 import { lockIdentityAuthority } from "@knowledge-base/db/authority-lock";
 import { withLockSlot } from "@knowledge-base/db/lock-slots";
-import { env } from "@knowledge-base/env/server";
+import { type BootstrapTokenEvent, logEvent } from "@knowledge-base/env/log";
+import { ADMIN_EMAIL, env } from "@knowledge-base/env/server";
 
 /**
  * SETUP_KEY first-admin bootstrap. `issueSetupLink` (called by
@@ -43,8 +48,19 @@ import { env } from "@knowledge-base/env/server";
  * issuing a new one replaces it.
  */
 
-/** Verification-row prefix of a setup link: `setup-admin:<sha256(token)>`. */
-export const SETUP_TOKEN_PREFIX = "setup-admin:";
+export { BOOTSTRAP_TOKEN_IDENTIFIER, SETUP_TOKEN_PREFIX };
+
+/** How long a boot-log `[bootstrap]` token stays valid before requiring a restart. */
+export const BOOTSTRAP_TOKEN_TTL_SECONDS = 30 * 60;
+
+/** Upper bound on presented bootstrap tokens before hashing (real token = 43 base64url chars). */
+export const BOOTSTRAP_TOKEN_MAX_LENGTH = 256;
+
+const BOOTSTRAP_TOKEN_BYTES = 32;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+// Compared against whenever no valid digest is present, so `timingSafeEqual`
+// always compares two 32-byte digests along the same code path.
+const PLACEHOLDER_DIGEST = createHash("sha256").update(randomBytes(BOOTSTRAP_TOKEN_BYTES)).digest();
 
 /** Better-Auth's id for an email/password account (`Account.providerId`). */
 const CREDENTIAL_PROVIDER_ID = "credential";
@@ -92,6 +108,257 @@ export function setupLinkUrl(token: string): string {
 
 function deleteSetupLinks(tx: Tx) {
   return tx.verification.deleteMany({ where: { identifier: { startsWith: SETUP_TOKEN_PREFIX } } });
+}
+
+function deleteBootstrapTokens(tx: Tx) {
+  return tx.verification.deleteMany({ where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER } });
+}
+
+function sha256Digest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+/**
+ * Constant-time check of a presented boot-log bootstrap token against its
+ * stored SHA-256 hex digest. Both sides are 32-byte buffers, so
+ * `timingSafeEqual` runs unconditionally regardless of input length or
+ * whether an active token exists.
+ */
+export function verifyBootstrapTokenDigest(
+  candidate: unknown,
+  storedHex: string | null | undefined,
+): boolean {
+  const presented =
+    typeof candidate === "string" &&
+    candidate.length > 0 &&
+    candidate.length <= BOOTSTRAP_TOKEN_MAX_LENGTH
+      ? candidate
+      : "";
+  const expected =
+    typeof storedHex === "string" && SHA256_HEX_PATTERN.test(storedHex)
+      ? Buffer.from(storedHex, "hex")
+      : null;
+  const equal = timingSafeEqual(sha256Digest(presented), expected ?? PLACEHOLDER_DIGEST);
+  return equal && expected !== null && presented !== "";
+}
+
+/** Absolute URL of the browser first-admin setup page (`/$lang/setup`). */
+export function bootstrapSetupUrl(locale: Locale = DEFAULT_LOCALE): string {
+  return new URL(`/${locale}/setup`, env.CORS_ORIGIN || env.BETTER_AUTH_URL).toString();
+}
+
+/** Whether an unexpired boot-log `[bootstrap]` token currently exists. */
+export async function hasActiveBootstrapToken(now = new Date()): Promise<boolean> {
+  const row = await prisma.verification.findFirst({
+    where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER, expiresAt: { gt: now } },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  return row !== null;
+}
+
+export type IssueBootstrapTokenResult =
+  | { kind: "admin_exists" }
+  | { kind: "force_sso" }
+  | { kind: "issued"; expiresAt: Date };
+
+/**
+ * Startup step: when bootstrap is incomplete (no admin or pre-existing users)
+ * and password sign-in is enabled, issue a short-lived single-use `[bootstrap]`
+ * setup token, store ONLY its SHA-256 digest in `Verification`, and emit the
+ * validated `setup.bootstrap-token` record ONCE over the structured output
+ * channel (published to container stdout under `[bootstrap]`).
+ *
+ * Replaces any earlier boot-log token (restarting the container while no admin
+ * exists prints a fresh token). Under `FORCE_SSO` no token is issued because a
+ * password-created admin could not sign in; emits recovery guidance instead.
+ */
+export async function issueBootstrapTokenIfNeeded(
+  opts: {
+    ttlSeconds?: number;
+    now?: Date;
+    forceSso?: boolean;
+    setupUrl?: string;
+    log?: (event: BootstrapTokenEvent) => void;
+  } = {},
+): Promise<IssueBootstrapTokenResult> {
+  const ttlSeconds = opts.ttlSeconds ?? BOOTSTRAP_TOKEN_TTL_SECONDS;
+  const now = opts.now ?? new Date();
+  const forceSso = opts.forceSso ?? false;
+  const log =
+    opts.log ?? ((event: BootstrapTokenEvent) => logEvent("setup.bootstrap-token", event));
+
+  const outcome = await withLockSlot(() =>
+    prisma.$transaction(async (tx) => {
+      const state = await lockBootstrapState(tx);
+      if (
+        state.completedAt != null ||
+        (await adoptExistingUsers(tx, currentPolicy()))?.completedAt != null
+      ) {
+        await deleteBootstrapTokens(tx);
+        return { kind: "admin_exists" as const };
+      }
+      if (forceSso) {
+        await deleteBootstrapTokens(tx);
+        return { kind: "force_sso" as const };
+      }
+      const token = randomBytes(BOOTSTRAP_TOKEN_BYTES).toString("base64url");
+      const digestHex = sha256Digest(token).toString("hex");
+      const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+      await deleteBootstrapTokens(tx);
+      await tx.verification.create({
+        data: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER, value: digestHex, expiresAt },
+        select: { id: true },
+      });
+      return { kind: "issued" as const, token, expiresAt };
+    }),
+  );
+
+  if (outcome.kind === "admin_exists") return outcome;
+  if (outcome.kind === "force_sso") {
+    log({ event: "force-sso" });
+    return outcome;
+  }
+
+  const ttlMinutes = Math.max(1, Math.round(ttlSeconds / 60));
+  const setupUrl = opts.setupUrl ?? bootstrapSetupUrl();
+  log({ event: "issued", token: outcome.token, setupUrl, ttlMinutes });
+  return { kind: "issued", expiresAt: outcome.expiresAt };
+}
+
+export type ClaimBootstrapAdminResult =
+  | { kind: "claimed"; userId: string }
+  | { kind: "invalid_token" }
+  | { kind: "email_not_allowed" }
+  | { kind: "email_taken" }
+  | { kind: "password_too_short" | "password_too_long" };
+
+/**
+ * Spend the boot-log `[bootstrap]` token from the browser `/setup` page to
+ * create the first administrator (email verified) with a password.
+ *
+ * Security invariants:
+ *   - Constant-time SHA-256 digest check runs BEFORE password hashing,
+ *     bootstrap-state checks, allowlist checks, or email-taken checks, so a
+ *     caller without the 256-bit token cannot burn scrypt CPU or probe state.
+ *   - Re-verifies the token, expiry, and incomplete `BootstrapState` under
+ *     KB's exact lock order (`lockIdentityAuthority` → `lockBootstrapState`),
+ *     then creates `User` + two-factor grace start + credential `Account`,
+ *     completes `BootstrapState`, and deletes both `bootstrap-admin:active`
+ *     and `setup-admin:*` tokens in one transaction.
+ *   - When `ADMIN_EMAIL` is set, restricts the first admin to that address;
+ *     when unset (e.g. one-click Dokploy deploys), any valid email is accepted
+ *     because the 256-bit boot-log token proves operator privilege.
+ *   - Never promotes an existing account, and does not burn the token on
+ *     fixable operator errors (`email_not_allowed`, `email_taken`, password
+ *     policy).
+ */
+export async function claimBootstrapAdmin({
+  token,
+  name,
+  email,
+  password,
+  locale,
+  adminEmail = ADMIN_EMAIL,
+  clock = () => new Date(),
+}: {
+  token: string;
+  name: string;
+  email: string;
+  password: string;
+  locale?: string;
+  adminEmail?: string | undefined;
+  clock?: () => Date;
+}): Promise<ClaimBootstrapAdminResult> {
+  const live = await prisma.verification.findFirst({
+    where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    orderBy: { createdAt: "desc" },
+    select: { value: true, expiresAt: true },
+  });
+  const tokenValid = verifyBootstrapTokenDigest(token, live?.value);
+  if (!tokenValid || !live || live.expiresAt <= clock()) {
+    return { kind: "invalid_token" };
+  }
+
+  const authContext = await auth.$context;
+  const { minPasswordLength, maxPasswordLength } = authContext.password.config;
+  if (password.length < minPasswordLength) return { kind: "password_too_short" };
+  if (password.length > maxPasswordLength) return { kind: "password_too_long" };
+
+  // Hash outside the DB locks so scrypt never holds a lock slot.
+  const passwordHash = await authContext.password.hash(password);
+  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedAdminEmail = adminEmail?.trim().toLowerCase() || undefined;
+  const trimmedName = name.trim().slice(0, 100);
+  const resolvedLocale: Locale = isSupportedLocale(locale) ? locale : DEFAULT_LOCALE;
+
+  try {
+    return await withLockSlot(() =>
+      prisma.$transaction(async (tx): Promise<ClaimBootstrapAdminResult> => {
+        // Same lock order as every identity write: authority lock, then bootstrap singleton.
+        await lockIdentityAuthority(tx);
+        const state = await lockBootstrapState(tx);
+        const current = await tx.verification.findFirst({
+          where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+          orderBy: { createdAt: "desc" },
+          select: { value: true, expiresAt: true },
+        });
+        const stillValid = verifyBootstrapTokenDigest(token, current?.value);
+        if (!stillValid || !current || current.expiresAt <= clock()) {
+          return { kind: "invalid_token" };
+        }
+        if (
+          state.completedAt != null ||
+          (await adoptExistingUsers(tx, currentPolicy()))?.completedAt != null
+        ) {
+          await deleteBootstrapTokens(tx);
+          await deleteSetupLinks(tx);
+          return { kind: "invalid_token" };
+        }
+        if (normalizedAdminEmail && normalizedEmail !== normalizedAdminEmail) {
+          return { kind: "email_not_allowed" };
+        }
+        if (await tx.user.findUnique({ where: { email: normalizedEmail }, select: { id: true } })) {
+          return { kind: "email_taken" };
+        }
+        const user = await tx.user.create({
+          data: {
+            email: normalizedEmail,
+            name: trimmedName,
+            emailVerified: true,
+            role: FIRST_USER_ROLE,
+            locale: resolvedLocale,
+          },
+          select: { id: true },
+        });
+        // Forced 2FA covers admins: the grace starts at createdAt, as for any
+        // user the policy covers at creation (packages/auth/src/ban.ts).
+        await recordTwoFactorGraceStartAtCreation(
+          (sql, params) => tx.$executeRawUnsafe(sql, ...params),
+          user.id,
+        );
+        await tx.account.create({
+          data: {
+            userId: user.id,
+            providerId: CREDENTIAL_PROVIDER_ID,
+            accountId: user.id,
+            password: passwordHash,
+          },
+          select: { id: true },
+        });
+        await tx.bootstrapState.update({
+          where: { id: BOOTSTRAP_STATE_ID },
+          data: { completedAt: clock(), userId: user.id },
+        });
+        await deleteBootstrapTokens(tx);
+        await deleteSetupLinks(tx);
+        return { kind: "claimed", userId: user.id };
+      }),
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) return { kind: "email_taken" };
+    throw err;
+  }
 }
 
 /**
@@ -243,6 +510,7 @@ export async function claimSetupLink({
           data: { completedAt: clock(), userId: user.id },
         });
         await deleteSetupLinks(tx);
+        await deleteBootstrapTokens(tx);
         return { kind: "claimed", userId: user.id };
       }),
     );

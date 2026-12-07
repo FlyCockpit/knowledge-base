@@ -6,11 +6,13 @@ import {
 
 import {
   BOOTSTRAP_STATE_ID,
+  createBootstrapDatabaseAdapter,
   DEFAULT_ROLE,
   FIRST_USER_ROLE,
   lockBootstrapState,
   runBootstrappedUserCreate,
 } from "./bootstrap.js";
+import { BOOTSTRAP_TOKEN_IDENTIFIER, SETUP_TOKEN_PREFIX } from "./user-creation-policy.js";
 
 const envState = vi.hoisted(() => ({
   NODE_ENV: "test",
@@ -45,6 +47,14 @@ beforeEach(async () => {
   if (!prisma) return;
   await prisma.user.deleteMany({ where: { email: { endsWith: "@example.com" } } });
   await prisma.bootstrapState.deleteMany({ where: { id: BOOTSTRAP_STATE_ID } });
+  await prisma.verification.deleteMany({
+    where: {
+      OR: [
+        { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+        { identifier: { startsWith: SETUP_TOKEN_PREFIX } },
+      ],
+    },
+  });
 });
 
 afterEach(() => {
@@ -126,5 +136,42 @@ describe("bootstrap against disposable Postgres", () => {
     expect(await prisma.user.count()).toBe(0);
     const state = await prisma.bootstrapState.findUnique({ where: { id: BOOTSTRAP_STATE_ID } });
     expect(state?.completedAt ?? null).toBeNull();
+  });
+
+  it("atomically purges both bootstrap-admin:active and setup-admin:* when Better-Auth completes bootstrap", async () => {
+    await prisma.verification.createMany({
+      data: [
+        {
+          identifier: BOOTSTRAP_TOKEN_IDENTIFIER,
+          value: "a".repeat(64),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+        {
+          identifier: `${SETUP_TOKEN_PREFIX}hash1`,
+          value: "owner@example.com",
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      ],
+    });
+    const adapter = createBootstrapDatabaseAdapter(prisma)({} as never);
+    await adapter.create({
+      model: "user",
+      data: {
+        name: "Owner",
+        email: "owner@example.com",
+        emailVerified: true,
+      },
+    });
+    const remaining = await prisma.verification.findMany({
+      where: {
+        OR: [
+          { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+          { identifier: { startsWith: SETUP_TOKEN_PREFIX } },
+        ],
+      },
+    });
+    expect(remaining).toEqual([]);
+    const state = await prisma.bootstrapState.findUnique({ where: { id: BOOTSTRAP_STATE_ID } });
+    expect(state?.completedAt).toBeInstanceOf(Date);
   });
 });

@@ -33,7 +33,9 @@ import { getAdminMutationActor, readLiveAdminPolicy } from "./session-authority.
 import type { PendingInviteActivationTx } from "./sso-invite-activation.js";
 import { sanitizeUserCreateData, sanitizeUserUpdateData } from "./user-columns.js";
 import {
+  BOOTSTRAP_TOKEN_IDENTIFIER,
   getAllowedUserCreationMode,
+  SETUP_TOKEN_PREFIX,
   SIGNUP_DISABLED_MESSAGE,
   type UserCreationMode,
 } from "./user-creation-policy.js";
@@ -230,6 +232,12 @@ type BootstrapPrismaTx = {
     }) => Promise<unknown>;
   };
   user: BootstrapUserDelegate;
+  /** Optional in stripped unit fixtures; always present on real Prisma transactions. */
+  verification?: {
+    deleteMany: (args: {
+      where: { identifier: string | { startsWith: string } };
+    }) => Promise<unknown>;
+  };
 };
 
 type BootstrapPrisma = BootstrapPrismaTx & {
@@ -274,6 +282,14 @@ export async function adoptExistingUsers(
     where: { id: BOOTSTRAP_STATE_ID },
     data: { completedAt, userId },
   });
+  if (tx.verification) {
+    await tx.verification.deleteMany({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+    await tx.verification.deleteMany({
+      where: { identifier: { startsWith: SETUP_TOKEN_PREFIX } },
+    });
+  }
   return { completedAt };
 }
 
@@ -407,6 +423,17 @@ async function runUserCreateOnClient(
         where: { id: BOOTSTRAP_STATE_ID },
         data: { completedAt: at, userId },
       });
+      // Atomically purge any pending boot-log `[bootstrap]` token and `SETUP_KEY`
+      // links inside the same `lockBootstrapState(tx)` transaction so a racing
+      // claim can never spend them after Better-Auth completes bootstrap.
+      if (tx.verification) {
+        await tx.verification.deleteMany({
+          where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+        });
+        await tx.verification.deleteMany({
+          where: { identifier: { startsWith: SETUP_TOKEN_PREFIX } },
+        });
+      }
     },
     policy: currentPolicy(),
     creationMode: getAllowedUserCreationMode(),

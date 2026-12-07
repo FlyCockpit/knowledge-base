@@ -12,6 +12,7 @@ const envState = vi.hoisted(() => ({
   NODE_ENV: "test",
   ADMIN_EMAIL: undefined as string | undefined,
   SIGNUP_ENABLED: true,
+  EMAIL_CONFIGURED: false,
 }));
 const db = vi.hoisted(() => ({ client: undefined as object | undefined, ops: [] as string[] }));
 
@@ -34,7 +35,7 @@ vi.mock("@knowledge-base/env/server", () => ({
   FORCE_SSO: false,
 }));
 vi.mock("@knowledge-base/mailer", () => ({
-  isEmailConfigured: () => false,
+  isEmailConfigured: () => envState.EMAIL_CONFIGURED,
   renderResetPassword: () => ({ subject: "reset", html: "" }),
   renderTwoFactorOtp: () => ({ subject: "otp", html: "" }),
   renderVerifyEmail: () => ({ subject: "verify", html: "" }),
@@ -99,7 +100,7 @@ const clients: Array<{ $disconnect: () => Promise<void> }> = [];
 // One database per scenario, provisioned before `auth` loads: Better Auth reads
 // the Prisma data model when it initializes.
 const fixtures: Array<ReturnType<KbPostgresDatabase["createPrismaClient"]>> = [];
-for (let i = 0; i < 3; i++) {
+for (let i = 0; i < 4; i++) {
   const database = await cluster.createDatabase();
   databases.push(database);
   database.applyPrismaSchema();
@@ -160,8 +161,10 @@ describe("sign-up response is the same for free and registered addresses", () =>
   it("answers new, registered-verified and registered-unverified byte-identically", async () => {
     const prisma = useDatabase(0);
     envState.SIGNUP_ENABLED = true;
+    envState.EMAIL_CONFIGURED = true;
     // The first account is the bootstrap admin; the rest are ordinary users.
     expect((await signUp("first@example.test")).body).toBe(NEUTRAL);
+    envState.EMAIL_CONFIGURED = false;
     await signUp("taken-verified@example.test");
     await signUp("taken-unverified@example.test");
     await prisma.user.update({
@@ -190,6 +193,7 @@ describe("sign-up response is the same for free and registered addresses", () =>
     // Sign-up disabled after bootstrap: every address gets the same 422 with
     // the same database work, admin-marked or not.
     envState.SIGNUP_ENABLED = false;
+    envState.EMAIL_CONFIGURED = true;
     envState.ADMIN_EMAIL = "first@example.test";
     try {
       const closed = await withOps(() => signUp("fresh-2@example.test"));
@@ -216,13 +220,15 @@ describe("sign-up response is the same for free and registered addresses", () =>
       expect(await prisma.user.count()).toBe(4);
     } finally {
       envState.SIGNUP_ENABLED = true;
+      envState.EMAIL_CONFIGURED = false;
       envState.ADMIN_EMAIL = undefined;
     }
   });
 
-  it("keeps the ADMIN_EMAIL bootstrap with sign-up disabled, then answers it like any address", async () => {
+  it("keeps the ADMIN_EMAIL bootstrap with sign-up disabled and SMTP enabled, then answers it like any address", async () => {
     const prisma = useDatabase(1);
     envState.SIGNUP_ENABLED = false;
+    envState.EMAIL_CONFIGURED = true;
     envState.NODE_ENV = "production";
     envState.ADMIN_EMAIL = "owner@example.test";
     try {
@@ -233,12 +239,24 @@ describe("sign-up response is the same for free and registered addresses", () =>
       expect(refused.status).toBe(422);
       expect(JSON.parse(refused.body)).toMatchObject({ code: "FAILED_TO_CREATE_USER" });
 
+      // Seed a boot-log token to verify SMTP bootstrap purges it atomically.
+      await prisma.verification.create({
+        data: {
+          identifier: "bootstrap-admin:active",
+          value: "a".repeat(64),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+
       const bootstrap = await asMarked("owner@example.test");
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.body).toBe(NEUTRAL);
       expect(await prisma.user.findMany({ select: { email: true, role: true } })).toEqual([
         { email: "owner@example.test", role: "admin" },
       ]);
+      expect(
+        await prisma.verification.findFirst({ where: { identifier: "bootstrap-admin:active" } }),
+      ).toBeNull();
 
       // After it: the registered operator address answers exactly like a free one.
       const free = await signUp("stranger@example.test");
@@ -248,14 +266,51 @@ describe("sign-up response is the same for free and registered addresses", () =>
       expect(await prisma.user.count()).toBe(1);
     } finally {
       envState.SIGNUP_ENABLED = true;
+      envState.EMAIL_CONFIGURED = false;
       envState.NODE_ENV = "test";
       envState.ADMIN_EMAIL = undefined;
     }
   });
 
-  it("keeps the development first-user bootstrap with sign-up disabled", async () => {
+  it("refuses ADMIN_EMAIL /sign-up/email without SMTP so an attacker cannot pre-create an unverified admin or purge the bootstrap token", async () => {
+    const prisma = useDatabase(3);
+    await prisma.verification.create({
+      data: {
+        identifier: "bootstrap-admin:active",
+        value: "b".repeat(64),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    envState.SIGNUP_ENABLED = false;
+    envState.EMAIL_CONFIGURED = false;
+    envState.NODE_ENV = "production";
+    envState.ADMIN_EMAIL = "owner@example.test";
+    try {
+      const member = await signUp("owner@example.test");
+      const stranger = await signUp("stranger@example.test");
+      expect(member.status).toBe(422);
+      expect(stranger).toEqual(member);
+      // Even with SIGNUP_ENABLED=true, pre-bootstrap /sign-up/email without SMTP
+      // refuses uniformly so the boot-log token cannot be purged before setup.
+      envState.SIGNUP_ENABLED = true;
+      const openPreBoot = await signUp("owner@example.test");
+      expect(openPreBoot).toEqual(member);
+      expect(await prisma.user.count()).toBe(0);
+      expect(
+        await prisma.verification.findFirst({ where: { identifier: "bootstrap-admin:active" } }),
+      ).not.toBeNull();
+    } finally {
+      envState.SIGNUP_ENABLED = true;
+      envState.EMAIL_CONFIGURED = false;
+      envState.NODE_ENV = "test";
+      envState.ADMIN_EMAIL = undefined;
+    }
+  });
+
+  it("keeps the development first-user bootstrap with sign-up disabled and SMTP enabled", async () => {
     const prisma = useDatabase(2);
     envState.SIGNUP_ENABLED = false;
+    envState.EMAIL_CONFIGURED = true;
     try {
       const first = await signUp("dev-first@example.test");
       expect(first.status).toBe(200);
@@ -268,6 +323,7 @@ describe("sign-up response is the same for free and registered addresses", () =>
       ]);
     } finally {
       envState.SIGNUP_ENABLED = true;
+      envState.EMAIL_CONFIGURED = false;
     }
   });
 });

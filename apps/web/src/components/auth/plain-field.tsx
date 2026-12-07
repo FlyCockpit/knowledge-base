@@ -36,7 +36,7 @@ export function PlainField({ id, label, error, inputRef, ...inputProps }: PlainF
 }
 
 /** Length of a TOTP / email one-time code. */
-const ONE_TIME_CODE_LENGTH = 6;
+export const ONE_TIME_CODE_LENGTH = 6;
 
 /**
  * The six-digit 2FA code input used by the sign-in challenge, the required

@@ -11,5 +11,6 @@ export function safeRedirectTo(value: unknown, lang: string): string {
   if (!value.startsWith(`/${lang}/`)) return home;
   if (value.startsWith(`/${lang}/login`)) return home;
   if (value.startsWith(`/${lang}/signup`)) return home;
+  if (value.startsWith(`/${lang}/setup`)) return home;
   return value;
 }

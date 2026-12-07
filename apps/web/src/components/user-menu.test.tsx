@@ -112,6 +112,25 @@ describe("account control, signed out", () => {
     }
   });
 
+  it("links to /$lang/setup in boot-log setup mode (no SMTP) and hides it under FORCE_SSO", () => {
+    fixture.config = {
+      signupEnabled: false,
+      adminBootstrapSignupEnabled: false,
+      bootstrapSetupState: "available",
+      emailEnabled: false,
+    };
+    const html = render();
+    expect(link(html, "/$lang/setup")).toBeDefined();
+    expect(link(html, "/$lang/signup")).toBeUndefined();
+    expect(link(html, "/$lang/login")).toBeDefined();
+
+    fixture.config = {
+      forceSso: true,
+      bootstrapSetupState: "available",
+    };
+    expect(link(render(), "/$lang/setup")).toBeUndefined();
+  });
+
   it("no Sign up once bootstrap is complete and sign-up is closed, nor before appConfig answers", () => {
     fixture.config = { signupEnabled: false, adminBootstrapSignupEnabled: false };
     expect(link(render(), "/$lang/signup")).toBeUndefined();

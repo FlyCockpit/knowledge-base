@@ -203,6 +203,18 @@ describe("/signup", () => {
     expect(input).not.toContain(`aria-invalid="`);
   });
 
+  it("open with SMTP before bootstrap: keeps the signup form and offers /setup as a secondary link", async () => {
+    fixture.config = {
+      ...OPEN,
+      emailEnabled: true,
+      bootstrapSetupState: "available",
+    };
+    const html = await render(SignupRoute);
+    expect(html).toContain('name="password"');
+    expect(html).toContain('data-to="/$lang/setup"');
+    expect(html).toContain(enAuth.signupMode.setupLogTokenLink);
+  });
+
   it("bootstrap: says it sets up the server and tells everyone else it is invite-only", async () => {
     fixture.config = BOOTSTRAP;
     const html = await render(SignupRoute);
@@ -419,5 +431,37 @@ describe("verify email without a way to resend", () => {
     );
     expect(html).toContain(enAuth.verifyEmail.resend);
     expect(html).not.toContain(enAuth.verifyEmail.accountCreatedNoEmail.split("{{email}}")[0]);
+  });
+
+  it("links landing, login, and signup directly to /$lang/setup in boot-log setup mode", async () => {
+    fixture.config = {
+      signupEnabled: false,
+      adminBootstrapSignupEnabled: false,
+      bootstrapSetupState: "available",
+      emailEnabled: false,
+    };
+    const landingHtml = await render(LandingRoute);
+    expect(landingHtml).toContain('data-to="/$lang/setup"');
+    expect(landingHtml).toContain(enCommon.home.setUp);
+
+    const loginHtml = await render(LoginRoute);
+    expect(loginHtml).toContain('data-to="/$lang/setup"');
+    expect(loginHtml).toContain(enAuth.signupMode.setupHint);
+
+    const signupHtml = await render(SignupRoute);
+    expect(signupHtml).toContain('data-to="/$lang/setup"');
+    expect(signupHtml).toContain(enAuth.bootstrapSetup.title);
+  });
+
+  it("shows the secondary /$lang/setup link on /signup in SMTP bootstrap mode when a token is active", async () => {
+    fixture.config = {
+      signupEnabled: false,
+      adminBootstrapSignupEnabled: true,
+      bootstrapSetupState: "available",
+      emailEnabled: true,
+    };
+    const signupHtml = await render(SignupRoute);
+    expect(signupHtml).toContain('data-to="/$lang/setup"');
+    expect(signupHtml).toContain(enAuth.signupMode.setupLogTokenLink);
   });
 });

@@ -114,6 +114,34 @@ function SignupPage() {
         redirectTo={redirectTo}
       />
     );
+  } else if (mode === "setup") {
+    // No admin yet and the boot-log `/setup` flow is the primary path (no SMTP
+    // or ADMIN_EMAIL not configured): direct the operator straight to `/setup`.
+    body = (
+      <AuthCard
+        title={t("auth:bootstrapSetup.title")}
+        description={t("auth:bootstrapSetup.description")}
+      >
+        <Link
+          to="/$lang/setup"
+          params={{ lang }}
+          search={{ redirectTo }}
+          className={cn(buttonVariants(), "min-h-[44px] w-full")}
+        >
+          {t("common:home.setUp")}
+        </Link>
+        <div className="text-center">
+          <Link
+            to="/$lang/login"
+            params={{ lang }}
+            search={{ redirectTo }}
+            className={cn(buttonVariants({ variant: "link" }), "min-h-[44px]")}
+          >
+            {t("auth:login.signinHint")}
+          </Link>
+        </div>
+      </AuthCard>
+    );
   } else if (mode === "closed") {
     // Invite-only: say so, and point at the one thing this visitor can do here.
     body = (
@@ -148,6 +176,18 @@ function SignupPage() {
           <p className="text-center text-sm text-muted-foreground">
             {t("auth:signupMode.setupOthers")}
           </p>
+        )}
+        {configData?.bootstrapSetupState === "available" && (
+          <div className="text-center">
+            <Link
+              to="/$lang/setup"
+              params={{ lang }}
+              search={{ redirectTo }}
+              className={cn(buttonVariants({ variant: "link" }), "min-h-[44px] whitespace-normal")}
+            >
+              {t("auth:signupMode.setupLogTokenLink")}
+            </Link>
+          </div>
         )}
         <div className="text-center">
           <Link

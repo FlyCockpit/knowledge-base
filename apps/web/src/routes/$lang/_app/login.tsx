@@ -400,12 +400,14 @@ function SignupEntry({
     // above a first visit's cookie banner at 320×568.
     <div className="text-center max-sm:-mt-2">
       <Link
-        to="/$lang/signup"
+        to={mode === "setup" ? "/$lang/setup" : "/$lang/signup"}
         params={{ lang }}
         search={{ redirectTo }}
         className={cn(buttonVariants({ variant: "link" }), "min-h-[44px] whitespace-normal")}
       >
-        {mode === "bootstrap" ? t("auth:signupMode.setupHint") : t("auth:login.signupHint")}
+        {mode === "bootstrap" || mode === "setup"
+          ? t("auth:signupMode.setupHint")
+          : t("auth:login.signupHint")}
       </Link>
     </div>
   );

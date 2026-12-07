@@ -57,6 +57,16 @@ const failedToCreateUser = () =>
  */
 export function neutralSignUpResponse(opts: {
   isBootstrapComplete: () => Promise<boolean>;
+  /**
+   * Whether email/password admin bootstrap (`/sign-up/email`) is allowed.
+   * Without SMTP, email verification cannot complete, so returning `false`
+   * refuses `/sign-up/email` uniformly before address lookup while bootstrap
+   * is incomplete (regardless of `SIGNUP_ENABLED`, and always when
+   * `SIGNUP_ENABLED=false`) — preventing an unauthenticated caller who knows
+   * `ADMIN_EMAIL` from pre-creating an unverified admin row and purging the
+   * boot-log `[bootstrap]` token.
+   */
+  canBootstrapByEmail?: () => boolean;
 }): BetterAuthPlugin {
   return {
     id: "neutral-sign-up-response",
@@ -65,8 +75,21 @@ export function neutralSignUpResponse(opts: {
         {
           matcher: (ctx) => ctx.path === SIGN_UP_EMAIL_PATH,
           handler: createAuthMiddleware(async () => {
-            if (SIGNUP_ENABLED || getAllowedUserCreationMode() === "admin-invite") return;
-            if (await opts.isBootstrapComplete()) throw failedToCreateUser();
+            if (getAllowedUserCreationMode() === "admin-invite") return;
+            if (!SIGNUP_ENABLED) {
+              if (opts.canBootstrapByEmail && !opts.canBootstrapByEmail()) {
+                throw failedToCreateUser();
+              }
+              if (await opts.isBootstrapComplete()) throw failedToCreateUser();
+              return;
+            }
+            if (
+              opts.canBootstrapByEmail &&
+              !opts.canBootstrapByEmail() &&
+              !(await opts.isBootstrapComplete())
+            ) {
+              throw failedToCreateUser();
+            }
           }),
         },
       ],

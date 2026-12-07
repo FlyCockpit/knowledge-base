@@ -122,6 +122,21 @@ describe("landing page", () => {
     expect(page).not.toContain(html(enCommon.home.inviteOnly));
   });
 
+  it("setup mode (boot-log token): Set up this server (primary to /$lang/setup), then Sign in", async () => {
+    fixture.config = {
+      signupEnabled: false,
+      adminBootstrapSignupEnabled: false,
+      bootstrapSetupState: "available",
+      emailEnabled: false,
+    };
+    const page = await render();
+    expect(links(page)).toEqual([
+      { to: "/$lang/setup", text: enCommon.home.setUp, primary: true },
+      { to: "/$lang/login", text: enCommon.home.signIn, primary: false },
+    ]);
+    expect(page).not.toContain(html(enCommon.home.inviteOnly));
+  });
+
   it("bootstrap complete (closed): Sign in (primary) with the invite-only line, no set-up", async () => {
     fixture.config = CLOSED;
     const page = await render();

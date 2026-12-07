@@ -313,15 +313,18 @@ fi
 
 if [ "$kb_volume_role" = server ] && [ "$NODE_ENV" = "production" ] && [ -z "$ADMIN_EMAIL" ]; then
   # Matches the Node env-layer boot guard in packages/env/src/server.ts:
-  # production first-user creation requires ADMIN_EMAIL even when public
-  # signup is enabled. The server keeps booting (provisioned installs hold
-  # their admins in the database) — this is the best-effort early signal for
-  # the fresh-install case. Only the server bootstraps admins, and the Dokploy
-  # generator gives ADMIN_EMAIL to the server alone, so the worker and the
-  # one-shot commands never warn.
-  echo "WARNING: ADMIN_EMAIL is empty. A fresh production instance cannot" >&2
-  echo "         bootstrap its first admin (including when SIGNUP_ENABLED=true)." >&2
-  echo "         Set ADMIN_EMAIL to one operator address before the first signup." >&2
+  # production email `/signup` and `SETUP_KEY` bootstrap require ADMIN_EMAIL
+  # (even when public signup is enabled), whereas the browser `[bootstrap]`
+  # log-token flow on `/<lang>/setup` permits setup without ADMIN_EMAIL.
+  # The server keeps booting (provisioned installs hold their admins in the
+  # database) — this is the best-effort early signal for the fresh-install
+  # case. Only the server bootstraps admins, and the Dokploy generator gives
+  # ADMIN_EMAIL to the server alone, so the worker and one-shot commands
+  # never warn.
+  echo "WARNING: ADMIN_EMAIL is empty. Email-based /signup and SETUP_KEY cannot" >&2
+  echo "         bootstrap the first admin in production without ADMIN_EMAIL" >&2
+  echo "         (use the [bootstrap] token from server logs on /<lang>/setup," >&2
+  echo "         or set ADMIN_EMAIL to pin the first admin to one address)." >&2
 fi
 
 # Packaged artifacts and the data-volume mount must be valid before schema/network

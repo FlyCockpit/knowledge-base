@@ -53,7 +53,7 @@ import {
   guardPasswordAccountUpdate,
 } from "./password-write-lock.js";
 import { RESET_PASSWORD_PATH } from "./reset-link-rules.js";
-import { knowledgeBaseAdminPermissions } from "./roles";
+import { isAdminRole, knowledgeBaseAdminPermissions } from "./roles";
 import { createSessionCacheVersion } from "./session-authority";
 import { resolveSignupLocale } from "./signup-locale.js";
 import {
@@ -63,7 +63,11 @@ import {
 } from "./signup-response.js";
 import { TWO_FACTOR_ALLOW_PASSWORDLESS_ENROLLMENT } from "./two-factor-policy.js";
 import { ADMIN_CREATE_USER_PATH } from "./user-columns.js";
-import { getGrantedUserLocale, refuseUngrantedAdminCreateUser } from "./user-creation-policy.js";
+import {
+  BOOTSTRAP_TOKEN_IDENTIFIER,
+  getGrantedUserLocale,
+  refuseUngrantedAdminCreateUser,
+} from "./user-creation-policy.js";
 import { withVerificationCallback } from "./verification-callback.js";
 import { sendVerificationMailAfterCommit } from "./verification-mail.js";
 
@@ -606,7 +610,10 @@ export const auth = betterAuth({
         ]
       : []),
     // Last, so its sign-up after-hook gives the final body (signup-response.ts).
-    neutralSignUpResponse({ isBootstrapComplete: () => isBootstrapComplete(prisma) }),
+    neutralSignUpResponse({
+      isBootstrapComplete: () => isBootstrapComplete(prisma),
+      canBootstrapByEmail: () => isEmailConfigured(),
+    }),
   ],
   databaseHooks: {
     session: {
@@ -669,8 +676,21 @@ export const auth = betterAuth({
           };
         },
         // While sign-up is disabled, the sign-up after-hook lets a 200 stand
-        // only when this fired (signup-response.ts).
-        after: async () => markUserCreatedInRequest(),
+        // only when this fired (signup-response.ts). If an admin account was
+        // just created, also purge any active boot-log bootstrap token as
+        // defense in depth alongside the atomic purge in `bootstrap.ts`.
+        after: async (user) => {
+          await markUserCreatedInRequest();
+          if (isAdminRole((user as { role?: string | null }).role)) {
+            try {
+              await prisma.verification.deleteMany({
+                where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+              });
+            } catch {
+              // Best-effort purge; bootstrap.ts already purged inside lockBootstrapState.
+            }
+          }
+        },
       },
       delete: {
         before: async (user) => {

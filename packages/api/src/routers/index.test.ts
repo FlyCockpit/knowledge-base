@@ -51,6 +51,7 @@ vi.mock("@knowledge-base/db", async () => {
   const db = mockDeep();
   db.bootstrapState.findUnique.mockResolvedValue(null);
   db.user.findFirst.mockResolvedValue(null);
+  db.verification.findFirst.mockResolvedValue(null);
   return { default: db };
 });
 
@@ -127,6 +128,8 @@ describe("appConfig", () => {
     adminEmailState.value = undefined;
     prisma.bootstrapState.findUnique.mockResolvedValue(null);
     prisma.user.findFirst.mockResolvedValue(null);
+    prisma.verification.findFirst.mockResolvedValue(null);
+    vi.clearAllMocks();
   });
 
   it("reports emailEnabled=false when SMTP_HOST is unset", async () => {
@@ -169,9 +172,12 @@ describe("appConfig", () => {
       forceSso: true,
       ssoProviderName: "Okta",
       signupEnabled: false,
-      adminBootstrapSignupEnabled: true,
+      adminBootstrapSignupEnabled: false,
+      bootstrapSetupState: null,
+      bootstrapRequiresAdminEmail: false,
       emailEnabled: true,
     });
+    expect(prisma.verification.findFirst).not.toHaveBeenCalled();
   });
 
   it("hides bootstrap signup in production when ADMIN_EMAIL is unset", async () => {
@@ -185,18 +191,39 @@ describe("appConfig", () => {
     expect(config.adminBootstrapSignupEnabled).toBe(false);
   });
 
-  it("surfaces the admin bootstrap signup carve-out when signup is otherwise disabled", async () => {
+  it("surfaces the admin bootstrap signup carve-out only when SMTP is configured and signup is disabled", async () => {
     envMock.SIGNUP_ENABLED = false;
     adminEmailState.value = "admin@example.com";
 
     const client = createRouterClient(appRouter, { context: publicContext });
-    const config = await client.appConfig();
+    // Without SMTP, `/signup` bootstrap is off so the boot-log `/setup` flow handles setup.
+    expect((await client.appConfig()).adminBootstrapSignupEnabled).toBe(false);
 
-    expect(config.adminBootstrapSignupEnabled).toBe(true);
+    envMock.SMTP_HOST = "smtp.example.com";
+    envMock.SMTP_FROM = "App <no-reply@example.com>";
+    expect((await client.appConfig()).adminBootstrapSignupEnabled).toBe(true);
   });
 
-  it("hides bootstrap signup when users already exist even if the singleton is empty", async () => {
+  it("reports bootstrapSetupState available/expired and bootstrapRequiresAdminEmail while incomplete", async () => {
     envMock.SIGNUP_ENABLED = false;
+    adminEmailState.value = "admin@example.com";
+    const client = createRouterClient(appRouter, { context: publicContext });
+
+    const expired = await client.appConfig();
+    expect(expired.bootstrapSetupState).toBe("expired");
+    expect(expired.bootstrapRequiresAdminEmail).toBe(true);
+
+    prisma.verification.findFirst.mockResolvedValueOnce({ id: "v1" });
+    adminEmailState.value = undefined;
+    const available = await client.appConfig();
+    expect(available.bootstrapSetupState).toBe("available");
+    expect(available.bootstrapRequiresAdminEmail).toBe(false);
+  });
+
+  it("hides bootstrap signup and skips token queries once bootstrap is complete", async () => {
+    envMock.SIGNUP_ENABLED = false;
+    envMock.SMTP_HOST = "smtp.example.com";
+    envMock.SMTP_FROM = "App <no-reply@example.com>";
     adminEmailState.value = "admin@example.com";
     prisma.user.findFirst.mockResolvedValue({ id: "existing" });
 
@@ -204,6 +231,9 @@ describe("appConfig", () => {
     const config = await client.appConfig();
 
     expect(config.adminBootstrapSignupEnabled).toBe(false);
+    expect(config.bootstrapSetupState).toBeNull();
+    expect(config.bootstrapRequiresAdminEmail).toBe(false);
+    expect(prisma.verification.findFirst).not.toHaveBeenCalled();
   });
 });
 

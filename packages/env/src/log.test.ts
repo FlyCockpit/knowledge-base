@@ -23,23 +23,24 @@ const hostile = () =>
   );
 
 describe("the process's only output: fixed records", () => {
-  it.each((Object.keys(LOG_SITES) as LogSite[]).filter((site) => site !== "password-pepper"))(
-    "%s: closed level, fixed message, no error text",
-    (site) => {
-      const log = captureLog();
-      try {
-        logInternalError(site, hostile(), { requestId: "req-1", kbId: "kb123" });
-        const [level, message] = LOG_SITES[site];
-        expect(["error", "warn", "info"]).toContain(level);
-        expect(log.records).toEqual([
-          { level, site, message, errorClass: "Error", requestId: "req-1", kbId: "kb123" },
-        ]);
-        expect(JSON.stringify(log.records)).not.toContain(CANARY);
-      } finally {
-        log.restore();
-      }
-    },
-  );
+  it.each(
+    (Object.keys(LOG_SITES) as LogSite[]).filter(
+      (site) => site !== "password-pepper" && site !== "setup.bootstrap-token",
+    ),
+  )("%s: closed level, fixed message, no error text", (site) => {
+    const log = captureLog();
+    try {
+      logInternalError(site, hostile(), { requestId: "req-1", kbId: "kb123" });
+      const [level, message] = LOG_SITES[site];
+      expect(["error", "warn", "info"]).toContain(level);
+      expect(log.records).toEqual([
+        { level, site, message, errorClass: "Error", requestId: "req-1", kbId: "kb123" },
+      ]);
+      expect(JSON.stringify(log.records)).not.toContain(CANARY);
+    } finally {
+      log.restore();
+    }
+  });
 
   it("produces only records the supervisor's validator accepts unchanged", () => {
     const trap = new Proxy(

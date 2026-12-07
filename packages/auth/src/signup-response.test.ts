@@ -17,8 +17,8 @@ const { runWithAllowedUserCreation } = await import("./user-creation-policy");
 // The full flow runs against the real handler in
 // signup-response.integration.test.ts; these cover the branches that flow
 // cannot reach on demand (a bootstrap completing between the two hooks).
-function hooks(isBootstrapComplete = async () => true) {
-  const plugin = neutralSignUpResponse({ isBootstrapComplete });
+function hooks(isBootstrapComplete = async () => true, canBootstrapByEmail?: () => boolean) {
+  const plugin = neutralSignUpResponse({ isBootstrapComplete, canBootstrapByEmail });
   const before = plugin.hooks?.before?.[0];
   const after = plugin.hooks?.after?.[0];
   if (!before || !after) throw new Error("sign-up hooks missing");
@@ -97,6 +97,41 @@ describe("neutralSignUpResponse", () => {
     envState.SIGNUP_ENABLED = false;
     await expect(
       runWithAllowedUserCreation("admin-invite", () => inRequest(() => hooks(notAsked).before())),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses uniformly without querying bootstrap when email bootstrap is disabled (no SMTP)", async () => {
+    const notAsked = vi.fn(async () => false);
+    await expect(inRequest(() => hooks(notAsked, () => false).before())).rejects.toMatchObject({
+      statusCode: 422,
+      body: { code: "FAILED_TO_CREATE_USER" },
+    });
+    expect(notAsked).not.toHaveBeenCalled();
+    await expect(inRequest(() => hooks(notAsked, () => true).before())).resolves.toBeUndefined();
+    expect(notAsked).toHaveBeenCalledTimes(1);
+
+    // Even when SIGNUP_ENABLED=true, pre-bootstrap sign-up is refused without SMTP
+    // so an attacker cannot pre-create an unverified admin and kill the boot token.
+    envState.SIGNUP_ENABLED = true;
+    await expect(
+      inRequest(() =>
+        hooks(
+          async () => false,
+          () => false,
+        ).before(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      body: { code: "FAILED_TO_CREATE_USER" },
+    });
+    // Once bootstrap is complete, open sign-up works normally even without SMTP.
+    await expect(
+      inRequest(() =>
+        hooks(
+          async () => true,
+          () => false,
+        ).before(),
+      ),
     ).resolves.toBeUndefined();
   });
 });

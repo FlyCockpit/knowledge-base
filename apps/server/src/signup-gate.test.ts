@@ -88,6 +88,26 @@ describe("adminBootstrapMarker", () => {
       user: { email: ADMIN },
     });
   });
+
+  it("stays inactive when enabled is false (no-SMTP deploys) without splitting responses", async () => {
+    const app = new Hono();
+    const seenModes: Array<string | undefined> = [];
+    app.use(PATH, adminBootstrapMarker(ADMIN, { enabled: false }));
+    app.post(PATH, (c) => {
+      seenModes.push(getAllowedUserCreationMode());
+      const blocked = getUserCreationBlockReason({ signupEnabled: false });
+      return c.json({ blocked: Boolean(blocked) }, blocked ? 422 : 200);
+    });
+    const adminRes = await post(app, { email: ADMIN, password: "long-enough-password" });
+    const otherRes = await post(app, {
+      email: "stranger@example.com",
+      password: "long-enough-password",
+    });
+    expect(seenModes).toEqual([undefined, undefined]);
+    expect(adminRes.status).toBe(422);
+    expect(otherRes.status).toBe(422);
+    expect(await adminRes.json()).toEqual(await otherRes.json());
+  });
 });
 
 describe("signup-disabled oracle — member vs non-member responses are indistinguishable", () => {

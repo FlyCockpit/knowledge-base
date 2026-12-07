@@ -92,9 +92,9 @@ function LandingActions({ lang }: { lang: string }) {
       {t("home.signIn")}
     </Link>
   );
-  const signUp = (label: string) => (
+  const signUp = (label: string, to: "/$lang/signup" | "/$lang/setup" = "/$lang/signup") => (
     <Link
-      to="/$lang/signup"
+      to={to}
       params={{ lang }}
       search={{ redirectTo: undefined }}
       className={cn(buttonVariants({ variant: "default" }), "min-h-11 whitespace-normal")}
@@ -108,7 +108,8 @@ function LandingActions({ lang }: { lang: string }) {
       <div className="flex flex-wrap items-center justify-center gap-3">
         {mode === "open" && signUp(t("home.createAccount"))}
         {mode === "bootstrap" && signUp(t("home.setUp"))}
-        {signIn(mode !== "open" && mode !== "bootstrap")}
+        {mode === "setup" && signUp(t("home.setUp"), "/$lang/setup")}
+        {signIn(mode !== "open" && mode !== "bootstrap" && mode !== "setup")}
       </div>
       {mode === "closed" && <p className="text-sm text-muted-foreground">{t("home.inviteOnly")}</p>}
     </div>

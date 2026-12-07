@@ -434,6 +434,9 @@ test("only the server warns about an empty ADMIN_EMAIL in production; the worker
     const result = await run(cmd, { ...serverEnv, ...env });
     assert.equal(result.code, 0, result.output);
     assert.equal(warning.test(result.output), warns, `${cmd[1]} ${JSON.stringify(env)}`);
+    if (warns) {
+      assert.match(result.output, /\[bootstrap\] token from server logs/);
+    }
   }
 });
 

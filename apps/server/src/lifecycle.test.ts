@@ -229,16 +229,20 @@ describe("createServerLifecycle", () => {
     },
   );
 
-  it("syncs password hashes after maintenance admission and before listening", async () => {
+  it("syncs password hashes and issues the bootstrap token after maintenance admission and before listening", async () => {
     const syncPasswordPepper = vi.fn(async () => {
       state.events.push("pepper");
     });
-    await createServerLifecycle({ syncPasswordPepper }).start(() => {
+    const issueBootstrapToken = vi.fn(async () => {
+      state.events.push("bootstrap-token");
+    });
+    await createServerLifecycle({ syncPasswordPepper, issueBootstrapToken }).start(() => {
       state.events.push("listen");
       return { close: (done) => done() };
     });
     expect(state.events.indexOf("pepper")).toBeGreaterThan(state.events.indexOf("maintenance"));
-    expect(state.events.indexOf("listen")).toBeGreaterThan(state.events.indexOf("pepper"));
+    expect(state.events.indexOf("bootstrap-token")).toBeGreaterThan(state.events.indexOf("pepper"));
+    expect(state.events.indexOf("listen")).toBeGreaterThan(state.events.indexOf("bootstrap-token"));
   });
 
   it("refuses to listen if password synchronization fails", async () => {

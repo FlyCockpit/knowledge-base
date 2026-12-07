@@ -5,20 +5,29 @@ Dokploy on a VPS is the documented deployment target. Production and container d
 ## Bootstrap
 
 - `ADMIN_EMAIL` is one trimmed lowercase valid email. It identifies a single bootstrap administrator.
-- Production requires that identity before first-user bootstrap, including when `SIGNUP_ENABLED=true`. A different first signup fails without creating a user.
+- Production email `/signup` and `SETUP_KEY` bootstrap require `ADMIN_EMAIL` before first-user creation, including when `SIGNUP_ENABLED=true` (a different first signup fails without creating a user). The browser `[bootstrap]` token flow (`/$lang/setup`) works in production even when `ADMIN_EMAIL` is unset (accepting any valid email once the 256-bit log token is verified) and restricts the address to `ADMIN_EMAIL` when it is set.
 - Dev/test may bootstrap the first valid account when `ADMIN_EMAIL` is unset.
 - After `BootstrapState` completes, the email never re-promotes a demoted user.
 - Disabled public signup still accepts admin invitations. When SMTP is off, invite returns the one-time link privately, and spending it verifies the address. When SMTP is configured but the invite mail fails, the admin also gets the link, but it only sets the password: the invitee confirms the address through the mail sign-in sends them.
 - Open public signup without email delivery creates accounts that cannot verify: only a mailed link proves an address, and no admin can mark one verified. The sign-up and verify-email pages tell the user to ask an admin to set up email and then request a new verification link. Where email can't be set up, an admin can remove the account and invite the address instead: that private invite link verifies the address, but only on a server with no SMTP at all, so a half configuration (`SMTP_HOST` without `SMTP_FROM`) must be removed first.
 - Verification or linking an existing pending invite through its existing SSO capability retires its older reset links atomically with activation. SSO activation also clears an earlier invite password and retires standing credentials before the new SSO session is minted. An unproved link that loses that race answers `INVALID_TOKEN`; a failed password transaction leaves its token and proof available for retry. Default implicit SSO linking to an unverified local account stays denied. See [password recovery and lock order](./access-matrix.md#password-recovery-and-lock-order).
 
-### First admin without email (`SETUP_KEY`)
+### First admin without email (browser `[bootstrap]` token or `SETUP_KEY`)
 
-The ADMIN_EMAIL sign-up sends a verification email. Without SMTP, use the setup key instead:
+The `ADMIN_EMAIL` sign-up at `/$lang/signup` sends a verification email (it is active only when SMTP is configured). Without SMTP, use either the browser `[bootstrap]` token (default, zero-config, recommended for one-click Dokploy deploys) or `SETUP_KEY` (scripted/CI deploys without log access):
+
+#### Browser `[bootstrap]` token (no SMTP, no CLI)
+
+1. Boot the server on an empty database with `FORCE_SSO=false` (no `SMTP_*`, `SETUP_KEY`, or `ADMIN_EMAIL` required). The server stores only the SHA-256 hex digest of a 32-byte CSPRNG token in `Verification` (`bootstrap-admin:active`, 30-minute TTL, single-use, replaced on restart) and emits a validated `setup.bootstrap-token` record in the container logs with `[bootstrap]`.
+2. Open `/en-US/setup` (linked from the landing page and sign-in page), paste the token from the container logs (e.g., Dokploy's **Logs** tab or `docker compose logs server`), and enter your name, email, and password. If `ADMIN_EMAIL` is set, the email must match it; if unset, any valid email is accepted.
+3. The public `setup.bootstrapFirstAdmin` procedure charges a fail-closed per-IP budget (`rl:setup-bootstrap`: 5 attempts / 15 min, 15-min block), checks the digest in constant time before password hashing or state checks, then atomically under `lockIdentityAuthority` → `lockBootstrapState` creates the verified admin (two-factor grace starting now), completes `BootstrapState`, and purges both `bootstrap-admin:active` and `setup-admin:*`.
+4. The page signs you in immediately and offers optional Step 2 TOTP enrollment (or skip within the 24-hour admin grace window). Once an administrator exists, future restarts print nothing.
+
+#### Scripted / CI (`SETUP_KEY`)
 
 1. Set `SETUP_KEY` (32 to 512 characters, `pnpm generate:secret`) next to `ADMIN_EMAIL` on the server and deploy.
 2. From any machine with a checkout, run `pnpm deploy:generate-admin --url https://kb.example.com --email <ADMIN_EMAIL>` and type the key when asked (it is never taken as an argument). It prints a one-time link valid for an hour; re-running replaces it.
-3. Open the link and choose the password. That creates the admin (email verified, two-factor grace starting now) and completes bootstrap in one transaction.
+3. Open the link and choose the password. That creates the admin (email verified, two-factor grace starting now) and completes bootstrap in one transaction (also purging any active `[bootstrap]` token).
 4. Sign in, enroll two-factor authentication, then remove `SETUP_KEY` and redeploy. Admins see a reminder until you do.
 
 The rules: `POST /api/setup/admin` and `setup.claimFirstAdmin` answer 404 while `SETUP_KEY` is unset (removing it also kills an unspent link). The key is compared in constant time, the route is limited to 5 attempts per IP per 15 minutes (fail-closed) and every attempt writes one `setup.first-admin` record without the key, address or link. Issuing creates no user, only a hashed link. The claim takes the identity authority lock and the `BootstrapState` row lock and applies the same policy as the sign-up, so production admits only `ADMIN_EMAIL`, and a racing sign-up and the claim cannot both create an admin. Both refuse once bootstrap is complete and under `FORCE_SSO`.

@@ -24,11 +24,12 @@ vi.mock("@knowledge-base/env/server", () => ({
   },
   SIGNUP_ENABLED: false,
 }));
+const hashPassword = vi.fn(async (password: string) => `hashed:${password}`);
 vi.mock("@knowledge-base/auth", () => ({
   auth: {
     $context: Promise.resolve({
       password: {
-        hash: async (password: string) => `hashed:${password}`,
+        hash: hashPassword,
         config: { minPasswordLength: 12, maxPasswordLength: 128 },
       },
     }),
@@ -43,9 +44,19 @@ vi.mock("@knowledge-base/auth/ban", async (importOriginal) => ({
 }));
 
 const { default: prisma } = await import("@knowledge-base/db");
-const { bootstrapAdminName, claimSetupLink, issueSetupLink, setupTokenIdentifier } = await import(
-  "./setup-admin"
-);
+const {
+  BOOTSTRAP_TOKEN_IDENTIFIER,
+  BOOTSTRAP_TOKEN_TTL_SECONDS,
+  bootstrapAdminName,
+  bootstrapSetupUrl,
+  claimBootstrapAdmin,
+  claimSetupLink,
+  hasActiveBootstrapToken,
+  issueBootstrapTokenIfNeeded,
+  issueSetupLink,
+  setupTokenIdentifier,
+  verifyBootstrapTokenDigest,
+} = await import("./setup-admin");
 
 const db = prisma as unknown as {
   $transaction: MockInstance;
@@ -53,7 +64,7 @@ const db = prisma as unknown as {
   $executeRawUnsafe: MockInstance;
   $queryRaw: MockInstance;
   bootstrapState: { findUnique: MockInstance; update: MockInstance };
-  user: { findFirst: MockInstance; create: MockInstance };
+  user: { findFirst: MockInstance; findUnique: MockInstance; create: MockInstance };
   account: { create: MockInstance };
   verification: { findFirst: MockInstance; deleteMany: MockInstance; create: MockInstance };
 };
@@ -88,6 +99,7 @@ beforeEach(() => {
   db.bootstrapState.findUnique.mockResolvedValue({ completedAt: null });
   db.bootstrapState.update.mockResolvedValue({});
   db.user.findFirst.mockResolvedValue(null);
+  db.user.findUnique.mockResolvedValue(null);
   db.user.create.mockResolvedValue({ id: "new-admin" });
   db.account.create.mockResolvedValue({ id: "acc" });
   db.verification.findFirst.mockResolvedValue(null);
@@ -209,6 +221,9 @@ describe("claimSetupLink", () => {
     expect(db.verification.deleteMany).toHaveBeenCalledWith({
       where: { identifier: { startsWith: "setup-admin:" } },
     });
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
   });
 
   it("takes the identity authority lock, then the bootstrap lock, then re-reads the link", async () => {
@@ -292,5 +307,218 @@ describe("bootstrapAdminName", () => {
     expect(bootstrapAdminName("owner@example.com")).toBe("owner");
     expect(bootstrapAdminName("@example.com")).toBe("Admin");
     expect(bootstrapAdminName(`${"a".repeat(150)}@example.com`)).toHaveLength(100);
+  });
+});
+
+describe("verifyBootstrapTokenDigest", () => {
+  const token = "a".repeat(43);
+  const digest = createHash("sha256").update(token, "utf8").digest("hex");
+
+  it("accepts an exact matching token digest and rejects wrong, empty, or malformed values", () => {
+    expect(verifyBootstrapTokenDigest(token, digest)).toBe(true);
+    expect(verifyBootstrapTokenDigest(`${"a".repeat(42)}b`, digest)).toBe(false);
+    expect(verifyBootstrapTokenDigest("", digest)).toBe(false);
+    expect(verifyBootstrapTokenDigest("a".repeat(257), digest)).toBe(false);
+    expect(verifyBootstrapTokenDigest(token, null)).toBe(false);
+    expect(verifyBootstrapTokenDigest(token, "not-a-hex-digest")).toBe(false);
+    expect(verifyBootstrapTokenDigest(123, digest)).toBe(false);
+  });
+});
+
+describe("hasActiveBootstrapToken", () => {
+  it("checks for an unexpired singleton bootstrap token", async () => {
+    expect(await hasActiveBootstrapToken(NOW)).toBe(false);
+    db.verification.findFirst.mockResolvedValueOnce({ id: "v1" });
+    expect(await hasActiveBootstrapToken(NOW)).toBe(true);
+    expect(db.verification.findFirst).toHaveBeenLastCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER, expiresAt: { gt: NOW } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+  });
+});
+
+describe("issueBootstrapTokenIfNeeded", () => {
+  it("stores only the SHA-256 hex digest and emits one structured issued event when bootstrap is open", async () => {
+    const events: unknown[] = [];
+    const result = await issueBootstrapTokenIfNeeded({
+      now: NOW,
+      log: (event) => events.push(event),
+    });
+
+    expect(result).toEqual({
+      kind: "issued",
+      expiresAt: new Date(NOW.getTime() + BOOTSTRAP_TOKEN_TTL_SECONDS * 1000),
+    });
+    expect(events).toHaveLength(1);
+    const issued = events[0] as {
+      event: string;
+      token: string;
+      setupUrl: string;
+      ttlMinutes: number;
+    };
+    expect(issued.event).toBe("issued");
+    expect(issued.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(issued.setupUrl).toBe(bootstrapSetupUrl());
+    expect(issued.ttlMinutes).toBe(30);
+
+    const written = db.verification.create.mock.calls[0]?.[0].data;
+    expect(written).toEqual({
+      identifier: BOOTSTRAP_TOKEN_IDENTIFIER,
+      value: createHash("sha256").update(issued.token, "utf8").digest("hex"),
+      expiresAt: new Date(NOW.getTime() + BOOTSTRAP_TOKEN_TTL_SECONDS * 1000),
+    });
+    expect(written.value).not.toContain(issued.token);
+    const [deleted, created] = order(db.verification.deleteMany, db.verification.create);
+    expect(deleted).toBeLessThan(created ?? 0);
+  });
+
+  it("stays silent and purges leftover tokens once bootstrap is complete or users exist", async () => {
+    bootstrapDone();
+    const events: unknown[] = [];
+    expect(await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) })).toEqual({
+      kind: "admin_exists",
+    });
+    expect(events).toEqual([]);
+    expect(db.verification.create).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+
+    vi.clearAllMocks();
+    db.$transaction.mockImplementation(async (operation: (tx: unknown) => unknown) =>
+      operation(db),
+    );
+    db.bootstrapState.findUnique.mockResolvedValue({ completedAt: null });
+    db.user.findFirst.mockResolvedValue({ id: "existing-user" });
+    expect(await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) })).toEqual({
+      kind: "admin_exists",
+    });
+    expect(events).toEqual([]);
+    expect(db.verification.create).not.toHaveBeenCalled();
+  });
+
+  it("emits force-sso recovery guidance without issuing a token when FORCE_SSO is on", async () => {
+    const events: unknown[] = [];
+    expect(
+      await issueBootstrapTokenIfNeeded({ forceSso: true, log: (e) => events.push(e) }),
+    ).toEqual({ kind: "force_sso" });
+    expect(events).toEqual([{ event: "force-sso" }]);
+    expect(db.verification.create).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+  });
+});
+
+describe("claimBootstrapAdmin", () => {
+  const TOKEN = "B".repeat(43);
+  const DIGEST = createHash("sha256").update(TOKEN, "utf8").digest("hex");
+  const FUTURE = new Date(NOW.getTime() + 60_000);
+  const PAST = new Date(NOW.getTime() - 1_000);
+
+  const claimBoot = (overrides: Partial<Parameters<typeof claimBootstrapAdmin>[0]> = {}) =>
+    claimBootstrapAdmin({
+      token: TOKEN,
+      name: "  Primary Admin  ",
+      email: "  Owner@Example.COM ",
+      password: "correct horse battery staple",
+      locale: "es-MX",
+      adminEmail: undefined,
+      clock: () => NOW,
+      ...overrides,
+    });
+
+  it("verifies token digest before hashing or touching locks", async () => {
+    db.verification.findFirst.mockResolvedValueOnce({ value: DIGEST, expiresAt: FUTURE });
+    expect(await claimBoot({ token: "wrong-token" })).toEqual({ kind: "invalid_token" });
+    expect(hashPassword).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+
+    db.verification.findFirst.mockResolvedValueOnce({ value: DIGEST, expiresAt: PAST });
+    expect(await claimBoot()).toEqual({ kind: "invalid_token" });
+    expect(hashPassword).not.toHaveBeenCalled();
+  });
+
+  it("creates verified admin, starts 2FA grace, completes BootstrapState, and purges all bootstrap tokens under lock order", async () => {
+    db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
+
+    expect(await claimBoot()).toEqual({ kind: "claimed", userId: "new-admin" });
+
+    const [authority, bootstrapRow, created] = order(
+      lockIdentityAuthority as unknown as MockInstance,
+      db.$queryRaw,
+      db.user.create,
+    );
+    expect(authority).toBeLessThan(bootstrapRow ?? 0);
+    expect(bootstrapRow).toBeLessThan(created ?? 0);
+    expect(db.user.create).toHaveBeenCalledWith({
+      data: {
+        email: "owner@example.com",
+        name: "Primary Admin",
+        emailVerified: true,
+        role: "admin",
+        locale: "es-MX",
+      },
+      select: { id: true },
+    });
+    expect(recordTwoFactorGraceStartAtCreation).toHaveBeenCalledWith(
+      expect.any(Function),
+      "new-admin",
+    );
+    expect(db.account.create).toHaveBeenCalledWith({
+      data: {
+        userId: "new-admin",
+        providerId: "credential",
+        accountId: "new-admin",
+        password: "hashed:correct horse battery staple",
+      },
+      select: { id: true },
+    });
+    expect(db.bootstrapState.update).toHaveBeenCalledWith({
+      where: { id: "singleton" },
+      data: { completedAt: NOW, userId: "new-admin" },
+    });
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: { startsWith: "setup-admin:" } },
+    });
+  });
+
+  it("enforces ADMIN_EMAIL when set without burning the token on mismatch", async () => {
+    db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
+    expect(
+      await claimBoot({ email: "other@example.com", adminEmail: "owner@example.com" }),
+    ).toEqual({ kind: "email_not_allowed" });
+    expect(db.user.create).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses once bootstrap completed and purges leftover tokens", async () => {
+    db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
+    bootstrapDone();
+    expect(await claimBoot()).toEqual({ kind: "invalid_token" });
+    expect(db.user.create).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: { startsWith: "setup-admin:" } },
+    });
+  });
+
+  it("enforces password policy without burning the token", async () => {
+    db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
+    expect(await claimBoot({ password: "short" })).toEqual({ kind: "password_too_short" });
+    expect(await claimBoot({ password: "x".repeat(129) })).toEqual({ kind: "password_too_long" });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("returns email_taken on unique violation without promoting", async () => {
+    db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
+    db.user.create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
+    expect(await claimBoot()).toEqual({ kind: "email_taken" });
   });
 });

@@ -107,10 +107,14 @@ export const LOG_SITES = {
   "qwen.library": ["error", "native model library reported an error"],
   // Server features.
   "admin.remove-user": ["error", "account removal failed"],
-  // SETUP_KEY first-admin bootstrap: one record per attempt, outcome in `reason`.
+  // First-admin bootstrap (`SETUP_KEY` link and boot-log `[bootstrap]` token):
+  // one record per attempt, outcome in `reason`.
   "setup.first-admin": ["info", "first-admin setup link request"],
   "setup.first-admin-claim": ["info", "first-admin setup link claim"],
   "setup.first-admin.error": ["error", "first-admin setup failed"],
+  "setup.bootstrap-token": ["info", "first-admin bootstrap token"],
+  "setup.bootstrap-first-admin": ["info", "first-admin bootstrap claim"],
+  "setup.bootstrap-token.error": ["error", "first-admin bootstrap token initialization failed"],
   "client-ip.proxy-hops": [
     "warn",
     "X-Forwarded-For from a private peer ignored because TRUST_PROXY_HOPS is 0; behind a reverse proxy every client shares one rate-limit bucket",
@@ -296,9 +300,13 @@ export type PasswordPepperEvent =
       docs: typeof PASSWORD_PEPPER_DOCS;
     };
 
+export type BootstrapTokenEvent =
+  | { event: "issued"; token: string; setupUrl: string; ttlMinutes: number }
+  | { event: "force-sso" };
+
 export type LogFields = {
   [K in Exclude<LogFieldKey, "stage">]?: string | number | null | undefined;
-} & Partial<PasswordPepperEvent> & {
+} & (Partial<PasswordPepperEvent> | Partial<BootstrapTokenEvent>) & {
     stage?:
       | StartupStage
       | "http-close"
@@ -427,7 +435,7 @@ export type LogRecord = Record<string, string | number>;
 /** The record for one event; exported for tests. */
 export function logRecord(site: LogSite, fields: LogFields = {}, error?: unknown): LogRecord {
   const [level, message] = LOG_SITES[site];
-  if (site === "password-pepper") {
+  if (site === "password-pepper" || site === "setup.bootstrap-token") {
     const record = { level, site, message, ...fields };
     const validated = validateLogRecord(record);
     return validated ?? logRecord("service.records-rejected", { count: 1 });
@@ -462,6 +470,7 @@ export function validateLogRecord(value: unknown): LogRecord | undefined {
   const [level, message] = LOG_SITES[site];
   if (input.level !== level || input.message !== message) return;
   if (site === "password-pepper") return validatePasswordPepperRecord(input);
+  if (site === "setup.bootstrap-token") return validateBootstrapTokenRecord(input);
   const result: LogRecord = { level, site, message };
   for (const [key, value] of Object.entries(input)) {
     if (key === "site" || key === "level" || key === "message") continue;
@@ -512,4 +521,64 @@ function validatePasswordPepperRecord(input: Record<string, unknown>): LogRecord
   };
   for (const key of keys) result[key] = input[key] as string | number;
   return result;
+}
+
+const BOOTSTRAP_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const BOOTSTRAP_SETUP_PATH_PATTERN = /^\/[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\/setup$/;
+
+function isValidBootstrapSetupUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 512) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    // Printable ASCII only (excludes whitespace, C0/C1 controls, DEL, and non-ASCII).
+    if (code < 0x21 || code > 0x7e) return false;
+    // Reject query (`?`), fragment (`#`), userinfo (`@`), and backslash (`\`) delimiters
+    // explicitly so empty delimiters or backslash normalization cannot sneak past `URL`.
+    if (code === 0x3f || code === 0x23 || code === 0x40 || code === 0x5c) return false;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (url.username || url.password || url.search || url.hash) return false;
+    if (!BOOTSTRAP_SETUP_PATH_PATTERN.test(url.pathname)) return false;
+    // Exact canonical equality blocks dot-segment smuggling (`/en-US/<data>/../setup`),
+    // default-port bloat, and any parser normalization mismatch.
+    return value === `${url.origin}${url.pathname}`;
+  } catch {
+    return false;
+  }
+}
+
+/** Only closed one-time `[bootstrap]` startup events may cross the supervisor boundary. */
+function validateBootstrapTokenRecord(input: Record<string, unknown>): LogRecord | undefined {
+  if (input.event === "force-sso") {
+    if (Object.keys(input).length !== 4) return;
+    return {
+      level: "info",
+      site: "setup.bootstrap-token",
+      message: "first-admin bootstrap token",
+      event: "force-sso",
+    };
+  }
+  if (input.event !== "issued") return;
+  if (Object.keys(input).length !== 7) return;
+  if (typeof input.token !== "string" || !BOOTSTRAP_TOKEN_PATTERN.test(input.token)) return;
+  if (!isValidBootstrapSetupUrl(input.setupUrl)) return;
+  if (
+    typeof input.ttlMinutes !== "number" ||
+    !Number.isSafeInteger(input.ttlMinutes) ||
+    input.ttlMinutes < 1 ||
+    input.ttlMinutes > 1440
+  ) {
+    return;
+  }
+  return {
+    level: "info",
+    site: "setup.bootstrap-token",
+    message: "first-admin bootstrap token",
+    event: "issued",
+    token: input.token,
+    setupUrl: input.setupUrl,
+    ttlMinutes: input.ttlMinutes,
+  };
 }

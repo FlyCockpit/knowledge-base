@@ -18,6 +18,19 @@ const userCreationModeStorage = new AsyncLocalStorage<UserCreationGrant>();
 export const SIGNUP_DISABLED_MESSAGE =
   "Sign-up is currently disabled. Contact an admin if you need access.";
 
+/** Verification-row prefix of a `SETUP_KEY` first-admin setup link (`setup-admin:<sha256>`). */
+export const SETUP_TOKEN_PREFIX = "setup-admin:";
+
+/**
+ * Singleton `Verification.identifier` holding the SHA-256 digest of the
+ * boot-log one-time first-admin bootstrap token (never stored in plaintext).
+ * Shared between `packages/api/src/lib/setup-admin.ts` (issuance + claim),
+ * `packages/auth/src/bootstrap.ts` (atomic lock + cleanup on Better-Auth
+ * bootstrap completion), and `packages/auth/src/index.ts` (defense-in-depth
+ * hook cleanup).
+ */
+export const BOOTSTRAP_TOKEN_IDENTIFIER = "bootstrap-admin:active";
+
 // Pure signup-disabled decision: returns the rejection message when user
 // creation is blocked, null when it is allowed. Takes its inputs as params
 // (instead of reading env) so it is unit-testable without env mocking; the

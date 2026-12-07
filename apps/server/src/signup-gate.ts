@@ -22,9 +22,18 @@ import type { Context, Next } from "hono";
 //     inherently creates an account and emails the owner, and whose pre-claim
 //     window is mitigated by requireEmailVerification + password reset
 //     (unchanged).
-export function adminBootstrapMarker(adminEmail: string | undefined) {
+//   - Without SMTP (`enabled: false`), email verification cannot complete, so
+//     the marker stays off: otherwise an unauthenticated caller who knows
+//     `ADMIN_EMAIL` could pre-create an unverified admin row and purge the
+//     boot-log `[bootstrap]` token (blocking first-admin setup). Turning the
+//     marker off sends every address straight through to Better-Auth,
+//     preserving the non-oracle invariant.
+export function adminBootstrapMarker(
+  adminEmail: string | undefined,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   return async function adminBootstrapMarkerMiddleware(c: Context, next: Next) {
-    if (!adminEmail) return next();
+    if (!enabled || !adminEmail) return next();
     try {
       const body = (await c.req.raw.clone().json()) as { email?: unknown };
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : null;

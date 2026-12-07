@@ -1,14 +1,25 @@
 import { logEvent } from "@knowledge-base/env/log";
-import { env, FORCE_SSO } from "@knowledge-base/env/server";
+import { ADMIN_EMAIL, env, FORCE_SSO } from "@knowledge-base/env/server";
 import { ORPCError, type } from "@orpc/server";
 import { z } from "zod";
 
 import { publicProcedure } from "../index";
 import { createProcedureBudget } from "../lib/procedure-budget";
-import { type ClaimSetupLinkResult, claimSetupLink } from "../lib/setup-admin";
+import {
+  BOOTSTRAP_TOKEN_MAX_LENGTH,
+  type ClaimBootstrapAdminResult,
+  type ClaimSetupLinkResult,
+  claimBootstrapAdmin,
+  claimSetupLink,
+} from "../lib/setup-admin";
 
 /** Error code the web reset-password page treats as "this link is dead". */
 const SETUP_LINK_INVALID = "SETUP_LINK_INVALID";
+
+/** Error codes the browser `/$lang/setup` page maps to inline field messages. */
+const BOOTSTRAP_TOKEN_INVALID = "BOOTSTRAP_TOKEN_INVALID";
+const BOOTSTRAP_EMAIL_NOT_ALLOWED = "BOOTSTRAP_EMAIL_NOT_ALLOWED";
+const BOOTSTRAP_EMAIL_TAKEN = "BOOTSTRAP_EMAIL_TAKEN";
 
 /**
  * Per-IP claim budget, charged before the token lookup and the password hash:
@@ -27,8 +38,32 @@ const consumeClaimBudget = createProcedureBudget({
   unavailableLog: "[setup] claim limiter unavailable, failing closed:",
 });
 
+/**
+ * Per-IP budget for the boot-log `[bootstrap]` token claim (`/$lang/setup`).
+ * Tighter than `rl:setup-claim`: 5 attempts per 15 minutes with a 15-minute
+ * block, fail-closed, charged before any token lookup or password hashing.
+ */
+const consumeBootstrapBudget = createProcedureBudget({
+  keyPrefix: "rl:setup-bootstrap",
+  points: 5,
+  durationSeconds: 15 * 60,
+  blockDurationSeconds: 15 * 60,
+  failClosed: true,
+  overBudgetMessage: (retryAfterSeconds) =>
+    `Too many attempts. Try again in ${retryAfterSeconds}s.`,
+  unavailableMessage: "Setup is temporarily unavailable. Please try again in a moment.",
+  unavailableLog: "[setup] bootstrap limiter unavailable, failing closed:",
+});
+
 type ClaimAuditOutcome =
   | ClaimSetupLinkResult["kind"]
+  | "rate_limited"
+  | "invalid_request"
+  | "password_signin_disabled"
+  | "error";
+
+type BootstrapAuditOutcome =
+  | ClaimBootstrapAdminResult["kind"]
   | "rate_limited"
   | "invalid_request"
   | "password_signin_disabled"
@@ -43,9 +78,22 @@ const claimInput = z.object({
   newPassword: z.string().max(1024),
 });
 
+const bootstrapInput = z.object({
+  token: z.string().trim().min(1).max(BOOTSTRAP_TOKEN_MAX_LENGTH),
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().toLowerCase().max(254).pipe(z.email()),
+  password: z.string().max(1024),
+  locale: z.string().trim().max(32).optional(),
+});
+
 /** One fixed record per attempt: never the token, the password or the address. */
 function auditClaim(outcome: ClaimAuditOutcome, userId?: string) {
   logEvent("setup.first-admin-claim", { reason: outcome, ...(userId ? { userId } : {}) });
+}
+
+/** One fixed record per attempt: never the token, the password, the name, or the email. */
+function auditBootstrap(outcome: BootstrapAuditOutcome, userId?: string) {
+  logEvent("setup.bootstrap-first-admin", { reason: outcome, ...(userId ? { userId } : {}) });
 }
 
 export const setupRouter = {
@@ -94,6 +142,77 @@ export const setupRouter = {
         throw new ORPCError(SETUP_LINK_INVALID, {
           status: 400,
           message: "This setup link has expired, was replaced, or was already used.",
+        });
+      }
+      if (result.kind !== "claimed") {
+        throw new ORPCError("BAD_REQUEST", {
+          message:
+            result.kind === "password_too_short"
+              ? "Password is too short."
+              : "Password is too long.",
+        });
+      }
+      return { success: true as const };
+    }),
+
+  /**
+   * Spend the one-time boot-log `[bootstrap]` token from the browser
+   * `/$lang/setup` page to create the first administrator without SMTP or a
+   * CLI. Public on purpose: the 256-bit token printed to the server container
+   * logs is the credential, verified in constant time before any password
+   * hashing or state checks, and works only while bootstrap is incomplete
+   * (`lib/setup-admin.ts`).
+   */
+  bootstrapFirstAdmin: publicProcedure
+    .input(type<z.input<typeof bootstrapInput>>())
+    .handler(async ({ input: rawInput, context }) => {
+      try {
+        await consumeBootstrapBudget(context.clientIp ?? "unknown");
+      } catch (err) {
+        auditBootstrap("rate_limited");
+        throw err;
+      }
+      if (FORCE_SSO) {
+        auditBootstrap("password_signin_disabled");
+        throw new ORPCError("CONFLICT", {
+          message:
+            "Password sign-in is disabled (FORCE_SSO), so the browser setup token cannot be used.",
+        });
+      }
+      const parsed = bootstrapInput.safeParse(rawInput);
+      if (!parsed.success) {
+        auditBootstrap("invalid_request");
+        throw new ORPCError("BAD_REQUEST", { message: "Invalid input." });
+      }
+
+      let result: ClaimBootstrapAdminResult;
+      try {
+        result = await claimBootstrapAdmin({
+          ...parsed.data,
+          adminEmail: ADMIN_EMAIL,
+        });
+      } catch (err) {
+        auditBootstrap("error");
+        throw err;
+      }
+      auditBootstrap(result.kind, result.kind === "claimed" ? result.userId : undefined);
+
+      if (result.kind === "invalid_token") {
+        throw new ORPCError(BOOTSTRAP_TOKEN_INVALID, {
+          status: 400,
+          message: "This setup token is invalid, expired, or has already been used.",
+        });
+      }
+      if (result.kind === "email_not_allowed") {
+        throw new ORPCError(BOOTSTRAP_EMAIL_NOT_ALLOWED, {
+          status: 403,
+          message: "This server restricts the first administrator to the configured ADMIN_EMAIL.",
+        });
+      }
+      if (result.kind === "email_taken") {
+        throw new ORPCError(BOOTSTRAP_EMAIL_TAKEN, {
+          status: 409,
+          message: "An account with that email already exists. Choose a different email address.",
         });
       }
       if (result.kind !== "claimed") {

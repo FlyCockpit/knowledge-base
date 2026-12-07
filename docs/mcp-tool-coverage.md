@@ -151,6 +151,7 @@ Every remaining oRPC leaf is explicitly excluded from MCP (including public brow
 | settings.setupKeyStatus | instance administration |
 | settings.update | instance administration |
 | settings.updateMyNotificationPreferences | browser preferences |
+| setup.bootstrapFirstAdmin | first-admin bootstrap |
 | setup.claimFirstAdmin | first-admin bootstrap |
 | users.archive | instance administration |
 | users.invite | instance administration |

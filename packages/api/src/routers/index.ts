@@ -10,6 +10,7 @@ import {
 import { isEmailConfigured } from "@knowledge-base/mailer";
 import type { RouterClient } from "@orpc/server";
 import { publicProcedure } from "../index";
+import { hasActiveBootstrapToken } from "../lib/setup-admin";
 import { apiKeysRouter } from "./api-keys";
 import { authRouter } from "./auth";
 import { cliCredentialsRouter } from "./cli-credentials";
@@ -52,28 +53,47 @@ export const appRouter = {
     }),
   },
   appConfig: publicProcedure.handler(async () => {
+    const emailEnabled = isEmailConfigured();
     const bootstrapComplete = await isBootstrapComplete(prisma);
+    const bootstrapSetupState: "available" | "expired" | null =
+      FORCE_SSO || bootstrapComplete
+        ? null
+        : (await hasActiveBootstrapToken())
+          ? "available"
+          : "expired";
     return {
       ssoEnabled: SSO_ENABLED,
       forceSso: FORCE_SSO,
       ssoProviderName: env.SSO_PROVIDER_NAME,
       signupEnabled: SIGNUP_ENABLED,
-      adminBootstrapSignupEnabled: isAdminBootstrapSignupEnabled({
-        signupEnabled: SIGNUP_ENABLED,
-        bootstrapComplete,
-        nodeEnv: env.NODE_ENV,
-        adminEmail: ADMIN_EMAIL,
-      }),
+      // Email/password `/signup` bootstrap requires SMTP so verification mail
+      // can be delivered; without SMTP, the boot-log `[bootstrap]` flow at
+      // `/$lang/setup` handles first-admin creation instead.
+      adminBootstrapSignupEnabled:
+        !FORCE_SSO &&
+        emailEnabled &&
+        isAdminBootstrapSignupEnabled({
+          signupEnabled: SIGNUP_ENABLED,
+          bootstrapComplete,
+          nodeEnv: env.NODE_ENV,
+          adminEmail: ADMIN_EMAIL,
+        }),
+      // One-time `[bootstrap]` boot-log token setup state (`/$lang/setup`).
+      // Non-null only while bootstrap is incomplete and FORCE_SSO is off.
+      bootstrapSetupState,
+      // Only surfaced while bootstrap setup is open, so an established server
+      // never reveals whether ADMIN_EMAIL is configured.
+      bootstrapRequiresAdminEmail: bootstrapSetupState !== null && Boolean(ADMIN_EMAIL),
       // Gates the login challenge's "email me a code" affordance. The delivery
       // unreliability of Better-Auth's send-otp endpoint (it swallows SMTP
       // failures) is handled separately by the `auth.verifyEmailTransport`
       // preflight; this flag only reflects whether email is configured at all.
-      emailEnabled: isEmailConfigured(),
+      emailEnabled,
     };
   }),
   auth: authRouter,
   settings: settingsRouter,
-  // First-admin setup link (SETUP_KEY) — lib/setup-admin.ts.
+  // First-admin bootstrap (`SETUP_KEY` link and boot-log `[bootstrap]` token) — lib/setup-admin.ts.
   setup: setupRouter,
   push: pushRouter,
   queue: queueRouter,

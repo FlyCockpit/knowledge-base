@@ -98,7 +98,7 @@ export default function UserMenu() {
     // needs this way in. Forced SSO never offers it: the sign-up page refuses
     // it and the identity provider is the only way in (lib/signup-mode.ts).
     const mode = !configPending && configData ? signupMode(configData) : undefined;
-    const showSignUp = mode === "open" || mode === "bootstrap";
+    const showSignUp = mode === "open" || mode === "bootstrap" || mode === "setup";
     return (
       <div className="flex items-center gap-2">
         {/* Below `sm:` both are 44px icon buttons, named by `aria-label`, so
@@ -106,7 +106,7 @@ export default function UserMenu() {
             labels show from `sm:` up. */}
         {showSignUp && (
           <Link
-            to="/$lang/signup"
+            to={mode === "setup" ? "/$lang/setup" : "/$lang/signup"}
             params={{ lang }}
             search={{ redirectTo: undefined }}
             aria-label={t("userMenu.signUp")}

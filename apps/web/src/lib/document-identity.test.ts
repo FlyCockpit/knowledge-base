@@ -5,6 +5,7 @@ import {
   admitRouteIdentity,
   announceDocumentIdentity,
   announceSessionChange,
+  clearAnonymousOnlyRoute,
   confirmDocumentIdentityFresh,
   connectIdentityPeers,
   fetchWithExpectedIdentity,
@@ -592,6 +593,16 @@ describe("confirmed peer messages", () => {
     expect(identityVerificationGeneration()).toBe(since);
     expect(isDocumentIdentityUnverified()).toBe(true);
     expect(withExpectedIdentity().get("X-Expected-User")).toBe("a");
+  });
+  it("clearAnonymousOnlyRoute prevents a peer-tab broadcast on /setup from reloading Step 2", () => {
+    const peer = channel();
+    window.location.pathname = "/en-US/setup";
+    markAnonymousOnlyRoute();
+    observeDocumentIdentity(null);
+    clearAnonymousOnlyRoute();
+    peer.receive({ kind: "identity", id: "a" });
+    expect(observeDocumentIdentity("a")).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
   });
   it("coalesces pending checks while every relevant announcement invalidates their generation", async () => {
     const peer = channel();

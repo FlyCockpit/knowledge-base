@@ -114,6 +114,7 @@ const humanOnly = {
   "settings.adminSetupStatus": "browser settings",
   "settings.setupKeyStatus": "instance administration",
   "setup.claimFirstAdmin": "first-admin bootstrap",
+  "setup.bootstrapFirstAdmin": "first-admin bootstrap",
   "settings.myNotificationPreferences": "browser preferences",
   "settings.updateMyNotificationPreferences": "browser preferences",
   "settings.update": "instance administration",

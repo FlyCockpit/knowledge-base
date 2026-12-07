@@ -53,6 +53,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
 export function createServerLifecycle(
   options: {
     syncPasswordPepper?: () => Promise<unknown>;
+    issueBootstrapToken?: () => Promise<unknown>;
     closeBearerAdmission?: () => Promise<void>;
     /** Permits each admission gate still holds; named when the drain times out. */
     admissionOutstanding?: () => { http: number; bearer: number };
@@ -71,6 +72,7 @@ export function createServerLifecycle(
   let closing: Promise<void> | undefined;
   let claimed = false;
   let pepperSync: Promise<unknown> | undefined;
+  let bootstrapTokenInit: Promise<unknown> | undefined;
   let exitCode = 0;
   let exportLifecycle: { stop(): Promise<void> } | undefined;
   let recoverySweep: { stop(): void } | undefined;
@@ -165,6 +167,7 @@ export function createServerLifecycle(
       await indexReader?.stop();
       await assetStorage.stop();
       await pepperSync?.catch(() => {});
+      await bootstrapTokenInit?.catch(() => {});
       await prisma.$disconnect();
       redisConnection.disconnect();
       await maintenance?.release();
@@ -238,6 +241,9 @@ export function createServerLifecycle(
         stage = "password-pepper";
         pepperSync = options.syncPasswordPepper?.();
         await pepperSync;
+        requireRunning();
+        bootstrapTokenInit = options.issueBootstrapToken?.();
+        await bootstrapTokenInit;
         requireRunning();
         instanceHeartbeat = startInstanceHeartbeat({ role: "server" });
         stage = "process-fence";

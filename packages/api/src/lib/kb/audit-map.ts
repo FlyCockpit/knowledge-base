@@ -176,6 +176,9 @@ export const AUDIT_MAP: Readonly<Record<string, AuditClassification>> = {
   "rpc:setup.claimFirstAdmin": outOfBand(
     "SETUP_KEY first-admin bootstrap; one setup.first-admin-claim log record per attempt",
   ),
+  "rpc:setup.bootstrapFirstAdmin": outOfBand(
+    "Boot-log [bootstrap] token first-admin setup; one setup.bootstrap-first-admin log record per attempt",
+  ),
   "rpc:settings.myNotificationPreferences": read,
   "rpc:settings.updateMyNotificationPreferences": outOfBand("per-user preference"),
   "rpc:settings.kbSearchAllLimit": read,

@@ -500,6 +500,7 @@ export const SUITES = {
   bootstrap: {
     include: [
       "packages/auth/src/bootstrap.integration.test.ts",
+      "packages/api/src/lib/setup-admin.integration.test.ts",
       "packages/auth/src/signup-response.integration.test.ts",
       "packages/auth/src/verification-mail.integration.test.ts",
       "packages/auth/src/password-reset-links.integration.test.ts",

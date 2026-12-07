@@ -136,3 +136,96 @@ it("renders a multi-key refusal once with every fingerprint", () => {
   expect(message).toContain("3 stored password hash(es)");
   expect(message).toContain("1111111111111111, 2222222222222222");
 });
+
+describe("setup.bootstrap-token record validation and rendering", () => {
+  const VALID_TOKEN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+  const VALID_URL = "https://kb.example.com/en-US/setup";
+
+  it("validates and renders issued and force-sso bootstrap records across the supervisor channel", () => {
+    const accepted: ReturnType<typeof logRecord>[] = [];
+    const reader = recordReader((record) => accepted.push(renderServiceRecord(record)));
+    reader.write(
+      Buffer.from(
+        `${JSON.stringify(
+          logRecord("setup.bootstrap-token", {
+            event: "issued",
+            token: VALID_TOKEN,
+            setupUrl: VALID_URL,
+            ttlMinutes: 30,
+          }),
+        )}\n`,
+      ),
+    );
+    reader.write(
+      Buffer.from(
+        `${JSON.stringify(logRecord("setup.bootstrap-token", { event: "force-sso" }))}\n`,
+      ),
+    );
+    expect(reader.finish()).toBe(0);
+    expect(accepted).toHaveLength(2);
+    expect(accepted[0]).toMatchObject({
+      level: "info",
+      site: "setup.bootstrap-token",
+      event: "issued",
+      token: VALID_TOKEN,
+      setupUrl: VALID_URL,
+      ttlMinutes: 30,
+      message: expect.stringContaining("[bootstrap]"),
+    });
+    expect(String(accepted[0]?.message)).toContain(VALID_TOKEN);
+    expect(String(accepted[0]?.message)).toContain(VALID_URL);
+    expect(accepted[1]).toMatchObject({
+      level: "info",
+      site: "setup.bootstrap-token",
+      event: "force-sso",
+      message: expect.stringContaining("FORCE_SSO=true"),
+    });
+  });
+
+  it("rejects malformed tokens, non-setup URLs, extra fields, or out-of-range TTLs", () => {
+    const base = {
+      level: "info",
+      site: "setup.bootstrap-token",
+      message: "first-admin bootstrap token",
+      event: "issued",
+      token: VALID_TOKEN,
+      setupUrl: VALID_URL,
+      ttlMinutes: 30,
+    };
+    expect(validateLogRecord({ ...base, token: "short" })).toBeUndefined();
+    expect(validateLogRecord({ ...base, token: `${VALID_TOKEN}!` })).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://kb.example.com/en-US/setup?x=1" }),
+    ).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://kb.example.com/en-US/setup?" }),
+    ).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://kb.example.com/en-US/setup#" }),
+    ).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://kb.example.com/en-US/secret/../setup" }),
+    ).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://kb.example.com/en-US/\u009b[31m/../setup" }),
+    ).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://@kb.example.com/en-US/setup" }),
+    ).toBeUndefined();
+    expect(validateLogRecord({ ...base, setupUrl: "javascript:alert(1)" })).toBeUndefined();
+    expect(
+      validateLogRecord({ ...base, setupUrl: "https://user:pass@kb.example.com/en-US/setup" }),
+    ).toBeUndefined();
+    expect(validateLogRecord({ ...base, ttlMinutes: 0 })).toBeUndefined();
+    expect(validateLogRecord({ ...base, extra: "forged" })).toBeUndefined();
+    expect(
+      validateLogRecord({
+        level: "info",
+        site: "setup.bootstrap-token",
+        message: "first-admin bootstrap token",
+        event: "force-sso",
+        token: VALID_TOKEN,
+      }),
+    ).toBeUndefined();
+  });
+});

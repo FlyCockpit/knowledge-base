@@ -141,6 +141,22 @@ export function superviseService(service: "server" | "worker", entry: URL): void
 
 /** Called only after validation; all interpolated values have closed formats. */
 export function renderServiceRecord(record: LogRecord): LogRecord {
+  if (record.site === "setup.bootstrap-token") {
+    if (record.event === "force-sso") {
+      return {
+        ...record,
+        message:
+          "[bootstrap] No administrator exists yet, but FORCE_SSO=true disables password sign-in. Temporarily unset FORCE_SSO, restart the server to print a one-time [bootstrap] token, create the first administrator at /setup, sign in once with SSO to link the account, then turn FORCE_SSO back on.",
+      };
+    }
+    if (record.event === "issued") {
+      return {
+        ...record,
+        message: `[bootstrap] No administrator account exists yet. One-time first-admin setup token: ${record.token} — Open ${record.setupUrl} in your browser and paste this token to create the first administrator. Valid for ${record.ttlMinutes} minutes, single-use, closed as soon as an admin exists, and replaced on every restart.`,
+      };
+    }
+    return record;
+  }
   if (record.site !== "password-pepper") return record;
   const {
     event,

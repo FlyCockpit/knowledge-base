@@ -13,6 +13,7 @@ import {
   pushSubscriptionInputSchema,
   upsertPushSubscription,
 } from "@knowledge-base/api/lib/push-subscription";
+import { issueBootstrapTokenIfNeeded } from "@knowledge-base/api/lib/setup-admin";
 import { isTwoFactorPolicySatisfied } from "@knowledge-base/api/lib/two-factor-policy";
 import { appRouter } from "@knowledge-base/api/routers/index";
 import { auth, drainVerificationMail, passwordPepper, type Session } from "@knowledge-base/auth";
@@ -339,6 +340,16 @@ const lifecycle = createServerLifecycle({
     syncPasswordPepper(prisma, passwordPepper, undefined, (event) =>
       logEvent("password-pepper", event),
     ),
+  issueBootstrapToken: async () => {
+    try {
+      await issueBootstrapTokenIfNeeded({
+        forceSso: FORCE_SSO,
+        log: (event) => logEvent("setup.bootstrap-token", event),
+      });
+    } catch (err) {
+      logInternalError("setup.bootstrap-token.error", err);
+    }
+  },
   closeGitAdmission: () => gitHttp.close(),
   drainMail: drainVerificationMail,
   closeBearerAdmission: () => {
@@ -569,7 +580,14 @@ registerCliInstallRoutes(app);
 // Do NOT add an email-based early reject here: an immediate 403 for
 // non-members while members proceed into Better-Auth splits responses by
 // shape and timing, which reveals which emails are admins.
-app.use("/api/auth/sign-up/email", adminBootstrapMarker(ADMIN_EMAIL));
+// Only active when SMTP is configured: without SMTP an email/password signup
+// cannot complete email verification, and leaving the marker on would let an
+// unauthenticated caller who knows ADMIN_EMAIL pre-create an unverified admin
+// row and purge the boot-log `[bootstrap]` token.
+app.use(
+  "/api/auth/sign-up/email",
+  adminBootstrapMarker(ADMIN_EMAIL, { enabled: Boolean(env.SMTP_HOST && env.SMTP_FROM) }),
+);
 
 app.use(
   "/api/auth/oauth2/register",

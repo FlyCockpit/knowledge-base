@@ -110,12 +110,14 @@ REDIS_PASSWORD=<random-password>
 KB_MASTER_KEY=<openssl rand -base64 32>
 # 32 random bytes, hex-encoded: `openssl rand -hex 32`
 BETTER_AUTH_SECRET=<openssl rand -hex 32>
-ADMIN_EMAIL=you@example.com
-# One-time bootstrap key to create the first admin without SMTP (remove after setup):
-# `openssl rand -hex 32`
-SETUP_KEY=<openssl rand -hex 32>
-# Optional SMTP (needed for email verification and invitations; if set, you can
-# sign up as ADMIN_EMAIL directly instead of using SETUP_KEY):
+# Optional: pin the first admin to a specific email address (if unset, the
+# one-time [bootstrap] token from container logs accepts any valid email):
+# ADMIN_EMAIL=you@example.com
+# Optional scripted/CI bootstrap key (not needed if you use the boot-log
+# [bootstrap] token at /en-US/setup; remove after setup if used):
+# SETUP_KEY=<openssl rand -hex 32>
+# Optional SMTP (needed for email verification and invitations; if set with
+# ADMIN_EMAIL, you can sign up directly at /en-US/signup instead):
 # SMTP_HOST=smtp.example.com
 # SMTP_PORT=587
 # SMTP_USER=...
@@ -138,7 +140,9 @@ x-kb-env: &kb-env
   KB_MASTER_KEY: ${KB_MASTER_KEY:?set KB_MASTER_KEY}
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
   BETTER_AUTH_URL: https://${KB_DOMAIN:?set KB_DOMAIN}
-  ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
+  # Optional: pin the first admin to one address (leave unset for zero-config
+  # browser setup using the [bootstrap] token from container logs):
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-}
   BACKUP_ENABLED: "false"
   SIGNUP_ENABLED: "false"
   KB_ASSET_S3_ENABLED: "false"
@@ -267,7 +271,15 @@ its variables into your shell):
 
 Create the first admin account:
 
-- **Without SMTP (default):** request a one-time set-password link using `SETUP_KEY`, open the returned `url` in your browser to set your password, then remove `SETUP_KEY` from `.env` and restart `server` (`docker compose up -d server`):
+- **One-click (Dokploy) / browser setup without SMTP (default):** no `SMTP_*`, `SETUP_KEY`, or `ADMIN_EMAIL` is required. On first boot with no administrator in the database, the server stores only the SHA-256 digest of a one-time 256-bit token and prints it once in the server container logs under `[bootstrap]` (open the server service's **Logs** tab in Dokploy, or run `docker compose logs server | grep '\[bootstrap\]'`).
+  1. Open `https://${KB_DOMAIN}/en-US/setup` (the landing page's **Set up this server** button links directly there).
+  2. Paste the `[bootstrap]` token from the container logs and enter your name, email, and password (if `ADMIN_EMAIL` is set, the email must match it; if unset, any valid email is accepted).
+  3. The server verifies the token in constant time (rate-limited at 5 attempts / 15 minutes per IP, fail-closed), creates the verified administrator atomically, invalidates the token immediately, and signs you in.
+  4. On Step 2, enroll an authenticator app (TOTP) immediately or skip for now (administrators must enable two-factor authentication within 24 hours).
+
+  Treat the boot logs as secret until setup completes. The token expires after 30 minutes and is never printed again; if it expires or scrolls away, restart the `server` container to print a fresh token (replacing the previous one). Once an administrator exists, bootstrap closes permanently and future restarts print nothing. Under `FORCE_SSO=true`, no token is issued — temporarily unset `FORCE_SSO`, complete `/en-US/setup`, sign in once with SSO to link the account, then turn `FORCE_SSO` back on.
+
+- **Scripted / CI without log access (`SETUP_KEY`):** set `ADMIN_EMAIL` and `SETUP_KEY`, request a one-time set-password link via `POST /api/setup/admin` (or `pnpm deploy:generate-admin`), open the returned `url` in your browser to set your password, then remove `SETUP_KEY` from `.env` and restart `server` (`docker compose up -d server`):
 
   ```sh
   (
@@ -278,7 +290,7 @@ Create the first admin account:
   )
   ```
 
-- **With SMTP configured:** open `https://${KB_DOMAIN}`, sign up as `ADMIN_EMAIL`, and click the emailed verification link.
+- **With SMTP configured:** set `ADMIN_EMAIL` and `SMTP_*`, open `https://${KB_DOMAIN}`, sign up as `ADMIN_EMAIL`, and click the emailed verification link.
 
 Keep one replica per role, replace stop-first on upgrades, and preserve `KB_MASTER_KEY` and `BETTER_AUTH_SECRET` across upgrades and restores.
 
@@ -295,7 +307,7 @@ credentials to development or commit filled env files.
 | KB_DATA_ROOT | Server, worker, backup/restore; the one data volume, default `/var/lib/knowledge-base` |
 | KB_MASTER_KEY | Server and worker; exactly base64 32 bytes, encrypts providers/sealed/shares/mirror keys; retain separately for restore |
 | BETTER_AUTH_SECRET / BETTER_AUTH_URL | Server; strong secret and exact HTTPS canonical origin; retain secret for restored passwords and TOTP/backup codes |
-| ADMIN_EMAIL | One canonical identity required for first production bootstrap, even with public signup on |
+| ADMIN_EMAIL | Optional for browser `[bootstrap]` token setup on `/$lang/setup` (if set, pins the allowed email); required for email `/signup` and `SETUP_KEY` production bootstrap |
 | MIGRATE_ON_START | Server true; worker false. Optional one-shot migrate before rollout. |
 | BACKUP_ENABLED / BACKUP_AGE_RECIPIENT | Optional: default off; enable backups and supply the public recipient only when opting in; private identity separately held by operator |
 | BACKUP_S3_* | Optional private off-site backup target with distinct dump-writer key; not KB asset storage |
