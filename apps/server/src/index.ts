@@ -13,7 +13,10 @@ import {
   pushSubscriptionInputSchema,
   upsertPushSubscription,
 } from "@knowledge-base/api/lib/push-subscription";
-import { issueBootstrapTokenIfNeeded } from "@knowledge-base/api/lib/setup-admin";
+import {
+  issueBootstrapTokenIfNeeded,
+  stopBootstrapNoticeReminder,
+} from "@knowledge-base/api/lib/setup-admin";
 import { isTwoFactorPolicySatisfied } from "@knowledge-base/api/lib/two-factor-policy";
 import { appRouter } from "@knowledge-base/api/routers/index";
 import { auth, drainVerificationMail, passwordPepper, type Session } from "@knowledge-base/auth";
@@ -147,8 +150,11 @@ app.use("/*", async (c, next) => {
 });
 
 // Request log: route template, method, status, duration, request id — never the
-// raw path or query (reset/verification tokens travel in both).
-app.use("/*", requestLog());
+// raw path or query (reset/verification tokens travel in both). In production,
+// omit successful GET/HEAD probes and static assets so startup notices (such as
+// `[bootstrap]`) stay visible in short container log views.
+const quietAccessLogs = env.NODE_ENV === "production";
+app.use("/*", requestLog({ quietProbesAndAssets: quietAccessLogs }));
 
 // Secure-headers — sets a battery of security headers (X-Content-Type-Options,
 // X-Frame-Options, Strict-Transport-Security, etc.) on every response, plus the
@@ -345,11 +351,13 @@ const lifecycle = createServerLifecycle({
       await issueBootstrapTokenIfNeeded({
         forceSso: FORCE_SSO,
         log: (event) => logEvent("setup.bootstrap-token", event),
+        onReminderError: (err) => logInternalError("setup.bootstrap-token.error", err),
       });
     } catch (err) {
       logInternalError("setup.bootstrap-token.error", err);
     }
   },
+  stopBootstrapNoticeReminder: () => stopBootstrapNoticeReminder(),
   closeGitAdmission: () => gitHttp.close(),
   drainMail: drainVerificationMail,
   closeBearerAdmission: () => {

@@ -25,6 +25,7 @@ import {
   lockBootstrapState,
   persistBootstrapAdoption,
   preserveRequestedRole,
+  registerBootstrapCompletionListener,
   runBootstrappedUserCreate,
 } from "./bootstrap";
 import { canonicalizeEmail } from "./email";
@@ -2038,6 +2039,39 @@ describe("bound activation transactions", () => {
       expect(prisma.state().completedAt).toBeInstanceOf(Date);
     } finally {
       envState.SIGNUP_ENABLED = false;
+    }
+  });
+
+  it("defers bootstrap completion listeners until the outermost transaction commits", async () => {
+    const listener = vi.fn();
+    const unregister = registerBootstrapCompletionListener(listener);
+    try {
+      const prisma = createFakePrisma();
+      const adapter = createBootstrapDatabaseAdapter(prisma)({});
+
+      await expect(
+        adapter.transaction(async (tx) => {
+          await tx.create({ model: "user", data: { email: MATCH } });
+          // Must not fire before commit in case a later statement rolls back.
+          expect(listener).not.toHaveBeenCalled();
+          throw new Error("OAuth account insert failed");
+        }),
+      ).rejects.toThrow("OAuth account insert failed");
+
+      expect(prisma.users).toHaveLength(0);
+      expect(prisma.state().completedAt).toBeNull();
+      expect(listener).not.toHaveBeenCalled();
+
+      await adapter.transaction(async (tx) => {
+        await tx.create({ model: "user", data: { email: MATCH } });
+        expect(listener).not.toHaveBeenCalled();
+      });
+
+      expect(prisma.users).toHaveLength(1);
+      expect(prisma.state().completedAt).toBeInstanceOf(Date);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
     }
   });
 });

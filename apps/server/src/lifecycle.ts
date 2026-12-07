@@ -54,6 +54,7 @@ export function createServerLifecycle(
   options: {
     syncPasswordPepper?: () => Promise<unknown>;
     issueBootstrapToken?: () => Promise<unknown>;
+    stopBootstrapNoticeReminder?: () => void;
     closeBearerAdmission?: () => Promise<void>;
     /** Permits each admission gate still holds; named when the drain times out. */
     admissionOutstanding?: () => { http: number; bearer: number };
@@ -106,6 +107,7 @@ export function createServerLifecycle(
     if (closing) return closing;
     const watchdog = setTimeout(() => process.exit(exitCode || 1), SHUTDOWN_WATCHDOG_MS);
     startup.abort();
+    options.stopBootstrapNoticeReminder?.();
     instanceHeartbeat?.stop();
     closeKbWriteAdmission();
     // Close synchronously before any drain await. COMMITTING recovery still owns
@@ -168,6 +170,7 @@ export function createServerLifecycle(
       await assetStorage.stop();
       await pepperSync?.catch(() => {});
       await bootstrapTokenInit?.catch(() => {});
+      options.stopBootstrapNoticeReminder?.();
       await prisma.$disconnect();
       redisConnection.disconnect();
       await maintenance?.release();

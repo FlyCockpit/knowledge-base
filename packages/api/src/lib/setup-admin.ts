@@ -8,6 +8,7 @@ import {
   decideUserCreate,
   FIRST_USER_ROLE,
   lockBootstrapState,
+  registerBootstrapCompletionListener,
 } from "@knowledge-base/auth/bootstrap";
 import {
   BOOTSTRAP_TOKEN_IDENTIFIER,
@@ -17,7 +18,7 @@ import { DEFAULT_LOCALE, isSupportedLocale, type Locale } from "@knowledge-base/
 import prisma, { type Prisma } from "@knowledge-base/db";
 import { lockIdentityAuthority } from "@knowledge-base/db/authority-lock";
 import { withLockSlot } from "@knowledge-base/db/lock-slots";
-import { type BootstrapTokenEvent, logEvent } from "@knowledge-base/env/log";
+import { type BootstrapTokenEvent, logEvent, logInternalError } from "@knowledge-base/env/log";
 import { ADMIN_EMAIL, env } from "@knowledge-base/env/server";
 
 /**
@@ -53,6 +54,9 @@ export { BOOTSTRAP_TOKEN_IDENTIFIER, SETUP_TOKEN_PREFIX };
 /** How long a boot-log `[bootstrap]` token stays valid before requiring a restart. */
 export const BOOTSTRAP_TOKEN_TTL_SECONDS = 30 * 60;
 
+/** Cadence for re-printing an unclaimed, unexpired `[bootstrap]` token notice (5 minutes). */
+export const BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS = 5 * 60_000;
+
 /** Upper bound on presented bootstrap tokens before hashing (real token = 43 base64url chars). */
 export const BOOTSTRAP_TOKEN_MAX_LENGTH = 256;
 
@@ -61,6 +65,185 @@ const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 // Compared against whenever no valid digest is present, so `timingSafeEqual`
 // always compares two 32-byte digests along the same code path.
 const PLACEHOLDER_DIGEST = createHash("sha256").update(randomBytes(BOOTSTRAP_TOKEN_BYTES)).digest();
+
+type IssuedBootstrapTokenEvent = Extract<BootstrapTokenEvent, { event: "issued" }>;
+
+// Monotonically increasing generation bumped on every issue, claim, or stop so
+// an in-flight reminder check can never outlive the token it was started for.
+let activeReminderGeneration = 0;
+// Stored at module scope (never captured in a reminder closure) so claiming,
+// expiry, or shutdown clears the plaintext notice immediately even while a DB
+// check is still pending.
+let activeReminderEvent: IssuedBootstrapTokenEvent | null = null;
+let activeReminderExpiresAt: Date | null = null;
+let activeReminderStop: (() => void) | null = null;
+
+/**
+ * Stop any scheduled reminder for the current unclaimed bootstrap token and
+ * clear its in-memory notice immediately without deleting the DB row (so an
+ * in-flight `/setup` claim during shutdown still completes cleanly).
+ */
+export function stopBootstrapNoticeReminder(): void {
+  activeReminderGeneration += 1;
+  activeReminderEvent = null;
+  activeReminderExpiresAt = null;
+  const stop = activeReminderStop;
+  activeReminderStop = null;
+  stop?.();
+}
+
+// Clear in-memory reminder plaintext immediately whenever Better Auth creates
+// the first user or adopts existing users, instead of waiting for the next tick.
+registerBootstrapCompletionListener(() => stopBootstrapNoticeReminder());
+
+/**
+ * Serialize bootstrap token issuance and reminder emission against raw
+ * out-of-band `INSERT INTO "user"` statements. Always called AFTER
+ * `lockBootstrapState(tx)` to preserve KB's lock order (`BootstrapState` →
+ * `"user"`). `SHARE` mode allows concurrent readers (`SELECT`) while excluding
+ * concurrent inserts, with a short timeout so contention fails closed.
+ */
+async function lockUsersTableShare(tx: Tx): Promise<void> {
+  await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+  await tx.$executeRaw`LOCK TABLE "user" IN SHARE MODE`;
+}
+
+function startBootstrapNoticeReminder(opts: {
+  generation: number;
+  intervalMs: number;
+  expiresAt: Date;
+  clock: () => Date;
+  log: (event: BootstrapTokenEvent) => void;
+  onReminderError: (error: unknown) => void;
+}): void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+    if (activeReminderStop === stop) {
+      activeReminderStop = null;
+      activeReminderEvent = null;
+      activeReminderExpiresAt = null;
+    }
+  };
+  const isCurrent = () =>
+    !stopped &&
+    activeReminderGeneration === opts.generation &&
+    activeReminderEvent !== null &&
+    activeReminderExpiresAt !== null &&
+    opts.clock() < opts.expiresAt;
+  const scheduleNext = () => {
+    if (!isCurrent()) {
+      stop();
+      return;
+    }
+    const remainingMs = opts.expiresAt.getTime() - opts.clock().getTime();
+    if (remainingMs <= 0) {
+      stop();
+      return;
+    }
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        void onTick().catch(() => {
+          if (isCurrent()) {
+            scheduleNext();
+          } else {
+            stop();
+          }
+        });
+      },
+      Math.min(opts.intervalMs, remainingMs),
+    );
+    timer.unref?.();
+  };
+  const onTick = async () => {
+    if (!isCurrent()) {
+      stop();
+      return;
+    }
+    try {
+      const outcome = await withLockSlot(() =>
+        prisma.$transaction(async (tx): Promise<"stop" | "continue"> => {
+          const state = await lockBootstrapState(tx);
+          if (!isCurrent()) {
+            return "stop";
+          }
+          await lockUsersTableShare(tx);
+          if (!isCurrent()) {
+            return "stop";
+          }
+          const tickNow = opts.clock();
+          if (
+            state.completedAt != null ||
+            (await adoptExistingUsers(tx, currentPolicy()))?.completedAt != null
+          ) {
+            await deleteBootstrapTokens(tx);
+            return "stop";
+          }
+          const current = await tx.verification.findFirst({
+            where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+            orderBy: { createdAt: "desc" },
+            select: { value: true, expiresAt: true },
+          });
+          const eventToLog = activeReminderEvent;
+          if (
+            !isCurrent() ||
+            eventToLog === null ||
+            current === null ||
+            current.expiresAt <= tickNow ||
+            !verifyBootstrapTokenDigest(eventToLog.token, current.value)
+          ) {
+            return "stop";
+          }
+          opts.log(eventToLog);
+          return "continue";
+        }),
+      );
+      if (outcome === "stop") {
+        stop();
+      }
+    } catch (error) {
+      // Fail closed on transient DB/lock/logger errors: never print when
+      // bootstrap state is unknown and never surface an unhandled rejection.
+      try {
+        opts.onReminderError(error);
+      } catch {
+        // Never let a secondary error sink trigger an unhandled rejection.
+      }
+    } finally {
+      if (isCurrent()) {
+        scheduleNext();
+      } else {
+        stop();
+      }
+    }
+  };
+  activeReminderStop = stop;
+  // Independent expiry timer guarantees plaintext cleanup right at `expiresAt`
+  // even if a DB check or lock-slot wait is delayed past expiry.
+  const expiryDelayMs = opts.expiresAt.getTime() - opts.clock().getTime();
+  if (expiryDelayMs <= 0) {
+    stop();
+    return;
+  }
+  expiryTimer = setTimeout(() => {
+    expiryTimer = undefined;
+    stop();
+  }, expiryDelayMs);
+  expiryTimer.unref?.();
+  scheduleNext();
+}
 
 /** Better-Auth's id for an email/password account (`Account.providerId`). */
 const CREDENTIAL_PROVIDER_ID = "credential";
@@ -160,14 +343,17 @@ export async function hasActiveBootstrapToken(now = new Date()): Promise<boolean
 export type IssueBootstrapTokenResult =
   | { kind: "admin_exists" }
   | { kind: "force_sso" }
+  | { kind: "stopped" }
   | { kind: "issued"; expiresAt: Date };
 
 /**
  * Startup step: when bootstrap is incomplete (no admin or pre-existing users)
  * and password sign-in is enabled, issue a short-lived single-use `[bootstrap]`
- * setup token, store ONLY its SHA-256 digest in `Verification`, and emit the
- * validated `setup.bootstrap-token` record ONCE over the structured output
- * channel (published to container stdout under `[bootstrap]`).
+ * setup token, store ONLY its SHA-256 digest in `Verification`, emit the
+ * validated `setup.bootstrap-token` record over the structured output channel
+ * (published to container stdout under `[bootstrap]`), and re-print that same
+ * unclaimed notice every 5 minutes while no admin exists and the token is
+ * unexpired.
  *
  * Replaces any earlier boot-log token (restarting the container while no admin
  * exists prints a fresh token). Under `FORCE_SSO` no token is issued because a
@@ -177,20 +363,46 @@ export async function issueBootstrapTokenIfNeeded(
   opts: {
     ttlSeconds?: number;
     now?: Date;
+    clock?: () => Date;
     forceSso?: boolean;
     setupUrl?: string;
     log?: (event: BootstrapTokenEvent) => void;
+    onReminderError?: (error: unknown) => void;
+    /**
+     * Cadence for re-printing the same unclaimed, unexpired notice. Defaults to
+     * {@link BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS} (5 minutes); pass `0` or
+     * `null` to disable periodic reminders.
+     */
+    reminderIntervalMs?: number | null;
   } = {},
 ): Promise<IssueBootstrapTokenResult> {
+  stopBootstrapNoticeReminder();
+  const issueGeneration = activeReminderGeneration;
   const ttlSeconds = opts.ttlSeconds ?? BOOTSTRAP_TOKEN_TTL_SECONDS;
-  const now = opts.now ?? new Date();
+  const clock = opts.clock ?? (() => new Date());
+  const now = opts.now ?? clock();
   const forceSso = opts.forceSso ?? false;
   const log =
     opts.log ?? ((event: BootstrapTokenEvent) => logEvent("setup.bootstrap-token", event));
+  const onReminderError =
+    opts.onReminderError ??
+    ((error: unknown) => logInternalError("setup.bootstrap-token.error", error));
+  const ttlMinutes = Math.max(1, Math.round(ttlSeconds / 60));
+  const setupUrl = opts.setupUrl ?? bootstrapSetupUrl();
 
   const outcome = await withLockSlot(() =>
     prisma.$transaction(async (tx) => {
+      if (activeReminderGeneration !== issueGeneration) {
+        return { kind: "stopped" as const };
+      }
       const state = await lockBootstrapState(tx);
+      if (activeReminderGeneration !== issueGeneration) {
+        return { kind: "stopped" as const };
+      }
+      await lockUsersTableShare(tx);
+      if (activeReminderGeneration !== issueGeneration) {
+        return { kind: "stopped" as const };
+      }
       if (
         state.completedAt != null ||
         (await adoptExistingUsers(tx, currentPolicy()))?.completedAt != null
@@ -200,6 +412,7 @@ export async function issueBootstrapTokenIfNeeded(
       }
       if (forceSso) {
         await deleteBootstrapTokens(tx);
+        log({ event: "force-sso" });
         return { kind: "force_sso" as const };
       }
       const token = randomBytes(BOOTSTRAP_TOKEN_BYTES).toString("base64url");
@@ -210,19 +423,40 @@ export async function issueBootstrapTokenIfNeeded(
         data: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER, value: digestHex, expiresAt },
         select: { id: true },
       });
-      return { kind: "issued" as const, token, expiresAt };
+      if (activeReminderGeneration !== issueGeneration) {
+        await deleteBootstrapTokens(tx);
+        return { kind: "stopped" as const };
+      }
+      const issuedEvent: IssuedBootstrapTokenEvent = {
+        event: "issued",
+        token,
+        setupUrl,
+        ttlMinutes,
+      };
+      log(issuedEvent);
+      return { kind: "issued" as const, issuedEvent, expiresAt };
     }),
   );
 
-  if (outcome.kind === "admin_exists") return outcome;
-  if (outcome.kind === "force_sso") {
-    log({ event: "force-sso" });
-    return outcome;
-  }
+  if (outcome.kind !== "issued") return outcome;
+  if (activeReminderGeneration !== issueGeneration) return { kind: "stopped" };
 
-  const ttlMinutes = Math.max(1, Math.round(ttlSeconds / 60));
-  const setupUrl = opts.setupUrl ?? bootstrapSetupUrl();
-  log({ event: "issued", token: outcome.token, setupUrl, ttlMinutes });
+  const intervalMs =
+    opts.reminderIntervalMs === undefined
+      ? BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS
+      : opts.reminderIntervalMs;
+  if (typeof intervalMs === "number" && Number.isFinite(intervalMs) && intervalMs > 0) {
+    activeReminderEvent = outcome.issuedEvent;
+    activeReminderExpiresAt = outcome.expiresAt;
+    startBootstrapNoticeReminder({
+      generation: issueGeneration,
+      intervalMs,
+      expiresAt: outcome.expiresAt,
+      clock,
+      log,
+      onReminderError,
+    });
+  }
   return { kind: "issued", expiresAt: outcome.expiresAt };
 }
 
@@ -293,7 +527,8 @@ export async function claimBootstrapAdmin({
   const resolvedLocale: Locale = isSupportedLocale(locale) ? locale : DEFAULT_LOCALE;
 
   try {
-    return await withLockSlot(() =>
+    let bootstrapDone = false;
+    const result = await withLockSlot(() =>
       prisma.$transaction(async (tx): Promise<ClaimBootstrapAdminResult> => {
         // Same lock order as every identity write: authority lock, then bootstrap singleton.
         await lockIdentityAuthority(tx);
@@ -313,6 +548,7 @@ export async function claimBootstrapAdmin({
         ) {
           await deleteBootstrapTokens(tx);
           await deleteSetupLinks(tx);
+          bootstrapDone = true;
           return { kind: "invalid_token" };
         }
         if (normalizedAdminEmail && normalizedEmail !== normalizedAdminEmail) {
@@ -352,9 +588,12 @@ export async function claimBootstrapAdmin({
         });
         await deleteBootstrapTokens(tx);
         await deleteSetupLinks(tx);
+        bootstrapDone = true;
         return { kind: "claimed", userId: user.id };
       }),
     );
+    if (bootstrapDone) stopBootstrapNoticeReminder();
+    return result;
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "email_taken" };
     throw err;
@@ -425,6 +664,7 @@ export async function issueSetupLink(
       return decided;
     }),
   );
+  if (outcome.kind === "bootstrap_complete") stopBootstrapNoticeReminder();
   if (outcome.kind !== "open") return outcome;
   return { kind: "ready", url: setupLinkUrl(token), expiresAt, email: outcome.email };
 }
@@ -466,7 +706,8 @@ export async function claimSetupLink({
   const passwordHash = await authContext.password.hash(newPassword);
 
   try {
-    return await withLockSlot(() =>
+    let bootstrapDone = false;
+    const result = await withLockSlot(() =>
       prisma.$transaction(async (tx): Promise<ClaimSetupLinkResult> => {
         // Same order as every identity write: authority lock, then the singleton.
         await lockIdentityAuthority(tx);
@@ -480,7 +721,10 @@ export async function claimSetupLink({
         });
         if (!link) return { kind: "invalid_token" };
         const decided = await decideLocked(tx, state, link.value);
-        if (decided.kind !== "open") return { kind: "invalid_token" };
+        if (decided.kind !== "open") {
+          if (decided.kind === "bootstrap_complete") bootstrapDone = true;
+          return { kind: "invalid_token" };
+        }
         const user = await tx.user.create({
           data: {
             email: decided.email,
@@ -511,9 +755,12 @@ export async function claimSetupLink({
         });
         await deleteSetupLinks(tx);
         await deleteBootstrapTokens(tx);
+        bootstrapDone = true;
         return { kind: "claimed", userId: user.id };
       }),
     );
+    if (bootstrapDone) stopBootstrapNoticeReminder();
+    return result;
   } catch (err) {
     // Defense in depth: a user insert that bypassed the bootstrap lock took
     // the address after the checks above. Roll back, never promote.

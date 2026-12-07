@@ -728,4 +728,22 @@ describe("createServerLifecycle", () => {
     expect(lifecycle).not.toContain("worker/runtime");
     expect(lifecycle).not.toContain("startWorkerRuntime");
   });
+
+  it("stops the bootstrap notice reminder during shutdown", async () => {
+    let finish: (() => void) | undefined;
+    state.postgres.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const stopBootstrapNoticeReminder = vi.fn();
+    const lifecycle = createServerLifecycle({ stopBootstrapNoticeReminder });
+    const listen = vi.fn(() => ({ close: vi.fn(), closeIdleConnections: vi.fn() }));
+    const starting = lifecycle.start(listen);
+    listeners.get("SIGINT")?.();
+    finish?.();
+    await starting;
+    expect(stopBootstrapNoticeReminder).toHaveBeenCalled();
+  });
 });

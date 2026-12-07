@@ -404,3 +404,39 @@ describe("password security server mount", () => {
     }
   });
 });
+
+describe("production access-log and bootstrap reminder wiring", () => {
+  it("quiets probes and static assets only in production", async () => {
+    const { captureLog } = await import("@knowledge-base/env/log");
+    const { requestLog } = await import("./request-log.js");
+    const logStart = source.indexOf("const quietAccessLogs =");
+    const logEnd = source.indexOf("\n", source.indexOf('app.use("/*", requestLog(', logStart));
+    if (logStart < 0 || logEnd <= logStart) {
+      throw new Error("Request log middleware missing");
+    }
+    for (const [nodeEnv, expectedRecords] of [
+      ["production", 0],
+      ["development", 1],
+    ] as const) {
+      const log = captureLog();
+      try {
+        const testApp = new Hono();
+        runInNewContext(stripTypeScriptTypes(source.slice(logStart, logEnd)), {
+          app: testApp,
+          env: { NODE_ENV: nodeEnv },
+          requestLog,
+        });
+        testApp.get("/health", (c) => c.json({ ok: true }));
+        const res = await testApp.request("/health");
+        expect(res.status).toBe(200);
+        expect(log.records).toHaveLength(expectedRecords);
+      } finally {
+        log.restore();
+      }
+    }
+  });
+
+  it("stops the bootstrap reminder on server shutdown", () => {
+    expect(source).toContain("stopBootstrapNoticeReminder: () => stopBootstrapNoticeReminder()");
+  });
+});

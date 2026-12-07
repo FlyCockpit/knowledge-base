@@ -2,7 +2,7 @@ vi.mock("@knowledge-base/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } })
 
 import { createHash } from "node:crypto";
 import type { MockInstance } from "vitest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@knowledge-base/db", async () => {
   const { mockDeep } = await import("vitest-mock-extended");
@@ -44,7 +44,9 @@ vi.mock("@knowledge-base/auth/ban", async (importOriginal) => ({
 }));
 
 const { default: prisma } = await import("@knowledge-base/db");
+const { notifyBootstrapCompleted } = await import("@knowledge-base/auth/bootstrap");
 const {
+  BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS,
   BOOTSTRAP_TOKEN_IDENTIFIER,
   BOOTSTRAP_TOKEN_TTL_SECONDS,
   bootstrapAdminName,
@@ -55,8 +57,13 @@ const {
   issueBootstrapTokenIfNeeded,
   issueSetupLink,
   setupTokenIdentifier,
+  stopBootstrapNoticeReminder,
   verifyBootstrapTokenDigest,
 } = await import("./setup-admin");
+
+afterEach(() => {
+  stopBootstrapNoticeReminder();
+});
 
 const db = prisma as unknown as {
   $transaction: MockInstance;
@@ -520,5 +527,358 @@ describe("claimBootstrapAdmin", () => {
     db.verification.findFirst.mockResolvedValue({ value: DIGEST, expiresAt: FUTURE });
     db.user.create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
     expect(await claimBoot()).toEqual({ kind: "email_taken" });
+  });
+});
+
+describe("unclaimed bootstrap token reminder", () => {
+  afterEach(() => {
+    stopBootstrapNoticeReminder();
+    vi.useRealTimers();
+  });
+
+  function wireStoredToken() {
+    let stored: { value: string; expiresAt: Date } | null = null;
+    db.verification.create.mockImplementation(
+      async ({ data }: { data: { value: string; expiresAt: Date } }) => {
+        stored = { value: data.value, expiresAt: data.expiresAt };
+        return { id: "v-boot" };
+      },
+    );
+    db.verification.deleteMany.mockImplementation(async () => {
+      stored = null;
+      return { count: 1 };
+    });
+    db.verification.findFirst.mockImplementation(async () => stored);
+    return {
+      getStored: () => stored,
+      clear: () => {
+        stored = null;
+      },
+      replace: (value: string, expiresAt: Date) => {
+        stored = { value, expiresAt };
+      },
+    };
+  }
+
+  it("re-prints the exact same unclaimed notice every 5 minutes and stops once the token expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({
+      log: (event) => events.push(event),
+    });
+
+    expect(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS).toBe(5 * 60_000);
+    expect(events).toHaveLength(1);
+    const initial = events[0];
+
+    // Just before 5 minutes: no repeat yet.
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS - 1);
+    expect(events).toHaveLength(1);
+
+    // At 5, 10, 15, 20, 25 minutes: exact same notice repeated (no token rotation).
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual(initial);
+
+    for (let tick = 3; tick <= 6; tick += 1) {
+      await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+      expect(events).toHaveLength(tick);
+      expect(events[tick - 1]).toEqual(initial);
+    }
+
+    // At 30 minutes (expiry boundary) and beyond: never prints again.
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
+    expect(events).toHaveLength(6);
+  });
+
+  it("stops immediately and never prints again once claimed via claimBootstrapAdmin", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: Array<{ event: string; token?: string }> = [];
+
+    await issueBootstrapTokenIfNeeded({
+      log: (event) => events.push(event),
+    });
+    expect(events).toHaveLength(1);
+    const token = events[0]?.token ?? "";
+
+    expect(
+      await claimBootstrapAdmin({
+        token,
+        name: "Admin",
+        email: "owner@example.com",
+        password: "correct horse battery staple",
+        clock: () => new Date(),
+      }),
+    ).toEqual({ kind: "claimed", userId: "new-admin" });
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 4);
+    expect(events).toHaveLength(1);
+  });
+
+  it("stops and purges leftover tokens without printing if bootstrap completed out of band", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({
+      log: (event) => events.push(event),
+    });
+    expect(events).toHaveLength(1);
+
+    // Out-of-band admin creation completes BootstrapState before the first tick.
+    bootstrapDone();
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(events).toHaveLength(1);
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
+    expect(events).toHaveLength(1);
+  });
+
+  it("stops without printing if the stored DB token was deleted or replaced", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const store = wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({
+      log: (event) => events.push(event),
+    });
+    expect(events).toHaveLength(1);
+
+    store.replace("0".repeat(64), new Date(NOW.getTime() + BOOTSTRAP_TOKEN_TTL_SECONDS * 1000));
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(events).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
+    expect(events).toHaveLength(1);
+  });
+
+  it("never prints if stopBootstrapNoticeReminder runs while a reminder DB check is in flight", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({
+      log: (event) => events.push(event),
+    });
+    expect(events).toHaveLength(1);
+
+    let releaseLock: (() => void) | undefined;
+    db.bootstrapState.findUnique.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseLock = () => resolve({ completedAt: null });
+        }),
+    );
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(releaseLock).toBeDefined();
+
+    stopBootstrapNoticeReminder();
+    releaseLock?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(events).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
+    expect(events).toHaveLength(1);
+  });
+
+  it("fails closed on transient DB/logger errors without unhandled rejections and retries", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const events: unknown[] = [];
+      const errors: unknown[] = [];
+      let tickAttempt = 0;
+
+      await issueBootstrapTokenIfNeeded({
+        log: (event) => events.push(event),
+        onReminderError: (err) => {
+          errors.push(err);
+          throw new Error("secondary sink failed");
+        },
+      });
+      expect(events).toHaveLength(1);
+
+      db.$transaction.mockImplementationOnce(async () => {
+        tickAttempt += 1;
+        throw new TypeError("transient postgres blip");
+      });
+
+      await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+      expect(tickAttempt).toBe(1);
+      expect(events).toHaveLength(1);
+      expect(errors).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+      expect(events).toHaveLength(2);
+      expect(events[1]).toEqual(events[0]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("cancels any previous reminder when re-issued and starts none when disabled or under FORCE_SSO", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const first: unknown[] = [];
+    const second: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({ log: (e) => first.push(e) });
+    await issueBootstrapTokenIfNeeded({ log: (e) => second.push(e) });
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(2);
+    expect(second[1]).toEqual(second[0]);
+
+    const disabled: unknown[] = [];
+    await issueBootstrapTokenIfNeeded({ log: (e) => disabled.push(e), reminderIntervalMs: 0 });
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
+    expect(disabled).toHaveLength(1);
+
+    const sso: unknown[] = [];
+    await issueBootstrapTokenIfNeeded({ forceSso: true, log: (e) => sso.push(e) });
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
+    expect(sso).toEqual([{ event: "force-sso" }]);
+  });
+
+  it("takes a short SHARE lock on user after lockBootstrapState and stops on raw out-of-band User insert", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) });
+    expect(events).toHaveLength(1);
+
+    const startupSql = db.$executeRaw.mock.calls.map((c) => sqlOf(c));
+    expect(startupSql).toContain("SET LOCAL lock_timeout = '2s'");
+    expect(startupSql).toContain('LOCK TABLE "user" IN SHARE MODE');
+    const bootstrapLockIdx = db.$queryRaw.mock.invocationCallOrder[0] ?? 0;
+    const shareLockCallIdx = db.$executeRaw.mock.calls.findIndex(
+      (c) => sqlOf(c) === 'LOCK TABLE "user" IN SHARE MODE',
+    );
+    const shareLockOrder = db.$executeRaw.mock.invocationCallOrder[shareLockCallIdx] ?? 0;
+    expect(shareLockOrder).toBeGreaterThan(bootstrapLockIdx);
+
+    // Simulate a raw out-of-band INSERT INTO "user" without updating BootstrapState.
+    db.bootstrapState.findUnique.mockResolvedValue({ completedAt: null });
+    db.user.findFirst.mockResolvedValue({ id: "raw-out-of-band-user" });
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(events).toHaveLength(1);
+    expect(db.bootstrapState.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "singleton" },
+        data: expect.objectContaining({ completedAt: expect.any(Date) }),
+      }),
+    );
+    expect(db.verification.deleteMany).toHaveBeenCalledWith({
+      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
+    });
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
+    expect(events).toHaveLength(1);
+  });
+
+  it("clears reminder state at exact expiry even when a DB check is delayed past expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({
+      ttlSeconds: 600,
+      log: (e) => events.push(e),
+    });
+    expect(events).toHaveLength(1);
+
+    let releaseDelayedRead: (() => void) | undefined;
+    db.bootstrapState.findUnique.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseDelayedRead = () => resolve({ completedAt: null });
+        }),
+    );
+
+    // Tick starts at t = 5m and hangs in DB read past the t = 10m expiry.
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(releaseDelayedRead).toBeDefined();
+
+    // Advance past t = 10m: independent expiry timer fires and clears plaintext.
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS + 1_000);
+    releaseDelayedRead?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(events).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
+    expect(events).toHaveLength(1);
+  });
+
+  it("clears reminder immediately when Better Auth completes bootstrap", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) });
+    expect(events).toHaveLength(1);
+    const txCallsBefore = db.$transaction.mock.calls.length;
+
+    notifyBootstrapCompleted();
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 4);
+    expect(events).toHaveLength(1);
+    expect(db.$transaction.mock.calls.length).toBe(txCallsBefore);
+  });
+
+  it("preserves shutdown stop when stopBootstrapNoticeReminder runs during pending issuance", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    wireStoredToken();
+    const events: unknown[] = [];
+
+    let releaseIssueLock: (() => void) | undefined;
+    db.bootstrapState.findUnique.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseIssueLock = () => resolve({ completedAt: null });
+        }),
+    );
+
+    const pending = issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(releaseIssueLock).toBeDefined();
+
+    stopBootstrapNoticeReminder();
+    releaseIssueLock?.();
+    const result = await pending;
+
+    expect(result).toEqual({ kind: "stopped" });
+    expect(events).toEqual([]);
+    expect(db.verification.create).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
+    expect(events).toEqual([]);
   });
 });
