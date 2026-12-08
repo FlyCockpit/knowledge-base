@@ -202,7 +202,7 @@ impl Advertised {
     }
     /// One advertised list over several servers' verified lists, each
     /// `(label, list)`: every tool any of them lists, once, in catalog order,
-    /// with the pinned description and input schema (a server's `kbId`
+    /// with the pinned description and advertised input schema (a server's `kbId`
     /// narrowing is a startup snapshot and is not merged: that server's live
     /// grant decides each call) plus a required `server` argument whose
     /// `enum` is the labels listing that tool. Upstream descriptions and
@@ -234,8 +234,7 @@ impl Advertised {
             if listing.is_empty() {
                 continue;
             }
-            let (input, _) = schema::tool_schemas(name.as_str())?;
-            let mut input = input.clone();
+            let mut input = schema::advertised_input(name.as_str())?.clone();
             input["properties"][SERVER_ARGUMENT] = json!({"type":"string","enum":listing});
             if let Some(required) = input["required"].as_array_mut() {
                 required.push(json!(SERVER_ARGUMENT));
@@ -283,7 +282,8 @@ impl Advertised {
         let Some(routing) = self.routing.as_mut() else {
             return Ok(self);
         };
-        let (input, pinned) = schema::tool_schemas(name.as_str())?;
+        let (_, pinned) = schema::tool_schemas(name.as_str())?;
+        let input = schema::advertised_input(name.as_str())?;
         let at = match self.names.iter().position(|listed| *listed == name) {
             Some(at) => at,
             None => {
@@ -428,7 +428,7 @@ fn scoped_rows(
         .copied()
         .filter(|name| scope.lists(*name, authority))
     {
-        let (input, _) = schema::tool_schemas(name.as_str())?;
+        let input = schema::advertised_input(name.as_str())?;
         let description = scope.description(name)?;
         names.push(name);
         tools.push(tool_row(
@@ -734,6 +734,271 @@ mod tests {
                 .unwrap(),
             schema::tool_description("knowledge_search").unwrap()
         );
+    }
+
+    /// `[A-Za-z_]` then up to `max - 1` of `[A-Za-z0-9_]` (plus `-` when `dash`).
+    fn portable_name(name: &str, max: usize, dash: bool) -> bool {
+        let mut chars = name.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || (dash && c == '-'))
+            && name.len() <= max
+    }
+
+    /// The portable subset every model provider family accepts in tool
+    /// parameters (the same rules `scripts/lib/advertised-schema.ts` enforces
+    /// on the generated artifact), checked on the rows this CLI serves.
+    fn assert_portable(tool: &str, node: &Value, path: &str) {
+        const KEYWORDS: &[&str] = &[
+            "type",
+            "description",
+            "properties",
+            "required",
+            "additionalProperties",
+            "items",
+            "enum",
+            "anyOf",
+            "minLength",
+            "maxLength",
+            "pattern",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+        ];
+        portable_node(tool, KEYWORDS, node, path, (0, 0));
+    }
+
+    /// `levels`: (schema nodes, objects) above this node.
+    fn portable_node(
+        tool: &str,
+        keywords: &[&str],
+        node: &Value,
+        path: &str,
+        (depth, objects): (usize, usize),
+    ) {
+        let at = format!("{tool}{path}");
+        assert!(depth <= 32, "{at}: nesting deeper than 32");
+        let object = node.as_object().unwrap_or_else(|| panic!("{at}: node"));
+        for key in object.keys() {
+            assert!(keywords.contains(&key.as_str()), "{at}: keyword {key}");
+        }
+        if let Some(description) = object.get("description") {
+            assert!(description.is_string(), "{at}: description");
+        }
+        for key in ["minLength", "maxLength", "minItems", "maxItems"] {
+            if let Some(count) = object.get(key) {
+                assert!(count.is_u64(), "{at}: {key}");
+            }
+        }
+        for key in ["minimum", "maximum"] {
+            if let Some(bound) = object.get(key) {
+                assert!(bound.is_number(), "{at}: {key}");
+            }
+        }
+        for (low, high) in [
+            ("minLength", "maxLength"),
+            ("minItems", "maxItems"),
+            ("minimum", "maximum"),
+        ] {
+            if let (Some(low_value), Some(high_value)) = (
+                object.get(low).and_then(Value::as_f64),
+                object.get(high).and_then(Value::as_f64),
+            ) {
+                assert!(low_value <= high_value, "{at}: {low} above {high}");
+            }
+        }
+        if let Some(pattern) = object.get("pattern") {
+            // RE2-style engines have no `\u`, lookaround or backreferences.
+            let pattern = pattern.as_str().unwrap_or_else(|| panic!("{at}: pattern"));
+            for banned in ["\\u", "(?=", "(?!", "(?<", "\\k<"] {
+                assert!(!pattern.contains(banned), "{at}: pattern {pattern}");
+            }
+            assert!(
+                !(1..=9).any(|n| pattern.contains(&format!("\\{n}"))),
+                "{at}: pattern {pattern}"
+            );
+        }
+        let child = |node: &Value, suffix: String, object_level: usize| {
+            let levels = (depth + 1, objects + object_level);
+            portable_node(tool, keywords, node, &format!("{path}{suffix}"), levels);
+        };
+        if let Some(branches) = object.get("anyOf") {
+            assert!(!path.is_empty(), "{at}: root anyOf");
+            assert!(
+                object
+                    .keys()
+                    .all(|key| key == "anyOf" || key == "description"),
+                "{at}: anyOf siblings"
+            );
+            let branches = branches.as_array().expect("anyOf");
+            assert!(branches.len() >= 2, "{at}: anyOf branches");
+            for (index, branch) in branches.iter().enumerate() {
+                child(branch, format!("/anyOf/{index}"), 0);
+            }
+            return;
+        }
+        let kind = object["type"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{at}: type"));
+        if let Some(values) = object.get("enum") {
+            assert_eq!(kind, "string", "{at}: enum type");
+            let values = values.as_array().expect("enum");
+            assert!(
+                !values.is_empty() && values.iter().all(Value::is_string),
+                "{at}: enum"
+            );
+        }
+        if kind != "array" {
+            assert!(!object.contains_key("items"), "{at}: items on {kind}");
+        }
+        if kind != "object" {
+            for key in ["properties", "required", "additionalProperties"] {
+                assert!(!object.contains_key(key), "{at}: {key} on {kind}");
+            }
+        }
+        match kind {
+            "array" => child(&object["items"], "/items".to_owned(), 0),
+            "object" => {
+                // `objects` counts the object ancestors; this node is one more level.
+                assert!(objects < 10, "{at}: objects nested deeper than 10");
+                if let Some(closed) = object.get("additionalProperties") {
+                    assert_eq!(closed, &json!(false), "{at}: additionalProperties");
+                }
+                let properties = object["properties"].as_object().expect("properties");
+                for (name, node) in properties {
+                    assert!(portable_name(name, 64, false), "{at}: property {name}");
+                    child(node, format!("/properties/{name}"), 1);
+                }
+                let required = object.get("required").map(|required| {
+                    required
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{at}: required"))
+                });
+                for name in required.into_iter().flatten() {
+                    let name = name.as_str().unwrap_or_else(|| panic!("{at}: required"));
+                    assert!(properties.contains_key(name), "{at}: required {name}");
+                }
+            }
+            "string" | "integer" | "number" | "boolean" | "null" => {}
+            other => panic!("{at}: type {other}"),
+        }
+    }
+
+    #[test]
+    fn the_portability_lint_rejects_what_some_provider_refuses() {
+        let nested = |levels: usize| {
+            (0..levels).fold(
+                json!({"type":"object","properties":{}}),
+                |inner, _| json!({"type":"object","properties":{"a":inner}}),
+            )
+        };
+        let field = |node: Value| json!({"type":"object","properties":{"a":node}});
+        assert_portable("t", &nested(9), "");
+        for (label, schema) in [
+            (
+                "root anyOf",
+                json!({"anyOf":[{"type":"object","properties":{}},{"type":"null"}]}),
+            ),
+            ("eleven object levels", nested(10)),
+            (
+                "required not a list",
+                json!({"type":"object","properties":{},"required":"a"}),
+            ),
+            (
+                "required unknown",
+                json!({"type":"object","properties":{},"required":["b"]}),
+            ),
+            ("const", field(json!({"type":"string","const":"x"}))),
+            ("type array", field(json!({"type":["string","null"]}))),
+            ("numeric enum", field(json!({"type":"integer","enum":[1]}))),
+            (
+                "one-branch anyOf",
+                field(json!({"anyOf":[{"type":"string"}]})),
+            ),
+            ("anyOf not a list", field(json!({"anyOf": 7}))),
+            (
+                "anyOf beside type",
+                field(json!({"type":"string","anyOf":[{"type":"string"},{"type":"null"}]})),
+            ),
+            ("array without items", field(json!({"type":"array"}))),
+            (
+                "items on a string",
+                field(json!({"type":"string","items":{"type":"string"}})),
+            ),
+            (
+                "open object",
+                field(json!({"type":"object","properties":{},"additionalProperties":{}})),
+            ),
+            (
+                "negative minLength",
+                field(json!({"type":"string","minLength":-1})),
+            ),
+            (
+                "min above max",
+                field(json!({"type":"string","minLength":3,"maxLength":2})),
+            ),
+            (
+                "\\u pattern",
+                field(json!({"type":"string","pattern":"^[^\\u0000]*$"})),
+            ),
+            (
+                "lookahead",
+                field(json!({"type":"string","pattern":"^(?!x)"})),
+            ),
+            (
+                "property name",
+                json!({"type":"object","properties":{"a.b":{"type":"string"}}}),
+            ),
+        ] {
+            let caught = std::panic::catch_unwind(|| assert_portable("t", &schema, ""));
+            assert!(caught.is_err(), "{label} passed the lint");
+        }
+    }
+
+    fn row_of(advertised: &Advertised, name: &str) -> usize {
+        advertised
+            .names()
+            .iter()
+            .position(|listed| listed.as_str() == name)
+            .expect("listed")
+    }
+
+    #[test]
+    fn every_served_input_schema_is_the_portable_advertised_projection() {
+        let local = Advertised::local().expect("catalog");
+        for (row, name) in local
+            .tools()
+            .as_array()
+            .expect("rows")
+            .iter()
+            .zip(ToolName::ALL)
+        {
+            assert_eq!(
+                &row["inputSchema"],
+                schema::advertised_input(name.as_str()).expect("advertised")
+            );
+        }
+        let union = Advertised::union(&[("a", &local), ("b", &local)])
+            .expect("union")
+            .federate(ToolName::KnowledgeSearchAll, "Everywhere.", json!({}))
+            .expect("federate");
+        let kbs = LiveAuthority::owner(Some(vec![A.to_owned(), B.to_owned()]));
+        let narrowed = Advertised::scoped(ToolScope::full(), &kbs).expect("scoped");
+        assert_eq!(
+            narrowed.tools()[row_of(&narrowed, "knowledge_search")]["inputSchema"]["properties"]["kbId"]
+                ["enum"],
+            json!([A, B])
+        );
+        for rows in [local.tools(), union.tools(), narrowed.tools()] {
+            for row in rows.as_array().expect("rows") {
+                let name = row["name"].as_str().expect("name");
+                assert!(portable_name(name, 64, true), "{name}");
+                assert_eq!(row["inputSchema"]["type"], "object", "{name}");
+                assert_portable(name, &row["inputSchema"], "");
+            }
+        }
     }
 
     #[test]

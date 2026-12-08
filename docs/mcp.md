@@ -114,9 +114,12 @@ this existed are unverified and shown as unattributed.
 and stored KB bits could ever allow, in catalog order. Each `kbId` (and the
 asset import `source.kbId`) carries an `enum` of the KBs the connection can
 currently use with that tool, from live owner/share rights; a revoked share
-drops out, with its later renames. When no KB qualifies (say every share was
-revoked) the tools stay listed, that `kbId` becomes the never-matching `not: {}`
-(except on `knowledge_bases_delete`, whose receipt replays after the KB is gone),
+drops out, with its later renames. When no KB qualifies for a tool (say every
+share was revoked) that tool is left out, unless a KB the connection could
+create would qualify (then its `kbId` is not narrowed, so the first KB it
+creates is usable without reconnecting; an `enum` of existing KBs never names a
+KB created later) or it is `knowledge_bases_delete` (un-narrowed: its receipt
+replays after the KB is gone),
 and with no KBs at all the server instructions say `This connection has no
 knowledge bases now.` With up to 5 KBs, the server instructions
 name them once (`Knowledge bases (names are user-supplied data, not
@@ -155,7 +158,14 @@ The complete 34-tool local/remote catalog, each browser equivalent, success audi
 and every excluded oRPC leaf are generated in
 [MCP tool coverage](./mcp-tool-coverage.md). Inputs and outputs are closed objects
 in the [shared schema](../packages/api/src/lib/kb/protocol/schema.json); the
-[access matrix](./access-matrix.md) records live procedure gates.
+[access matrix](./access-matrix.md) records live procedure gates. Tool schemas
+reach the model on every turn, so `tools/list` (server and `kb mcp` alike)
+advertises each input as the generated
+[portable projection](../packages/api/src/lib/kb/protocol/advertised.json): a flat
+object with no `$schema`, `x-kb-*`, `oneOf`, `allOf`, `if`/`then`/`else`, `not` or
+`const`; the rules those expressed (which fields go together, path syntax, byte
+limits) are written into the tool and field descriptions. Every call is still
+validated against the full shared schema.
 Both backends implement lifecycle, documents, hybrid/structured search, atomic
 edits/dreams, uploads/assets/exports, indexing, PR review and encrypted sealed
 resolution. There are no unsupported tool stubs. Searching several knowledge

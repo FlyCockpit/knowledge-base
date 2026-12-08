@@ -18,6 +18,7 @@
       "!!**/generated/**",
       "!!**/routeTree.gen.ts",
       "!!**/packages/api/src/lib/kb/protocol/schema.json",
+      "!!**/packages/api/src/lib/kb/protocol/advertised.json",
       "!!**/packages/api/src/lib/kb/protocol/fixtures.json",
       "!!**/docs/rest-api.openapi.json",
       "!!**/pnpm-lock.yaml",

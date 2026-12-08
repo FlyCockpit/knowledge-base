@@ -13,6 +13,11 @@ import {
   generateKbProtocolArtifacts,
   writeKbProtocolArtifacts,
 } from "./generate-kb-protocol.js";
+import {
+  assertPortableInputSchema,
+  PORTABLE_TOOL_NAME,
+  projectAdvertisedInput,
+} from "./lib/advertised-schema.js";
 import { assertNoUndeclaredRefinements, zodToJsonSchema } from "./lib/zod-json-schema.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -98,20 +103,223 @@ test("every declared refinement in the tool trees passes the contract audit", ()
 test("a refinement without an exported contract fails generation instead of being silently dropped", () => {
   const mutated = kbWriteToolSchemas.knowledge_bases_create.input.refine(() => false);
   assert.throws(() => assertNoUndeclaredRefinements(mutated), /no exported validation contract/);
-  assert.throws(() => zodToJsonSchema(mutated), /no exported validation contract/);
+  assert.throws(() => zodToJsonSchema(mutated, "input"), /no exported validation contract/);
 });
 
 test("contract payloads flow into the emitted JSON Schema", () => {
-  const declared = zodToJsonSchema(kbReadToolSchemas.knowledge_structured_search.input) as Record<
-    string,
-    unknown
-  >;
+  const declared = zodToJsonSchema(
+    kbReadToolSchemas.knowledge_structured_search.input,
+    "input",
+  ) as Record<string, unknown>;
   assert.deepEqual(declared["x-kb-iso-range"], {
     after: "timestamp.after",
     before: "timestamp.before",
   });
   assert.ok(Array.isArray(declared.anyOf));
   assert.ok(declared.anyOf.length > 0);
+});
+
+test("every advertised input schema is the portable projection of its validation contract", () => {
+  const { schema, advertised } = generateKbProtocolArtifacts();
+  assert.deepEqual(Object.keys(advertised.tools), [...KB_TOOL_NAMES]);
+  for (const name of KB_TOOL_NAMES) {
+    const input = advertised.tools[name] ?? {};
+    assert.match(name, PORTABLE_TOOL_NAME);
+    assertPortableInputSchema(name, input);
+    const text = JSON.stringify(input);
+    for (const banned of ['"$schema"', '"x-kb-', '"const"', '"oneOf"', '"allOf"', '"not"', '"if"'])
+      assert.equal(text.includes(banned), false, `${name} ${banned}`);
+    // Only the projection's own changes: the full contract still has its rules.
+    assert.ok(JSON.stringify(schema.tools[name]?.input).includes('"$schema"'), name);
+  }
+  const apply = advertised.tools.knowledge_changes_apply as {
+    description: string;
+    properties: {
+      changes: { items: { anyOf: { properties: { op: unknown } }[] } };
+      dream: { properties: { redactionApplied: unknown } };
+    };
+  };
+  assert.deepEqual(
+    apply.properties.changes.items.anyOf.map((branch) => branch.properties.op),
+    ["create", "replace", "delete", "assetPut", "assetRemove"].map((op) => ({
+      type: "string",
+      enum: [op],
+    })),
+  );
+  assert.deepEqual(apply.properties.dream.properties.redactionApplied, {
+    type: "boolean",
+    description: "Must be true.",
+  });
+  assert.match(apply.description, /mode "dream", send dream and title/);
+  const review = advertised.tools.knowledge_pull_requests_review as {
+    description: string;
+    properties: { confirm: unknown };
+  };
+  assert.deepEqual(review.properties.confirm, { type: "string", enum: ["MERGE", "CLOSE"] });
+  assert.match(review.description, /"MERGE" when decision is "merge"/);
+});
+
+test("field rules become descriptions and unprojectable shapes fail generation", () => {
+  const { advertised } = generateKbProtocolArtifacts();
+  const create = advertised.tools.knowledge_documents_create as {
+    properties: { path: { description: string } };
+  };
+  assert.match(create.properties.path.description, /relative repository path/);
+  const upload = advertised.tools.knowledge_upload_write as {
+    properties: { bytesBase64: { description: string } };
+  };
+  assert.match(upload.properties.bytesBase64.description, /base64 of 1 to 196608 bytes/);
+  assert.equal(JSON.stringify(advertised.tools).includes("\\u0000"), false);
+  const base = { type: "object", properties: {}, required: [] };
+  assert.throws(
+    () =>
+      projectAdvertisedInput("t", {
+        ...base,
+        properties: { a: { type: "string", "x-kb-new-rule": true } },
+      }),
+    /no description for field rule x-kb-new-rule/,
+  );
+  const branch = (op: string) => ({
+    type: "object",
+    properties: { op: { type: "string", const: op }, a: { type: "string" } },
+    required: ["op"],
+  });
+  assert.doesNotThrow(() =>
+    projectAdvertisedInput("t", {
+      ...base,
+      properties: { x: { oneOf: [branch("a"), branch("b")] } },
+    }),
+  );
+  assert.throws(
+    () =>
+      projectAdvertisedInput("t", {
+        ...base,
+        properties: { x: { oneOf: [branch("a"), branch("a")] } },
+      }),
+    /may overlap/,
+  );
+});
+
+test("a changed root rule fails generation until its prose is reviewed", () => {
+  const { schema } = generateKbProtocolArtifacts();
+  const input = structuredClone(schema.tools.knowledge_bases_update?.input ?? {});
+  assert.doesNotThrow(() => projectAdvertisedInput("knowledge_bases_update", input));
+  assert.throws(
+    () =>
+      projectAdvertisedInput("knowledge_bases_update", {
+        ...input,
+        anyOf: [{ required: ["name"] }],
+      }),
+    /root rules changed/,
+  );
+  const search = structuredClone(schema.tools.knowledge_search?.input ?? {});
+  assert.throws(
+    () =>
+      projectAdvertisedInput("knowledge_search", { ...search, allOf: [{ required: ["query"] }] }),
+    /no prose in ROOT_RULES/,
+  );
+});
+
+test("the portable-subset lint rejects every shape some provider family refuses", () => {
+  const ok = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
+  assert.doesNotThrow(() => assertPortableInputSchema("tool_ok", ok));
+  const cases: [string, string, Record<string, unknown>][] = [
+    ["tool name with a dot", "kb.search", ok],
+    ["tool name over 64", `t${"x".repeat(64)}`, ok],
+    ["root not an object", "t", { type: "string" }],
+    ["root anyOf", "t", { ...ok, anyOf: [{ required: ["a"] }, { required: ["b"] }] }],
+    ["$schema", "t", { ...ok, $schema: "https://json-schema.org/draft/2020-12/schema" }],
+    ["type array", "t", { type: "object", properties: { a: { type: ["string", "null"] } } }],
+    ["const", "t", { type: "object", properties: { a: { type: "string", const: "x" } } }],
+    [
+      "oneOf",
+      "t",
+      { type: "object", properties: { a: { oneOf: [{ type: "string" }, { type: "null" }] } } },
+    ],
+    [
+      "custom keyword",
+      "t",
+      { type: "object", properties: { a: { type: "string", "x-kb-path": true } } },
+    ],
+    ["numeric enum", "t", { type: "object", properties: { a: { type: "integer", enum: [1, 2] } } }],
+    ["empty enum", "t", { type: "object", properties: { a: { type: "string", enum: [] } } }],
+    ["array without items", "t", { type: "object", properties: { a: { type: "array" } } }],
+    [
+      "items on a string",
+      "t",
+      { type: "object", properties: { a: { type: "string", items: {} } } },
+    ],
+    [
+      "anyOf beside type",
+      "t",
+      {
+        type: "object",
+        properties: { a: { type: "string", anyOf: [{ type: "string" }, { type: "null" }] } },
+      },
+    ],
+    ["open object", "t", { type: "object", additionalProperties: true, properties: {} }],
+    [
+      "property name with a dot",
+      "t",
+      { type: "object", properties: { "a.b": { type: "string" } } },
+    ],
+    ["required names an unknown property", "t", { ...ok, required: ["b"] }],
+    ["not", "t", { type: "object", properties: { a: { type: "string", not: {} } } }],
+    [
+      "\\u escape",
+      "t",
+      { type: "object", properties: { a: { type: "string", pattern: "^[^\\u0000]*$" } } },
+    ],
+    [
+      "lookahead",
+      "t",
+      { type: "object", properties: { a: { type: "string", pattern: "^(?!x)" } } },
+    ],
+    [
+      "backreference",
+      "t",
+      { type: "object", properties: { a: { type: "string", pattern: "(a)\\1" } } },
+    ],
+  ];
+  const nested = (levels: number): Record<string, unknown> =>
+    levels === 0 ? { type: "string" } : { type: "object", properties: { a: nested(levels - 1) } };
+  assert.doesNotThrow(() => assertPortableInputSchema("t", nested(10)));
+  // Ten wrapping objects around an empty object: eleven object levels.
+  const emptyAt = (levels: number): Record<string, unknown> =>
+    levels === 0
+      ? { type: "object", properties: {} }
+      : { type: "object", properties: { a: emptyAt(levels - 1) } };
+  assert.doesNotThrow(() => assertPortableInputSchema("t", emptyAt(9)));
+  cases.push(
+    ["objects nested deeper than 10", "t", nested(11)],
+    ["eleven object levels ending in an object", "t", emptyAt(10)],
+    ["anyOf not a list", "t", { type: "object", properties: { a: { type: "string", anyOf: 7 } } }],
+    [
+      "negative minLength",
+      "t",
+      { type: "object", properties: { a: { type: "string", minLength: -1 } } },
+    ],
+    [
+      "fractional maxItems",
+      "t",
+      {
+        type: "object",
+        properties: { a: { type: "array", items: { type: "string" }, maxItems: 1.5 } },
+      },
+    ],
+    [
+      "string minimum",
+      "t",
+      { type: "object", properties: { a: { type: "integer", minimum: "1" } } },
+    ],
+    [
+      "minLength above maxLength",
+      "t",
+      { type: "object", properties: { a: { type: "string", minLength: 3, maxLength: 2 } } },
+    ],
+  );
+  for (const [label, tool, schema] of cases)
+    assert.throws(() => assertPortableInputSchema(tool, schema), /not portable/, label);
 });
 
 // Task 68: examples are literal protocol fixtures, checked against live schemas.

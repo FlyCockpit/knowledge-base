@@ -5,6 +5,7 @@ import {
   KbAdmissionError,
   type TokenAdmission,
 } from "@knowledge-base/api/lib/kb/principal";
+import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json" with { type: "json" };
 import {
   KB_TOOL_CATALOG,
   KB_TOOL_NAMES,
@@ -113,7 +114,7 @@ function nameMapping(kbs: readonly DiscoveryKb[] | null): string | null {
 }
 
 type JsonObject = Record<string, unknown>;
-type KbIdNode = { pattern?: string; type?: string; enum?: string[]; not?: JsonObject };
+type KbIdNode = { pattern?: string; type?: string; enum?: string[] };
 
 function kbIdNode(schema: JsonObject, path: readonly string[]): KbIdNode | null {
   let node: unknown = schema;
@@ -129,22 +130,31 @@ const SOURCE_KB_ID_PATH = ["properties", "source", "properties", "kbId"] as cons
 /** `source.kbId` (asset import) is the KB read from. */
 const SOURCE_ACCESS: KbMinimumAccess = { kind: "permission", bit: "read" };
 
+/** The KBs a listed `kbId` may name, and what a KB the connection creates would hold. */
+type Narrowing = {
+  kbs: readonly DiscoveryKb[];
+  /** Null unless the connection can create KBs. */
+  created: Holder | null;
+};
+
 /**
- * Narrow one pinned `kbId` node to the KBs meeting `access`. With none (every
- * share revoked, say) the node becomes never-matching (`not: {}`): an empty
- * `enum` is not valid JSON Schema, and dropping the narrowing would read as
- * "any kbId". `knowledge_bases_delete` stays un-narrowed instead: its receipt
- * replays after the KB is gone.
+ * Narrow one pinned `kbId` node to the KBs meeting `access`. Returns false
+ * when none does (every share revoked, say): the tool is then not listed,
+ * since an empty `enum` is not valid JSON Schema, a never-matching `not: {}`
+ * is not portable to every model provider, and dropping the narrowing would
+ * read as "any kbId". The node stays un-narrowed and listed instead for
+ * `knowledge_bases_delete` (its receipt replays after the KB is gone) and
+ * when a KB the connection could create would qualify (it is not known yet).
  */
 function narrow(
   schema: JsonObject,
   path: readonly string[],
   access: KbMinimumAccess,
-  kbs: readonly DiscoveryKb[],
+  { kbs, created }: Narrowing,
   replayable = false,
-): void {
+): boolean {
   const node = kbIdNode(schema, path);
-  if (!node || node.enum !== undefined) return;
+  if (!node || node.enum !== undefined) return true;
   const pattern = node.pattern === undefined ? null : new RegExp(node.pattern, "u");
   const ids = kbs
     .filter((kb) =>
@@ -153,20 +163,34 @@ function narrow(
     .map((kb) => kb.id)
     .filter((id) => pattern === null || pattern.test(id));
   if (ids.length > 0) node.enum = [...new Set(ids)];
-  else if (!replayable) node.not = {};
+  return ids.length > 0 || replayable || (created !== null && satisfies(access, created));
 }
 
+/**
+ * One listed tool: its advertised (portable) input schema, `kbId` narrowed
+ * (`narrowing` null: above the enum cap, nothing is narrowed), or null when
+ * a narrowed `kbId` could match no KB.
+ */
 function toolDefinition(
   name: KbToolName,
-  kbs: readonly DiscoveryKb[] | null,
+  narrowing: Narrowing | null,
   authoringMode: McpAuthoringMode | null,
-): Tool {
+): Tool | null {
   const entry = KB_TOOL_CATALOG[name];
-  const inputSchema = structuredClone(protocol.tools[name].input) as JsonObject;
-  if (kbs !== null) {
-    narrow(inputSchema, KB_ID_PATH, entry.minimumAccess, kbs, name === "knowledge_bases_delete");
-    narrow(inputSchema, SOURCE_KB_ID_PATH, SOURCE_ACCESS, kbs);
-  }
+  const inputSchema = structuredClone(advertised.tools[name]) as JsonObject;
+  if (
+    narrowing !== null &&
+    !(
+      narrow(
+        inputSchema,
+        KB_ID_PATH,
+        entry.minimumAccess,
+        narrowing,
+        name === "knowledge_bases_delete",
+      ) && narrow(inputSchema, SOURCE_KB_ID_PATH, SOURCE_ACCESS, narrowing)
+    )
+  )
+    return null;
   return {
     name,
     description: `${
@@ -197,7 +221,9 @@ function toolDefinition(
  * `knowledge_bases_list` when the names are not in the instructions or the
  * connection can create KBs or search across them, `knowledge_bases_get` when a listed tool writes
  * (it returns the base revision). Both stay callable either way: supporting
- * tools need no group. Output is in catalog order.
+ * tools need no group. A tool whose `kbId` neither a live KB nor a KB the
+ * connection could create satisfies is left out (`knowledge_bases_delete`
+ * excepted). Output is in catalog order.
  */
 export function buildDiscovery(input: DiscoveryInputs): Discovery {
   const write = input.scopes.includes("mcp:write");
@@ -205,8 +231,9 @@ export function buildDiscovery(input: DiscoveryInputs): Discovery {
   const creatable = input.allowCreate && write && input.toolGroups.includes("kb_admin");
   // a grant that never held a KB has no stored ceiling.
   // It is shown the same stable list as a grant whose last share was revoked:
-  // the tools its groups and scope allow, every `kbId` never-matching, and the
-  // "no knowledge bases now" instructions. Dispatch still refuses every call.
+  // the tools its groups and scope allow whose `kbId` could match a KB (none
+  // unless it can create one), and the "no knowledge bases now" instructions.
+  // Dispatch still refuses every call.
   const stored = input.aclBits.length > 0 ? input.aclBits : [write ? "manage" : "read"];
   const ceiling = new Set<Permission>(
     expandBits([...stored, ...(creatable ? input.createdKbBits : [])]),
@@ -223,21 +250,40 @@ export function buildDiscovery(input: DiscoveryInputs): Discovery {
       );
     }),
   );
+  const narrowing: Narrowing | null =
+    input.kbs === null
+      ? null
+      : {
+          kbs: input.kbs,
+          created: creatable
+            ? {
+                bits: new Set(expandBits(input.createdKbBits)),
+                owner: true,
+                allowCreate: true,
+              }
+            : null,
+        };
+  const shown = new Map<KbToolName, Tool>();
+  const show = (name: KbToolName) => {
+    const tool = toolDefinition(name, narrowing, authoringMode);
+    if (tool) shown.set(name, tool);
+  };
+  // A tool whose narrowed `kbId` could match no KB is left out, before the
+  // supporting tools are decided from what remains.
+  for (const name of listed) show(name);
   const mapping = nameMapping(input.kbs);
   // Names fixed at connect cannot cover KBs the agent creates later.
-  if (mapping === null || creatable || listed.has("knowledge_search_all"))
-    listed.add("knowledge_bases_list");
-  if ([...listed].some((name) => !KB_TOOL_CATALOG[name].readOnly))
-    listed.add("knowledge_bases_get");
+  if (mapping === null || creatable || shown.has("knowledge_search_all"))
+    show("knowledge_bases_list");
+  if ([...shown.keys()].some((name) => !KB_TOOL_CATALOG[name].readOnly))
+    show("knowledge_bases_get");
   // A list is never empty (clients reject one); discovery is always callable.
-  if (listed.size === 0) listed.add("knowledge_bases_list");
-  const tools = KB_TOOL_NAMES.filter((name) => listed.has(name)).map((name) =>
-    toolDefinition(name, input.kbs, authoringMode),
-  );
+  if (shown.size === 0) show("knowledge_bases_list");
+  const tools = KB_TOOL_NAMES.flatMap((name) => shown.get(name) ?? []);
   if (input.kbs?.length === 0)
     return {
       tools,
-      instructions: `${NO_KBS_INSTRUCTIONS}${listed.has("knowledge_bases_create") ? NO_KBS_CREATE_HINT : ""}`,
+      instructions: `${NO_KBS_INSTRUCTIONS}${shown.has("knowledge_bases_create") ? NO_KBS_CREATE_HINT : ""}`,
     };
   return mapping && input.kbs?.length
     ? { tools, instructions: `${INSTRUCTIONS_PREFIX}${mapping}` }

@@ -101,6 +101,7 @@
     "postinstall": "lefthook install",
     "kb:tools:generate": "tsx apps/server/src/mcp/tool-coverage-doc.ts",
     "kb:tools:check": "tsx apps/server/src/mcp/tool-coverage-doc.ts --check",
+    "kb:tools:live": "node --import tsx --test scripts/kb-tools-live.test.ts",
     "kb:models:generate": "tsx scripts/generate-builtin-fixtures.ts",
     "kb:markdown:check": "node scripts/sync-markdown-entities.mjs --check",
     "kb:models:check": "tsx scripts/generate-builtin-fixtures.ts --check",

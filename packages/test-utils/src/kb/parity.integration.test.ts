@@ -20,6 +20,7 @@ import { awaitExportBuild } from "@knowledge-base/api/lib/kb/exports";
 import { minimalPng, sha256Buffer } from "@knowledge-base/api/lib/kb/fixtures/media-bytes";
 import { startTestIndexReader } from "@knowledge-base/api/lib/kb/index-file/testing";
 import { QWEN_ARTIFACT } from "@knowledge-base/api/lib/kb/model-artifact";
+import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json" with { type: "json" };
 import { KB_TOOL_NAMES } from "@knowledge-base/api/lib/kb/protocol/catalog";
 import { schemaDiagnostic } from "@knowledge-base/api/lib/kb/protocol/diagnostics";
 import fixtures from "@knowledge-base/api/lib/kb/protocol/fixtures.json" with { type: "json" };
@@ -340,7 +341,7 @@ describe("server/local stdio parity", () => {
     expect(listing.tools.map((t) => t.name)).toEqual([...KB_TOOL_NAMES]);
     for (const t of listing.tools) {
       const row = schema.tools[t.name as keyof typeof schema.tools];
-      expect(t.inputSchema).toEqual(row.input);
+      expect(t.inputSchema).toEqual(advertised.tools[t.name as keyof typeof advertised.tools]);
       expect(t.outputSchema).toEqual({
         type: "object",
         additionalProperties: false,

@@ -415,7 +415,7 @@ fn validated_result(result: &Map<String, Value>) -> Result<&Value, ClientError> 
 
 /// The one accepted shape of a server's tool list: a non-empty subset of the
 /// pinned catalog in catalog order, each input schema identical to the pinned
-/// one except for an optional added `enum` (or never-matching `not: {}`) on
+/// advertised one (`advertised.json`) except for an optional added `enum` on
 /// `kbId`/`source.kbId`, and each
 /// output schema identical. The full catalog is the all-groups case. Returns
 /// the rows to advertise: the server's (possibly narrowed) input schema and
@@ -439,7 +439,7 @@ pub(crate) fn verify_catalog(result: &Map<String, Value>) -> Result<Advertised, 
             return Err(ClientError::IncompatibleCatalog);
         }
         last = Some(position);
-        let (pinned, _) = crate::schema::tool_schemas(name.as_str())
+        let pinned = crate::schema::advertised_input(name.as_str())
             .map_err(|_| ClientError::IncompatibleCatalog)?;
         let envelope =
             catalog::output_envelope(name).map_err(|_| ClientError::IncompatibleCatalog)?;
@@ -473,27 +473,21 @@ pub(crate) fn verify_catalog(result: &Map<String, Value>) -> Result<Advertised, 
 const NARROWABLE_KB_IDS: [&str; 2] = crate::mcp::scope::KB_ID_POINTERS;
 
 /// `advertised` equals `pinned` once each narrowable KB-ID node's added
-/// narrowing is removed. The narrowing is either an `enum` (a non-empty list
-/// of distinct values that each satisfy the pinned node's type and pattern)
-/// or, when the connection has no qualifying KB, the never-matching `not: {}`.
+/// narrowing is removed. The narrowing is an `enum`: a non-empty list of
+/// distinct values that each satisfy the pinned node's type and pattern (a
+/// server leaves out a tool no KB of the connection qualifies for).
 fn narrowed_input_matches(pinned: &Value, advertised: &Value) -> bool {
     let mut candidate = advertised.clone();
     for pointer in NARROWABLE_KB_IDS {
         let Some(pinned_node) = pinned.pointer(pointer) else {
             continue;
         };
-        if pinned_node.get("enum").is_some() || pinned_node.get("not").is_some() {
+        if pinned_node.get("enum").is_some() {
             continue;
         }
         let Some(Value::Object(node)) = candidate.pointer_mut(pointer) else {
             continue;
         };
-        if let Some(never) = node.remove("not") {
-            if node.contains_key("enum") || never != json!({}) {
-                return false;
-            }
-            continue;
-        }
         let Some(values) = node.remove("enum") else {
             continue;
         };

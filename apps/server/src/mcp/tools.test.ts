@@ -1,3 +1,4 @@
+import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json";
 import { KB_TOOL_GROUPS, KB_TOOL_NAMES } from "@knowledge-base/api/lib/kb/protocol/catalog";
 import fixtures from "@knowledge-base/api/lib/kb/protocol/fixtures.json";
 import schema from "@knowledge-base/api/lib/kb/protocol/schema.json";
@@ -64,12 +65,12 @@ const allGroups = async (): Promise<DiscoveryInputs> => ({
   aclBits: ["manage"],
   allowCreate: true,
   createdKbBits: ["read", "manage"],
-  // No KB mapping (as above the enum cap), so every schema is the pinned contract.
+  // No KB mapping (as above the enum cap), so every schema is exactly the advertised one.
   kbs: null,
 });
 
 describe("complete MCP catalog", () => {
-  it("lists exactly the contract schemas, excludes controls and uses envelope output schemas", async () => {
+  it("lists exactly the advertised schemas, excludes controls and uses envelope output schemas", async () => {
     const endpoint = createMcpEndpoint({
       admit: async () => actor,
       origin: "https://kb.example.invalid",
@@ -92,7 +93,7 @@ describe("complete MCP catalog", () => {
       ]);
       for (const tool of body.result.tools) {
         const contract = schema.tools[tool.name as keyof typeof schema.tools];
-        expect(tool.inputSchema).toEqual(contract.input);
+        expect(tool.inputSchema).toEqual(advertised.tools[tool.name]);
         expect(tool.outputSchema.properties.data).toEqual(contract.output);
         expect(tool.inputSchema.additionalProperties).toBe(false);
       }

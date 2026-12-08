@@ -68,7 +68,8 @@ fn listed(mode: &str) -> Value {
                 json!([KB_B]);
         }
         "never-matching" => {
-            // No qualifying KB left on the connection: `not: {}`, not an empty enum.
+            // A server leaves out a tool no KB qualifies for; a never-matching
+            // `not: {}` is not portable and is not an accepted narrowing.
             tools = pick(&["knowledge_search", "knowledge_assets_import"]);
             tools[0]["inputSchema"]["properties"]["kbId"]["not"] = json!({});
             tools[1]["inputSchema"]["properties"]["kbId"]["not"] = json!({});
@@ -83,6 +84,15 @@ fn listed(mode: &str) -> Value {
             tools[1]["inputSchema"]["properties"]["kbId"]["enum"] = json!([KB_A]);
         }
         "not-elsewhere" => tools[1]["inputSchema"]["not"] = json!({}),
+        "validation-contract" => {
+            // The full validation contract instead of the advertised projection.
+            let index = row(&tools, "knowledge_changes_apply");
+            tools[index]["inputSchema"] =
+                kb_client::schema::tool_schemas("knowledge_changes_apply")
+                    .unwrap()
+                    .0
+                    .clone();
+        }
         "description" => tools[0]["description"] = json!("Server wording."),
         "no-description" => {
             tools[0].as_object_mut().unwrap().remove("description");
@@ -141,7 +151,6 @@ async fn catalog_verification_accepts_ordered_subsets_and_narrowed_kb_ids_only()
         "subset",
         "single",
         "narrowed",
-        "never-matching",
         "description",
         "no-description",
         "extra-fields",
@@ -219,9 +228,11 @@ async fn catalog_verification_rejects_every_other_drift() {
         "enum-and-drift",
         "enum-replaces-pattern",
         "enum-on-output",
+        "never-matching",
         "not-nonempty",
         "not-and-enum",
         "not-elsewhere",
+        "validation-contract",
     ] {
         let tools = listed(mode);
         let server =

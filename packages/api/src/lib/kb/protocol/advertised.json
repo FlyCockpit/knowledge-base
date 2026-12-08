@@ -1,0 +1,1581 @@
+{
+  "schemaVersion": "kb/1",
+  "tools": {
+    "knowledge_assets_import": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "additionalProperties": false,
+          "properties": {
+            "hash": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "kbId": {
+              "pattern": "^[a-z0-9]{24,32}$",
+              "type": "string"
+            },
+            "rev": {
+              "pattern": "^[0-9a-f]{40}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kbId",
+            "rev",
+            "hash"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "path",
+        "source"
+      ],
+      "type": "object"
+    },
+    "knowledge_assets_list": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rev": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_assets_put": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "uploadId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "path",
+        "uploadId"
+      ],
+      "type": "object"
+    },
+    "knowledge_bases_create": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "description": "No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+          "maxLength": 2000,
+          "minLength": 10,
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "No C0 control characters (U+0000 to U+001F) and no DEL (U+007F).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "slug": {
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "slug",
+        "description",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "knowledge_bases_delete": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "enum": [
+            "DELETE"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "metadataVersion": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "metadataVersion",
+        "idempotencyKey",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "knowledge_bases_get": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_bases_list": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "knowledge_bases_update": {
+      "additionalProperties": false,
+      "description": "Send at least one of name or description.",
+      "properties": {
+        "description": {
+          "description": "No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+          "maxLength": 2000,
+          "minLength": 10,
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "metadataVersion": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "description": "No C0 control characters (U+0000 to U+001F) and no DEL (U+007F).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "metadataVersion",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "knowledge_changes_apply": {
+      "additionalProperties": false,
+      "description": "With mode \"edit\", send at least one change and no dream. With mode \"dream\", send dream and title, and changes as an empty list; when dream.upserts is non-empty, also send at least one sourceSessionIds entry. A path may appear at most once among document changes and at most once among asset changes, and paths of changes other than delete and assetRemove must differ ignoring case. sourceSessionIds and dream.upserts ids must be unique.",
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "changes": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "markdown": {
+                            "description": "At most 131072 bytes in UTF-8. No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+                            "maxLength": 131072,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "markdown"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "uploadId": {
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uploadId"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "op": {
+                    "enum": [
+                      "create"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "markdown": {
+                            "description": "At most 131072 bytes in UTF-8. No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+                            "maxLength": 131072,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "markdown"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "uploadId": {
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "uploadId"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "op": {
+                    "enum": [
+                      "replace"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "delete"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "assetPut"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+                    "type": "string"
+                  },
+                  "uploadId": {
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "uploadId"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "assetRemove"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "dream": {
+          "additionalProperties": false,
+          "properties": {
+            "model": {
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "provider": {
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "provider",
+                "model"
+              ],
+              "type": "object"
+            },
+            "redactionApplied": {
+              "description": "Must be true.",
+              "type": "boolean"
+            },
+            "upserts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "description": "At most 65536 bytes in UTF-8.",
+                    "type": "string"
+                  },
+                  "citations": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "label": {
+                          "maxLength": 240,
+                          "type": "string"
+                        },
+                        "target": {
+                          "maxLength": 2048,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "target"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 100,
+                    "type": "array"
+                  },
+                  "id": {
+                    "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$",
+                    "type": "string"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "dream"
+                    ],
+                    "type": "string"
+                  },
+                  "title": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "type",
+                  "title",
+                  "body",
+                  "citations",
+                  "provenance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 8,
+              "type": "array"
+            }
+          },
+          "required": [
+            "model",
+            "redactionApplied",
+            "upserts"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "edit",
+            "dream"
+          ],
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sourceSessionIds": {
+          "items": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "mode",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "knowledge_documents_create": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "markdown": {
+                  "description": "At most 131072 bytes in UTF-8. No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+                  "maxLength": 131072,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "markdown"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "uploadId": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "uploadId"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "knowledge_documents_delete": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "confirm": {
+          "enum": [
+            "DELETE"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "path",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "knowledge_documents_get": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "rev": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "path"
+      ],
+      "type": "object"
+    },
+    "knowledge_documents_list": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "prefix": {
+          "description": "A repository path prefix: a relative path, optionally ending in one slash (notes/ matches only paths under notes).",
+          "type": "string"
+        },
+        "rev": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_documents_update": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "markdown": {
+                  "description": "At most 131072 bytes in UTF-8. No C0 control characters (U+0000 to U+001F) other than tab, line feed and carriage return, and no DEL (U+007F).",
+                  "maxLength": 131072,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "markdown"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "uploadId": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "uploadId"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "proposalHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "proposalNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "baseRevision",
+        "idempotencyKey",
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "knowledge_embedding_profile_get": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_embedding_profile_set": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "enum": [
+            "RUN"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "providerId": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]{24,32}$",
+              "type": "string"
+            },
+            {
+              "enum": [
+                "builtin"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "providerId",
+        "idempotencyKey",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "knowledge_export_cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "transferId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "transferId"
+      ],
+      "type": "object"
+    },
+    "knowledge_export_complete": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "transferId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "transferId"
+      ],
+      "type": "object"
+    },
+    "knowledge_export_prepare": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "assets",
+            "whole"
+          ],
+          "type": "string"
+        },
+        "rev": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "kind",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "knowledge_export_status": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "transferId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "transferId"
+      ],
+      "type": "object"
+    },
+    "knowledge_index_rebuild": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "enum": [
+            "RUN"
+          ],
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "idempotencyKey",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "knowledge_index_status": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_pull_requests_create": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "expectedTargetSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "headBranch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "headBranch",
+        "expectedHeadSha",
+        "expectedTargetSha",
+        "title",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "knowledge_pull_requests_get": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "page": {
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "kbId",
+        "number"
+      ],
+      "type": "object"
+    },
+    "knowledge_pull_requests_list": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "OPEN",
+            "CONFLICT",
+            "CLOSED",
+            "MERGED"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_pull_requests_review": {
+      "additionalProperties": false,
+      "description": "confirm must be \"MERGE\" when decision is \"merge\" and \"CLOSE\" when decision is \"close\".",
+      "properties": {
+        "confirm": {
+          "enum": [
+            "MERGE",
+            "CLOSE"
+          ],
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "merge",
+            "close"
+          ],
+          "type": "string"
+        },
+        "expectedHeadSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "expectedTargetSha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "number",
+        "decision",
+        "expectedHeadSha",
+        "expectedTargetSha",
+        "idempotencyKey",
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "knowledge_sealed_resolve": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A relative repository path: forward slashes, no leading slash, no . or .. segments.",
+          "type": "string"
+        },
+        "recipientKeyId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "reference": {
+          "maxLength": 160,
+          "type": "string"
+        },
+        "rev": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "path",
+        "reference",
+        "recipientKeyId"
+      ],
+      "type": "object"
+    },
+    "knowledge_search": {
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pathPrefix": {
+          "description": "A repository path prefix: a relative path, optionally ending in one slash (notes/ matches only paths under notes).",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "query"
+      ],
+      "type": "object"
+    },
+    "knowledge_search_all": {
+      "additionalProperties": false,
+      "properties": {
+        "kbIds": {
+          "items": {
+            "pattern": "^[a-z0-9]{24,32}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "limitPerBase": {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "knowledge_structured_search": {
+      "additionalProperties": false,
+      "description": "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "structured": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "equals": {
+                "anyOf": [
+                  {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "equals"
+            ],
+            "type": "object"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "timestamp": {
+          "additionalProperties": false,
+          "properties": {
+            "after": {
+              "description": "An RFC 3339 UTC instant ending in Z (2026-01-31T12:00:00Z).",
+              "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$",
+              "type": "string"
+            },
+            "before": {
+              "description": "An RFC 3339 UTC instant ending in Z (2026-01-31T12:00:00Z).",
+              "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "title": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId"
+      ],
+      "type": "object"
+    },
+    "knowledge_transfer_read": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "maxBytes": {
+          "maximum": 196608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transferId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "transferId",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "knowledge_upload_begin": {
+      "additionalProperties": false,
+      "properties": {
+        "contentHash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 128,
+          "minLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16,128}$",
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "markdown",
+            "asset"
+          ],
+          "type": "string"
+        },
+        "mime": {
+          "enum": [
+            "text/markdown",
+            "application/pdf",
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "audio/mpeg",
+            "audio/wav",
+            "audio/ogg",
+            "video/mp4",
+            "video/webm"
+          ],
+          "type": "string"
+        },
+        "size": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kbId",
+        "idempotencyKey",
+        "kind",
+        "size",
+        "contentHash",
+        "mime"
+      ],
+      "type": "object"
+    },
+    "knowledge_upload_finish": {
+      "additionalProperties": false,
+      "properties": {
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "uploadId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "uploadId"
+      ],
+      "type": "object"
+    },
+    "knowledge_upload_write": {
+      "additionalProperties": false,
+      "properties": {
+        "bytesBase64": {
+          "description": "Canonical standard base64 of 1 to 196608 bytes.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "kbId": {
+          "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uploadId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kbId",
+        "uploadId",
+        "offset",
+        "bytesBase64"
+      ],
+      "type": "object"
+    }
+  }
+}

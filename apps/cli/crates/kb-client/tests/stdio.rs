@@ -124,9 +124,7 @@ async fn handshake_catalog_and_redacted_protocol_errors() {
         assert_eq!(t["annotations"]["readOnlyHint"], name.read_only());
         assert_eq!(
             &t["inputSchema"],
-            kb_client::schema::tool_schemas(name.as_str())
-                .expect("canonical schema")
-                .0
+            kb_client::schema::advertised_input(name.as_str()).expect("advertised schema")
         );
     }
     assert_eq!(listed, catalog().expect("fixture"));

@@ -370,6 +370,9 @@
     "./lib/kb/protocol/writes": {
       "default": "./src/lib/kb/protocol/writes.ts"
     },
+    "./lib/kb/protocol/advertised.json": {
+      "default": "./src/lib/kb/protocol/advertised.json"
+    },
     "./lib/kb/protocol/fixtures.json": {
       "default": "./src/lib/kb/protocol/fixtures.json"
     },

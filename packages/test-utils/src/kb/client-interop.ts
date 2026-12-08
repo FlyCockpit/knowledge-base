@@ -8,6 +8,7 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
 import { createServer as createHttpsServer, type ServerOptions } from "node:https";
+import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json" with { type: "json" };
 import { KB_TOOL_NAMES } from "@knowledge-base/api/lib/kb/protocol/catalog";
 import {
   buildKbErrorCallToolResult,
@@ -99,7 +100,7 @@ export async function startClientInteropFixture(
       server.server.setRequestHandler("tools/list", async () => ({
         tools: names.map((name) => ({
           name,
-          inputSchema: protocol.tools[name].input as Tool["inputSchema"],
+          inputSchema: advertised.tools[name] as Tool["inputSchema"],
           ...(options.fullCatalog
             ? {
                 outputSchema: {

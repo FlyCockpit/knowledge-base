@@ -84,9 +84,10 @@ export function assertNoUndeclaredRefinements(root: ZodTypeAny): void {
   visit(root);
 }
 
-export function zodToJsonSchema(schema: ZodTypeAny): JsonSchema {
+/** `io` selects the side Zod describes: a tool input is what callers send ("input"), an output what the server returns ("output"). */
+export function zodToJsonSchema(schema: ZodTypeAny, io: "input" | "output"): JsonSchema {
   assertNoUndeclaredRefinements(schema);
-  const jsonSchema = z.toJSONSchema(schema) as JsonSchema;
+  const jsonSchema = z.toJSONSchema(schema, { io }) as JsonSchema;
   const serialized = JSON.stringify(jsonSchema);
   if (serialized.includes("unsupported")) {
     throw new Error("zodToJsonSchema produced an unsupported conversion marker");

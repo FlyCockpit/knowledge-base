@@ -166,9 +166,9 @@ only on each command, or for one server once remembered by
 `kb config set-server <url> --allow-loopback-http`. Redirects and ambient proxy env variables are ignored/
 rejected as appropriate. Opt into a proxy only via config `proxy`, without URL
 credentials. Remote startup verifies the server's tool list before advertising
-it: a non-empty subset of the pinned catalog, in catalog order, with pinned
-schemas except an optional `kbId` enum (or the never-matching `not: {}` when no
-KB qualifies). The agent sees exactly that list and the
+it: a non-empty subset of the pinned catalog, in catalog order, with the pinned
+advertised schemas except an optional `kbId` enum (a server and `kb` of
+different releases may not match). The agent sees exactly that list and the
 server's instructions; other tools are refused locally. `--read-only` lists
 only read tools (write tools are neither advertised nor callable). `--tools <group|preset,...>` narrows the
 server's list the same way, on top of the server grant, and checks each call's

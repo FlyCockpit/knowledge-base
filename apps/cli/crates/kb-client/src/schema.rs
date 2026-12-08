@@ -305,6 +305,46 @@ pub fn tool_schemas(tool: &str) -> Result<(&'static Value, &'static Value), Sche
     Ok((input, output))
 }
 
+const ADVERTISED_JSON: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../packages/api/src/lib/kb/protocol/advertised.json"
+));
+
+/// The input schema `tools/list` advertises for `tool` before any `kbId`
+/// narrowing: the portable, model-facing projection generated beside the
+/// artifact (`advertised.json`), byte-identical to what the server lists.
+/// Only advertised, never used to validate: calls are checked against the
+/// full artifact ([`validate`]).
+pub fn advertised_input(tool: &str) -> Result<&'static Value, SchemaViolation> {
+    static ADVERTISED: OnceLock<Result<Map<String, Value>, SchemaViolation>> = OnceLock::new();
+    ADVERTISED
+        .get_or_init(|| {
+            let mut root: Value = serde_json::from_str(ADVERTISED_JSON)
+                .map_err(|_| artifact_error("advertised-json"))?;
+            if root.get("schemaVersion").and_then(Value::as_str) != Some(crate::PROTOCOL_VERSION) {
+                return Err(artifact_error("schemaVersion"));
+            }
+            let tools = match root.get_mut("tools").map(Value::take) {
+                Some(Value::Object(tools)) => tools,
+                _ => return Err(artifact_error("tools")),
+            };
+            // Exactly the artifact's tools, each an object schema.
+            let names = artifact_tool_names()?;
+            if tools.len() != names.len()
+                || names
+                    .iter()
+                    .any(|name| !tools.get(*name).is_some_and(Value::is_object))
+            {
+                return Err(artifact_error("advertised-tools"));
+            }
+            Ok(tools)
+        })
+        .as_ref()
+        .map_err(Clone::clone)?
+        .get(tool)
+        .ok_or_else(|| artifact_error("unknown-tool"))
+}
+
 /// Validate a raw JSON value against the artifact schema for `tool`.
 pub fn validate(tool: &str, direction: Direction, value: &Value) -> Result<(), SchemaViolation> {
     let artifact = artifact()?;

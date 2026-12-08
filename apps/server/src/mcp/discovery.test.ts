@@ -1,5 +1,6 @@
 import type { LockQuery } from "@knowledge-base/api/lib/kb/lock";
 import type { Permission } from "@knowledge-base/api/lib/kb/permissions";
+import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json" with { type: "json" };
 import {
   KB_TOOL_CATALOG,
   KB_TOOL_GROUPS,
@@ -74,7 +75,7 @@ describe("scoped tools/list", () => {
     expect(discovery.instructions).toBe(`${PREFIX}${id(1)} = "KB 1"`);
   });
 
-  it("lists knowledge_search_all with exactly its pinned input schema: kbIds is never narrowed", () => {
+  it("lists knowledge_search_all with exactly its advertised input schema: kbIds is never narrowed", () => {
     for (const kbs of [
       [kb(1, ["read"])],
       Array.from({ length: 5 }, (_, n) => kb(n + 1, ["read"])),
@@ -83,12 +84,12 @@ describe("scoped tools/list", () => {
         (entry) => entry.name === "knowledge_search_all",
       );
       expect(names(inputs({ kbs }))).toContain("knowledge_bases_list");
-      expect(tool?.inputSchema).toEqual(protocol.tools.knowledge_search_all.input);
+      expect(tool?.inputSchema).toEqual(advertised.tools.knowledge_search_all);
       expect(JSON.stringify(tool?.inputSchema)).not.toContain('"enum"');
     }
   });
 
-  it("every group lists all 31 tools in catalog order with pinned schemas apart from kbId enums", () => {
+  it("every group lists all tools in catalog order with advertised schemas apart from kbId enums", () => {
     const discovery = buildDiscovery(
       inputs({
         toolGroups: [...KB_TOOL_GROUPS],
@@ -106,7 +107,7 @@ describe("scoped tools/list", () => {
       expect(input.properties.kbId?.enum ?? [id(1)]).toEqual([id(1)]);
       delete input.properties.kbId?.enum;
       delete input.properties.source?.properties?.kbId?.enum;
-      expect(input).toEqual(protocol.tools[name].input);
+      expect(input).toEqual(advertised.tools[name]);
       expect(tool.outputSchema).toEqual({
         type: "object",
         additionalProperties: false,
@@ -160,11 +161,39 @@ describe("scoped tools/list", () => {
     });
     expect(names(input)).toContain("knowledge_bases_delete");
     expect(schemaOf(input, "knowledge_bases_delete").properties.kbId).toEqual(
-      protocol.tools.knowledge_bases_delete.input.properties.kbId,
+      advertised.tools.knowledge_bases_delete.properties.kbId,
+    );
+    // Any other tool no live KB meets is left out rather than never-matching.
+    expect(names(input)).not.toContain("knowledge_bases_update");
+    expect(JSON.stringify(buildDiscovery(input).tools)).not.toContain('"not"');
+  });
+
+  it("lists knowledge_bases_get only while a write tool is left listed", () => {
+    const input = inputs({
+      toolGroups: ["edit"],
+      scopes: ["mcp:write"],
+      aclBits: ["write"],
+      kbs: [kb(1, ["read", "propose", "write"])],
+    });
+    expect(names(input)).toContain("knowledge_bases_get");
+    // Live rights read-only: every write tool is left out, and so is its support.
+    expect(names({ ...input, kbs: [kb(1, ["read"])] })).toEqual(["knowledge_bases_list"]);
+  });
+
+  it("leaves out a tool whose import source no live KB can supply", () => {
+    const input = inputs({
+      toolGroups: ["read", "assets"],
+      scopes: ["mcp:write"],
+      aclBits: ["read", "write"],
+      kbs: [kb(1, ["read", "propose", "write"])],
+    });
+    expect(names(input)).toContain("knowledge_assets_import");
+    expect(names({ ...input, kbs: [kb(1, ["propose", "write"])] })).not.toContain(
+      "knowledge_assets_import",
     );
   });
 
-  it("with no live KB left, keeps the tools, says so, and makes kbId never-matching", () => {
+  it("with no live KB left, says so and lists only tools some KB could still satisfy", () => {
     const input = inputs({
       toolGroups: ["read", "edit", "kb_admin"],
       scopes: ["mcp:write"],
@@ -172,23 +201,31 @@ describe("scoped tools/list", () => {
       kbs: [],
     });
     const discovery = buildDiscovery(input);
-    expect(names(input)).toEqual(
-      expect.arrayContaining(["knowledge_search", "knowledge_documents_create"]),
-    );
+    expect(names(input)).toEqual([
+      "knowledge_bases_list",
+      "knowledge_bases_delete",
+      "knowledge_search_all",
+    ]);
     expect(discovery.instructions).toBe("This connection has no knowledge bases now.");
-    for (const name of ["knowledge_search", "knowledge_documents_create"] as const) {
-      const node = schemaOf(input, name).properties.kbId as Record<string, unknown>;
-      expect(node).toEqual({ ...protocol.tools[name].input.properties.kbId, not: {} });
-      expect(node.enum).toBeUndefined();
-    }
+    expect(JSON.stringify(discovery.tools)).not.toContain('"not"');
     // A delete receipt still replays after the KB is gone.
     expect(schemaOf(input, "knowledge_bases_delete").properties.kbId).toEqual(
-      protocol.tools.knowledge_bases_delete.input.properties.kbId,
+      advertised.tools.knowledge_bases_delete.properties.kbId,
     );
     const creatable = buildDiscovery({ ...input, allowCreate: true, createdKbBits: ["read"] });
     expect(creatable.instructions).toBe(
       "This connection has no knowledge bases now. It can create one with knowledge_bases_create.",
     );
+    // A KB it creates (read only) would serve the read tools: they stay, un-narrowed,
+    // so the agent can use the KB it creates without reconnecting; edits would not.
+    const created = creatable.tools.map((tool) => tool.name);
+    expect(created).toEqual(expect.arrayContaining(["knowledge_search", "knowledge_bases_get"]));
+    expect(created).not.toContain("knowledge_documents_create");
+    expect(
+      schemaOf({ ...input, allowCreate: true, createdKbBits: ["read"] }, "knowledge_search")
+        .properties.kbId,
+    ).toEqual(advertised.tools.knowledge_search.properties.kbId);
+    expect(JSON.stringify(creatable.tools)).not.toContain('"not"');
   });
 
   it("lists the same tools for a grant that never held a KB as for one whose share was revoked", () => {
@@ -202,10 +239,8 @@ describe("scoped tools/list", () => {
       expect(never.tools.length).toBeGreaterThan(1);
       expect(never.instructions).toBe("This connection has no knowledge bases now.");
       for (const tool of never.tools) {
-        const kbId = (tool.inputSchema as unknown as Schema).properties.kbId as
-          | Record<string, unknown>
-          | undefined;
-        if (kbId && tool.name !== "knowledge_bases_delete") expect(kbId.not).toEqual({});
+        const kbId = (tool.inputSchema as unknown as Schema).properties.kbId;
+        if (tool.name !== "knowledge_bases_delete") expect(kbId).toBeUndefined();
       }
     }
     // A read-scoped grant never lists mutating tools, whatever its groups.
@@ -238,8 +273,14 @@ describe("scoped tools/list", () => {
       createdKbBits: ["read", "propose"],
     });
     expect(names(creator)).toEqual(READ_TOOLS);
-    expect(names({ ...creator, toolGroups: ["read", "edit", "kb_admin"] })).toContain(
+    const creatorAdmin = { ...creator, toolGroups: ["read", "edit", "kb_admin"] };
+    expect(names({ ...creatorAdmin, kbs: [kb(1, ["read", "propose"], true)] })).toContain(
       "knowledge_documents_create",
+    );
+    // No live KB takes proposals yet, but one it creates would: listed, kbId un-narrowed.
+    expect(names(creatorAdmin)).toContain("knowledge_documents_create");
+    expect(schemaOf(creatorAdmin, "knowledge_documents_create").properties.kbId).toEqual(
+      advertised.tools.knowledge_documents_create.properties.kbId,
     );
   });
 
@@ -264,16 +305,18 @@ describe("scoped tools/list", () => {
   it("advertises the supporting tools only when the connection needs them", () => {
     // Cross-base search needs discovery; writes also need the base revision.
     expect(names(inputs())).toContain("knowledge_bases_list");
+    const writable = [kb(1, ["read", "propose", "write"])];
     const editor = names(
       inputs({
         toolGroups: [...MCP_TOOL_PRESETS.direct],
         scopes: ["mcp:write"],
         aclBits: ["write"],
+        kbs: writable,
       }),
     );
     expect(editor.slice(0, 2)).toEqual(["knowledge_bases_list", "knowledge_bases_get"]);
     const writeOnly = names(
-      inputs({ toolGroups: ["edit"], scopes: ["mcp:write"], aclBits: ["write"] }),
+      inputs({ toolGroups: ["edit"], scopes: ["mcp:write"], aclBits: ["write"], kbs: writable }),
     );
     expect(writeOnly).not.toContain("knowledge_search_all");
     expect(writeOnly).not.toContain("knowledge_bases_list");
@@ -441,7 +484,7 @@ describe("discovery decision under expiring temporary access", () => {
     aclBits: ["read"],
     allowCreate: false,
     createdKbBits: [],
-    kbs: [],
+    kbs: [kb(1, ["read"])],
   };
   const elevated: DiscoveryInputs = {
     ...base,

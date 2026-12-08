@@ -116,7 +116,11 @@ top of these.
 - The canonical protocol is the TypeScript-generated artifact in
   `packages/api/src/lib/kb/protocol/` (`schema.json`, `fixtures.json`).
   `kb-client` embeds `schema.json` at compile time and its contract tests read
-  `fixtures.json` directly — there is no Rust-side fixture copy. Change the
+  `fixtures.json` directly — there is no Rust-side fixture copy. It also
+  embeds `advertised.json`, the portable model-facing projection of each tool
+  input that every `tools/list` row serves (`schema::advertised_input`) and a
+  forwarder pins a server's list to; calls are always validated against
+  `schema.json`. Change the
   protocol in TypeScript, run `pnpm kb:protocol:generate`, then re-run the
   cargo gate.
 - The schema evaluator fails closed on any keyword or `pattern` it does not

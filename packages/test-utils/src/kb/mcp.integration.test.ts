@@ -1287,20 +1287,18 @@ describe("SDK HTTP MCP real domain data plane", () => {
       expect(Array.from(unquoted)).toHaveLength(64);
 
       // Revoking the share removes the KB from every enum and the instructions:
-      // the tools stay, each kbId becomes never-matching, and the agent is told.
+      // the tools that take a kbId are left out, and the agent is told.
       await prisma.kbShare.updateMany({
         where: { kbId: kb.id, userId: member.id },
         data: { revokedAt: new Date() },
       });
       tools = await reader.list();
-      expect(tools.map((tool) => tool.name)).toContain("knowledge_documents_list");
+      expect(tools.map((tool) => tool.name)).toEqual([
+        "knowledge_bases_list",
+        "knowledge_search_all",
+      ]);
       expect(kbIdEnums(tools)).toEqual(tools.map(() => undefined));
-      for (const tool of tools.filter(
-        (entry) => !["knowledge_bases_list", "knowledge_search_all"].includes(entry.name),
-      ))
-        expect((tool.inputSchema.properties.kbId as { not?: unknown } | undefined)?.not).toEqual(
-          {},
-        );
+      expect(JSON.stringify(tools)).not.toContain('"not"');
       expect(await reader.instructions()).toBe("This connection has no knowledge bases now.");
       // A later rename never appears.
       await prisma.knowledgeBase.update({

@@ -29,6 +29,7 @@ import {
 } from "../packages/api/src/lib/kb/protocol/fixture-data.js";
 import { kbReadToolSchemas } from "../packages/api/src/lib/kb/protocol/reads.js";
 import { kbWriteToolSchemas } from "../packages/api/src/lib/kb/protocol/writes.js";
+import { projectAdvertisedInput } from "./lib/advertised-schema.js";
 import { stableStringify, zodToJsonSchema } from "./lib/zod-json-schema.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -207,8 +208,8 @@ function buildSchemaArtifact(): KbProtocolArtifacts {
     if (!schemas) throw new Error(`missing schemas for ${name}`);
     tools[name] = {
       catalog: KB_TOOL_CATALOG[name],
-      input: zodToJsonSchema(schemas.input),
-      output: zodToJsonSchema(schemas.output),
+      input: zodToJsonSchema(schemas.input, "input"),
+      output: zodToJsonSchema(schemas.output, "output"),
     };
   }
   assertValidationContractCovers(tools);
@@ -1676,27 +1677,60 @@ function buildFixtureCorpus(): KbFixtureCorpus {
   return { schemaVersion: KB_PROTOCOL_VERSION, requestMetadata, tools };
 }
 
+/**
+ * What `tools/list` advertises as each tool's `inputSchema` (before per-connection
+ * `kbId` narrowing): the portable, model-facing projection of the validation
+ * contract. Server discovery and the `kb` CLI both serve these exact bytes.
+ */
+type KbAdvertisedArtifact = {
+  schemaVersion: typeof KB_PROTOCOL_VERSION;
+  tools: Record<string, Record<string, unknown>>;
+};
+
+function buildAdvertisedArtifact(schema: KbProtocolArtifacts): KbAdvertisedArtifact {
+  return {
+    schemaVersion: schema.schemaVersion,
+    tools: Object.fromEntries(
+      KB_TOOL_NAMES.map((name) => [
+        name,
+        projectAdvertisedInput(name, schema.tools[name]?.input ?? {}),
+      ]),
+    ),
+  };
+}
+
 export function generateKbProtocolArtifacts(): {
   schema: KbProtocolArtifacts;
+  advertised: KbAdvertisedArtifact;
   fixtures: KbFixtureCorpus;
 } {
-  return { schema: buildSchemaArtifact(), fixtures: buildFixtureCorpus() };
+  const schema = buildSchemaArtifact();
+  return { schema, advertised: buildAdvertisedArtifact(schema), fixtures: buildFixtureCorpus() };
+}
+
+const ARTIFACT_FILES = ["schema.json", "advertised.json", "fixtures.json"] as const;
+
+function serializedArtifacts(): Record<(typeof ARTIFACT_FILES)[number], string> {
+  const { schema, advertised, fixtures } = generateKbProtocolArtifacts();
+  return {
+    "schema.json": stableStringify(schema),
+    "advertised.json": stableStringify(advertised),
+    "fixtures.json": stableStringify(fixtures),
+  };
 }
 
 export function writeKbProtocolArtifacts(directory = PROTOCOL_DIR): void {
-  const { schema, fixtures } = generateKbProtocolArtifacts();
+  const files = serializedArtifacts();
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "schema.json"), stableStringify(schema));
-  writeFileSync(join(directory, "fixtures.json"), stableStringify(fixtures));
+  for (const file of ARTIFACT_FILES) writeFileSync(join(directory, file), files[file]);
 }
 
 export function checkKbProtocolArtifacts(directory = PROTOCOL_DIR): boolean {
   try {
-    const expectedSchema = stableStringify(buildSchemaArtifact());
-    const expectedFixtures = stableStringify(buildFixtureCorpus());
-    const onDiskSchema = readFileSync(join(directory, "schema.json"), "utf8");
-    const onDiskFixtures = readFileSync(join(directory, "fixtures.json"), "utf8");
-    return onDiskSchema === expectedSchema && onDiskFixtures === expectedFixtures;
+    const files = serializedArtifacts();
+    return ARTIFACT_FILES.every(
+      (file) => readFileSync(join(directory, file), "utf8") === files[file],
+    );
   } catch {
     return false;
   }
