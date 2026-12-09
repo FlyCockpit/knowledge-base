@@ -19,11 +19,13 @@ import {
   KB_PROTOCOL_VERSION,
 } from "../packages/api/src/lib/kb/protocol/common.js";
 import {
+  FIXTURE_FAILED_INDEX_STATUS,
   FIXTURE_INDEX_STATUS,
   FIXTURE_KB_ATTACHMENT,
   FIXTURE_KB_ID,
   FIXTURE_KEY,
   FIXTURE_PATH,
+  FIXTURE_SEMANTIC_INDEX_FAILED_NOTICE,
   FIXTURE_SHA,
   FIXTURE_UUID,
 } from "../packages/api/src/lib/kb/protocol/fixture-data.js";
@@ -744,6 +746,22 @@ function addConformanceCases(base: Record<string, FixtureRow>): KbFixtureCorpus[
         referencedBy: ["notes/references.md"],
       })),
     },
+  });
+
+  row("knowledge_index_status").validOutputVariants.push({
+    label: "failed-with-explanation",
+    value: FIXTURE_FAILED_INDEX_STATUS,
+  });
+  row("knowledge_index_status").invalidOutputs.push(
+    { label: "null-error-message", value: { ...FIXTURE_FAILED_INDEX_STATUS, errorMessage: null } },
+    {
+      label: "oversized-error-message",
+      value: { ...FIXTURE_FAILED_INDEX_STATUS, errorMessage: "x".repeat(1025) },
+    },
+  );
+  row("knowledge_search").validOutputVariants.push({
+    label: "semantic-index-failed",
+    value: { ...output("knowledge_search"), indexNotices: [FIXTURE_SEMANTIC_INDEX_FAILED_NOTICE] },
   });
 
   // Populated outputs: citation spans, matched rows, nested front matter.

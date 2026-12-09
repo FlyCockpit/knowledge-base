@@ -191,6 +191,69 @@ impl ArtifactId {
         }
     }
 }
+/// The volume (Unix device number) an object is on, as observed now. Device
+/// numbers are handed out when a volume is mounted (macOS assigns them anew
+/// at every boot, Linux for removable and some virtual volumes), so they are
+/// only ever compared between two live objects and never persisted: a
+/// recorded proof names an inode, and the inode must be on the same volume
+/// as the trusted directory holding it.
+#[cfg(all(unix, not(test)))]
+fn device(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.dev()
+}
+#[cfg(all(unix, test))]
+fn device(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    remount::observed(meta.dev(), meta.ino())
+}
+/// Test seam for the device number every proof check observes: a simulated
+/// remount renumbers every volume (as a macOS reboot does), and one inode can
+/// be placed on a different volume than its directory (a mount point).
+/// Per thread, so parallel tests never see each other's volumes.
+#[cfg(all(unix, test))]
+mod remount {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    thread_local! {
+        static SHIFT: Cell<u64> = const { Cell::new(0) };
+        static MOVED: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+    }
+    pub(super) fn observed(dev: u64, ino: u64) -> u64 {
+        MOVED
+            .with(|moved| moved.borrow().get(&ino).copied())
+            .unwrap_or_else(|| dev.wrapping_add(SHIFT.get()))
+    }
+    /// Restores the real device numbers when dropped (even on panic).
+    pub(super) struct Volumes;
+    impl Drop for Volumes {
+        fn drop(&mut self) {
+            SHIFT.set(0);
+            MOVED.with(|moved| moved.borrow_mut().clear());
+        }
+    }
+    /// Simulated volumes for one test.
+    pub(super) fn simulate() -> Volumes {
+        drop(Volumes);
+        Volumes
+    }
+    /// Every volume gets a new device number.
+    pub(super) fn renumber_all(by: u64) {
+        SHIFT.set(SHIFT.get().wrapping_add(by));
+    }
+    /// The object with inode `ino` appears on another volume.
+    pub(super) fn move_to_other_volume(ino: u64, dev: u64) {
+        MOVED.with(|moved| moved.borrow_mut().insert(ino, dev));
+    }
+}
+/// How a recorded proof matched: in the current format, or in the 1.1.x
+/// format that also persisted a device number (accepted with that number
+/// ignored under the same-volume check, and rewritten when convenient).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkFormat {
+    Current,
+    Legacy,
+}
 /// One cached model file as found by a cheap stat (no hashing): the file
 /// and its full trust result. Equal artifacts are the same bytes under the
 /// same protection; the worker keys a resident model on this (ROOT B).
@@ -379,6 +442,10 @@ impl Drop for Partial {
         let _ = fs::remove_file(&self.path);
     }
 }
+/// Prefix of the current Unix `verified/` directory mark (`kb-dir 2 <ino>`);
+/// 1.1.x wrote `"<dev> <ino>"`.
+#[cfg(unix)]
+const DIR_MARK_PREFIX: &str = "kb-dir 2 ";
 /// Held while one process publishes into the cache.
 pub struct CacheLock(#[allow(dead_code)] File);
 
@@ -565,8 +632,8 @@ impl ModelCache {
             )));
         }
         // The mark is rechecked on the very handle that is hashed.
-        let owned = self.is_created(m, &found.path, &file);
-        if found.trusted && owned {
+        let owned = self.created_mark(m, &found.path, &file);
+        if found.trusted && owned.is_some() {
             check_trusted_chain(found.path.parent().ok_or_else(unavailable)?)?;
             check_trusted(&found.path, &opened, false)?;
             let ok = hash_handle(&mut file, m.size_bytes, &mut |_| Ok(()))?
@@ -580,6 +647,13 @@ impl ModelCache {
                     "model file `{}` changed while it was being verified",
                     found.path.display()
                 )));
+            }
+            if owned == Some(MarkFormat::Legacy) {
+                // Under the per-model fence, from the very handle just
+                // proven and hashed. Best effort: the legacy mark it would
+                // replace stays valid, so a failed rewrite changes nothing.
+                let _ = Self::creation_mark(&found.path, &file)
+                    .and_then(|mark| self.write_mark(m, &found.path, &mark));
             }
             return Ok(PreparedLoad {
                 artifact: found.clone(),
@@ -711,14 +785,17 @@ impl ModelCache {
     fn copies_dir_mark(&self) -> PathBuf {
         self.private.join(".verified-dir.mark")
     }
-    /// The identity of an opened directory: Unix device and inode, Windows
-    /// file ID.
+    /// The identity recorded for a directory `kb` created: Unix its inode
+    /// number (never the device number, which is reassigned at every mount;
+    /// [`Self::dir_mark_matches`] requires the same volume as its trusted
+    /// parent instead), Windows its volume serial number and file index
+    /// (both stored on the volume, so stable across reboots).
     fn dir_identity(dir: &File) -> Result<String, StoreError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let meta = dir.metadata().map_err(StoreError::Io)?;
-            Ok(format!("{} {}", meta.dev(), meta.ino()))
+            Ok(format!("{DIR_MARK_PREFIX}{}", meta.ino()))
         }
         #[cfg(windows)]
         {
@@ -727,6 +804,73 @@ impl ModelCache {
                 crate::win::file_identity(dir).map_err(StoreError::Io)?
             ))
         }
+    }
+    /// Whether `recorded` proves that the opened `dir`, an entry of the opened
+    /// trusted `parent`, is the directory `kb` created there. Unix: the
+    /// recorded inode is `dir`'s and `dir` is on `parent`'s volume (not a
+    /// volume mounted over the name, whose inode numbers are another
+    /// namespace). The 1.1.x mark `"<dev> <ino>"` is accepted the same way,
+    /// its device number ignored: it is meaningless after a remount.
+    fn dir_mark_matches(
+        recorded: &str,
+        dir: &File,
+        parent: &File,
+    ) -> Result<Option<MarkFormat>, StoreError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = dir.metadata().map_err(StoreError::Io)?;
+            let parent = parent.metadata().map_err(StoreError::Io)?;
+            if device(&meta) != device(&parent) {
+                return Ok(None);
+            }
+            let (ino, format) = match recorded.strip_prefix(DIR_MARK_PREFIX) {
+                Some(ino) => (ino.parse::<u64>().ok(), MarkFormat::Current),
+                None => {
+                    let mut fields = recorded.split(' ');
+                    let dev = fields.next().map(str::parse::<u64>);
+                    let ino = fields.next().map(str::parse::<u64>);
+                    match (dev, ino, fields.next()) {
+                        (Some(Ok(_)), Some(Ok(ino)), None) => (Some(ino), MarkFormat::Legacy),
+                        _ => (None, MarkFormat::Legacy),
+                    }
+                }
+            };
+            Ok((ino == Some(meta.ino())).then_some(format))
+        }
+        #[cfg(windows)]
+        {
+            let _ = parent;
+            Ok((recorded == Self::dir_identity(dir)?).then_some(MarkFormat::Current))
+        }
+    }
+    /// Durably publish `identity` as the `verified/` directory mark
+    /// (write, sync, atomic rename, directory barrier). The caller holds the
+    /// cache-wide initializer lock.
+    fn publish_dir_mark(
+        &self,
+        identity: &str,
+        observe: &mut dyn FnMut(&'static str) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let temp = self.private.join(".verified-dir.mark-partial");
+        {
+            let mut file = crate::paths::open_regular(
+                &temp,
+                crate::paths::no_follow_options()
+                    .write(true)
+                    .create(true)
+                    .truncate(true),
+            )?;
+            file.write_all(identity.as_bytes())
+                .map_err(StoreError::Io)?;
+            observe("marker-written")?;
+            file.sync_all().map_err(StoreError::Io)?;
+        }
+        observe("marker-synced")?;
+        fs::rename(&temp, self.copies_dir_mark()).map_err(StoreError::Io)?;
+        observe("marker-renamed")?;
+        sync_dir(&self.private)?;
+        observe("marker-published")
     }
     /// Publish a new directory only after its identity proof is durable.
     /// The cache-wide initializer lock precedes any publication lock and is
@@ -741,7 +885,12 @@ impl ModelCache {
         let copies = self.copies_dir();
         let private = ensure_trusted_dir_at(&self.private)?;
         let _initialization = acquire_lock(&private.join(".verified-dir.lock"))?;
-        if self.open_copies_dir()?.is_some() {
+        if let Some((dir, _, format)) = self.open_proven_copies_dir()? {
+            if format == MarkFormat::Legacy {
+                // A 1.1.x mark (with a mount-time device number) is replaced,
+                // under this lock, by the proof of the directory just checked.
+                self.publish_dir_mark(&Self::dir_identity(&dir)?, &mut |_| Ok(()))?;
+            }
             // Also finishes an interrupted final rename's directory barrier.
             sync_dir(&self.private)?;
             return Ok(copies);
@@ -769,26 +918,7 @@ impl ModelCache {
         sync_dir(&self.private)?;
         observe("staged")?;
         let identity = Self::dir_identity(&crate::paths::open_directory(&staged)?)?;
-        let mark = self.copies_dir_mark();
-        let temp = self.private.join(".verified-dir.mark-partial");
-        {
-            let mut file = crate::paths::open_regular(
-                &temp,
-                crate::paths::no_follow_options()
-                    .write(true)
-                    .create(true)
-                    .truncate(true),
-            )?;
-            file.write_all(identity.as_bytes())
-                .map_err(StoreError::Io)?;
-            observe("marker-written")?;
-            file.sync_all().map_err(StoreError::Io)?;
-        }
-        observe("marker-synced")?;
-        fs::rename(&temp, &mark).map_err(StoreError::Io)?;
-        observe("marker-renamed")?;
-        sync_dir(&self.private)?;
-        observe("marker-published")?;
+        self.publish_dir_mark(&identity, observe)?;
         fs::rename(&staged, &copies).map_err(StoreError::Io)?;
         observe("directory-renamed")?;
         sync_dir(&self.private)?;
@@ -803,6 +933,12 @@ impl ModelCache {
     /// recorded one), so it was never redirected or swapped. Everything in
     /// it is `kb`'s. `None` when it does not exist.
     fn open_copies_dir(&self) -> Result<Option<(File, PathBuf)>, StoreError> {
+        Ok(self
+            .open_proven_copies_dir()?
+            .map(|(dir, real, _)| (dir, real)))
+    }
+    /// [`Self::open_copies_dir`], with the format of the matching mark.
+    fn open_proven_copies_dir(&self) -> Result<Option<(File, PathBuf, MarkFormat)>, StoreError> {
         let real = match self.private.canonicalize() {
             Ok(private) => private.join("verified"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -814,25 +950,28 @@ impl ModelCache {
             Ok(_) => {}
         }
         check_trusted_chain(&real)?;
+        let parent_path = real.parent().ok_or_else(unavailable)?;
+        let parent = crate::paths::open_directory(parent_path)?;
         let dir = crate::paths::open_directory(&real)?;
-        let recorded = crate::paths::open_regular_read(
-            &real
-                .parent()
-                .ok_or_else(unavailable)?
-                .join(".verified-dir.mark"),
-        )
-        .ok()
-        .and_then(|f| {
-            let mut text = String::new();
-            f.take(256).read_to_string(&mut text).ok().map(|_| text)
-        });
-        if recorded.as_deref() != Some(Self::dir_identity(&dir)?.as_str()) {
+        let recorded = crate::paths::open_regular_read(&parent_path.join(".verified-dir.mark"))
+            .ok()
+            .and_then(|f| {
+                // The whole record or nothing: a longer file is no mark.
+                let mut text = String::new();
+                f.take(257).read_to_string(&mut text).ok()?;
+                (text.len() <= 256).then_some(text)
+            });
+        let proven = match recorded {
+            Some(recorded) => Self::dir_mark_matches(&recorded, &dir, &parent)?,
+            None => None,
+        };
+        let Some(format) = proven else {
             return Err(StoreError::UnsafePath(format!(
                 "model cache: `{}` is not the private model cache `kb` created; nothing was deleted (remove it by hand)",
                 real.display()
             )));
-        }
-        Ok(Some((dir, real)))
+        };
+        Ok(Some((dir, real, format)))
     }
     /// Delete `kb`'s copy of `m` by name in its own private
     /// `verified/` (the only place `kb` ever deletes a model file from;
@@ -926,11 +1065,14 @@ impl ModelCache {
             .is_ok_and(|c| Some(c) == parent)
     }
     /// THE provenance proof (closed world: no mark, no trust). Taken from the
-    /// open handle of an inode the CLI just created and finished: Unix dev,
-    /// inode, size, mtime, ctime, mode and owner; Windows file ID, size,
-    /// mtime, ChangeTime and an owner-only DACL. Any chmod, ACL change or
-    /// write (even through a descriptor opened while the file was loosened)
-    /// moves ctime/ChangeTime, so such a file never matches again.
+    /// open handle of an inode the CLI just created and finished: Unix inode,
+    /// size, mtime, ctime, mode and owner (format 3; the volume is checked
+    /// live by [`Self::created_mark`], never recorded, because device numbers
+    /// are reassigned at every mount); Windows volume serial number and file
+    /// ID (both stored on the volume), size, mtime, ChangeTime and an
+    /// owner-only DACL (format 2). Any chmod, ACL change or write (even
+    /// through a descriptor opened while the file was loosened) moves
+    /// ctime/ChangeTime, so such a file never matches again.
     fn creation_mark(path: &Path, file: &File) -> Result<String, StoreError> {
         let meta = file.metadata().map_err(StoreError::Io)?;
         let nanos = |t: std::io::Result<std::time::SystemTime>| {
@@ -939,43 +1081,70 @@ impl ModelCache {
                 .map_or(0, |d| d.as_nanos())
         };
         #[cfg(unix)]
-        let identity = {
+        let (format, identity) = {
             use std::os::unix::fs::MetadataExt;
-            format!(
-                "{} {} {}.{} {:o} {}",
-                meta.dev(),
-                meta.ino(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-                meta.mode(),
-                meta.uid()
+            (
+                3,
+                format!(
+                    "{} {}.{} {:o} {}",
+                    meta.ino(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                    meta.mode(),
+                    meta.uid()
+                ),
             )
         };
         #[cfg(windows)]
-        let identity = {
+        let (format, identity) = {
             if !crate::win::check_private_file(file).map_err(StoreError::Io)? {
                 return Err(StoreError::UnsafePath(format!(
                     "model cache: `{}` is accessible by other users",
                     path.display()
                 )));
             }
-            format!(
-                "{:?} {} private",
-                crate::win::file_identity(file).map_err(StoreError::Io)?,
-                crate::win::file_change_time(file).map_err(StoreError::Io)?
+            (
+                2,
+                format!(
+                    "{:?} {} private",
+                    crate::win::file_identity(file).map_err(StoreError::Io)?,
+                    crate::win::file_change_time(file).map_err(StoreError::Io)?
+                ),
             )
         };
         Ok(format!(
-            "2 {} {} {identity}\n{}",
+            "{format} {} {} {identity}\n{}",
             meta.len(),
             nanos(meta.modified()),
             path.display()
         ))
     }
+    /// A 1.1.x Unix mark (`2 <size> <mtime> <dev> <ino> <ctime> <mode>
+    /// <uid>\n<path>`) in the current format: the same fields with the
+    /// mount-time device number dropped. `None` for anything else.
+    #[cfg(unix)]
+    fn upgrade_legacy_mark(recorded: &str) -> Option<String> {
+        let (head, path) = recorded.split_once('\n')?;
+        let fields: Vec<&str> = head.split(' ').collect();
+        let [format, size, mtime, dev, ino, ctime, mode, uid] = fields.as_slice() else {
+            return None;
+        };
+        if *format != "2" {
+            return None;
+        }
+        dev.parse::<u64>().ok()?;
+        Some(format!(
+            "3 {size} {mtime} {ino} {ctime} {mode} {uid}\n{path}"
+        ))
+    }
+    /// Windows marks never held a mount-time number: nothing to upgrade.
+    #[cfg(windows)]
+    fn upgrade_legacy_mark(_recorded: &str) -> Option<String> {
+        None
+    }
     /// Record the inode we just created at `dest` (after every link/unlink of
     /// ours, which also move ctime) as ours.
     fn record_created(&self, m: &ModelDescriptor, dest: &Path) -> Result<(), StoreError> {
-        let copies = self.ensure_copies_dir()?;
         // The mark binds the spelling `resolve` checks it under: the
         // canonical parent plus the file name (on Windows the verbatim
         // `\\?\` form, which a configured or default directory never has).
@@ -986,6 +1155,13 @@ impl ModelCache {
             .map_err(StoreError::Io)?;
         let dest = &parent.join(dest.file_name().ok_or_else(unavailable)?);
         let mark = Self::creation_mark(dest, &open_no_follow_read(dest)?)?;
+        self.write_mark(m, dest, &mark)
+    }
+    /// Durably replace the creation mark of `dest` (canonical spelling) with
+    /// `mark`: a fresh owner-only file in the proven `verified/`, synced,
+    /// then renamed over the old one.
+    fn write_mark(&self, m: &ModelDescriptor, dest: &Path, mark: &str) -> Result<(), StoreError> {
+        let copies = self.ensure_copies_dir()?;
         let temp = copies.join(format!(
             ".{}.{}.mark-partial",
             m.checked_file_name()?,
@@ -1008,17 +1184,35 @@ impl ModelCache {
     /// untouched since: its current mark equals the recorded one. Anything
     /// missing or unreadable is "no" (closed world).
     fn is_created(&self, m: &ModelDescriptor, path: &Path, file: &File) -> bool {
-        let Ok(record) = self.mark_path(m, path) else {
-            return false;
-        };
-        let Ok(handle) = crate::paths::open_regular_read(&record) else {
-            return false;
-        };
+        self.created_mark(m, path, file).is_some()
+    }
+    /// [`Self::is_created`], with the format of the matching record. Unix
+    /// also requires the file to be on the volume of the directory holding
+    /// it (the recorded inode number means nothing on another volume): a
+    /// file is only ever on another volume than its directory when it is
+    /// itself a mount point.
+    fn created_mark(&self, m: &ModelDescriptor, path: &Path, file: &File) -> Option<MarkFormat> {
+        let record = self.mark_path(m, path).ok()?;
+        let handle = crate::paths::open_regular_read(&record).ok()?;
         let mut text = String::new();
-        if handle.take(8192).read_to_string(&mut text).is_err() {
-            return false;
+        handle.take(8192).read_to_string(&mut text).ok()?;
+        let mark = Self::creation_mark(path, file).ok()?;
+        let format = if mark == text {
+            MarkFormat::Current
+        } else if Self::upgrade_legacy_mark(&text).is_some_and(|legacy| legacy == mark) {
+            MarkFormat::Legacy
+        } else {
+            return None;
+        };
+        #[cfg(unix)]
+        {
+            let meta = file.metadata().ok()?;
+            let parent = fs::symlink_metadata(path.parent()?).ok()?;
+            if is_link(&parent) || !parent.is_dir() || device(&meta) != device(&parent) {
+                return None;
+            }
         }
-        Self::creation_mark(path, file).is_ok_and(|mark| mark == text)
+        Some(format)
     }
     fn forget_mark(&self, m: &ModelDescriptor, path: &Path) -> Result<(), StoreError> {
         match fs::remove_file(self.mark_path(m, path)?) {
@@ -1516,6 +1710,281 @@ mod initialization_tests {
             }
         });
         assert!(cache.open_copies_dir().expect("one identity").is_some());
+    }
+
+    #[cfg(unix)]
+    fn ino(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).expect("stat").ino()
+    }
+    #[cfg(unix)]
+    fn dev(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).expect("stat").dev()
+    }
+    /// The copy is loaded in place (no fresh inode) from `verified/`.
+    #[cfg(unix)]
+    fn loads_in_place(cache: &ModelCache) -> bool {
+        let m = model();
+        let copy = cache.private_copy(&m).expect("copy path");
+        let before = ino(&copy);
+        let found = cache.resolve(&m).expect("resolve");
+        let trusted = found.trusted;
+        let loaded = cache.prepare_load(&m, &found).expect("prepare load");
+        trusted && loaded.path.file_name() == copy.file_name() && ino(&copy) == before
+    }
+    /// A 1.1.x mark for the file `kb` created at `copy`: the current fields
+    /// with a device number (here a stale one) after the mtime.
+    #[cfg(unix)]
+    fn legacy_file_mark(cache: &ModelCache, copy: &Path, stale_dev: u64) -> String {
+        let current = fs::read_to_string(cache.mark_path(&model(), copy).expect("mark path"))
+            .expect("current mark");
+        let (head, path) = current.split_once('\n').expect("path line");
+        let fields: Vec<&str> = head.split(' ').collect();
+        assert_eq!(fields[0], "3", "current file mark format: {current}");
+        format!(
+            "2 {} {} {stale_dev} {}\n{path}",
+            fields[1],
+            fields[2],
+            fields[3..].join(" ")
+        )
+    }
+
+    /// macOS renumbers every volume at boot: the persisted proofs must
+    /// still hold, with no copy and no refusal.
+    #[cfg(unix)]
+    #[test]
+    fn proofs_survive_a_device_number_change() {
+        let _volumes = remount::simulate();
+        let fixture = CacheFixture::new();
+        let cache = fixture.cache();
+        let m = model();
+        cache
+            .publish_reader(&m, std::io::Cursor::new(b"abc"))
+            .expect("download");
+        let copies = cache.copies_dir();
+        let dir_mark = fs::read_to_string(cache.copies_dir_mark()).expect("dir mark");
+        assert_eq!(dir_mark, format!("kb-dir 2 {}", ino(&copies)));
+        assert!(loads_in_place(&cache));
+
+        remount::renumber_all(0x5f00);
+        let after = fixture.cache();
+        assert!(after.open_copies_dir().expect("dir proof").is_some());
+        after.ensure_copies_dir().expect("no refusal after remount");
+        assert!(loads_in_place(&after), "file proof survives the remount");
+        assert!(after.remove(&m).expect("removal after remount"));
+    }
+
+    /// 1.1.x marks recorded the device number: they keep working across a
+    /// remount without clearing the cache and are rewritten in the new
+    /// format (directory under the initializer lock, file under the
+    /// per-model fence).
+    #[cfg(unix)]
+    #[test]
+    fn legacy_marks_survive_a_remount_and_are_rewritten() {
+        let _volumes = remount::simulate();
+        let fixture = CacheFixture::new();
+        let cache = fixture.cache();
+        let m = model();
+        cache
+            .publish_reader(&m, std::io::Cursor::new(b"abc"))
+            .expect("download");
+        let copies = cache.copies_dir();
+        let copy = cache
+            .private_copy(&m)
+            .expect("copy")
+            .canonicalize()
+            .expect("canonical");
+        let stale = dev(&copies).wrapping_add(41);
+        fs::write(cache.copies_dir_mark(), format!("{stale} {}", ino(&copies)))
+            .expect("legacy dir mark");
+        let mark = cache.mark_path(&m, &copy).expect("mark path");
+        fs::write(&mark, legacy_file_mark(&cache, &copy, stale)).expect("legacy file mark");
+
+        remount::renumber_all(977);
+        let after = fixture.cache();
+        assert!(after.open_copies_dir().expect("legacy dir proof").is_some());
+        assert!(
+            after.resolve(&m).expect("resolve").trusted,
+            "legacy file proof"
+        );
+        assert!(loads_in_place(&after));
+        assert_eq!(
+            fs::read_to_string(after.copies_dir_mark()).expect("dir mark"),
+            format!("kb-dir 2 {}", ino(&copies)),
+            "directory mark rewritten"
+        );
+        assert!(
+            fs::read_to_string(&mark)
+                .expect("file mark")
+                .starts_with("3 "),
+            "file mark rewritten"
+        );
+        assert!(
+            loads_in_place(&after),
+            "rewritten marks still prove ownership"
+        );
+
+        // The whole record or nothing: a longer file is no mark, even when
+        // its first 256 bytes would parse.
+        let padded = format!("kb-dir 2 {:0>247}", ino(&copies));
+        assert_eq!(padded.len(), 256);
+        fs::write(after.copies_dir_mark(), &padded).expect("padded mark");
+        assert!(after.open_copies_dir().expect("256 bytes").is_some());
+        fs::write(after.copies_dir_mark(), format!("{padded}7")).expect("long mark");
+        assert!(matches!(
+            after.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        // A legacy mark is only accepted whole: a malformed one proves nothing.
+        fs::write(after.copies_dir_mark(), format!("{} x", ino(&copies))).expect("bad mark");
+        assert!(matches!(
+            after.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        fs::write(after.copies_dir_mark(), format!("1 2 {}", ino(&copies))).expect("bad mark");
+        assert!(matches!(
+            after.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+    }
+
+    /// Dropping the device number from the record must not let a different
+    /// directory or file pass: a swapped directory, a volume mounted over
+    /// `verified/`, a replaced file and a file that is itself a mount point
+    /// are all still refused (legacy marks included).
+    #[cfg(unix)]
+    #[test]
+    fn swapped_or_foreign_volume_objects_are_still_refused() {
+        let _volumes = remount::simulate();
+        let fixture = CacheFixture::new();
+        let cache = fixture.cache();
+        let m = model();
+        cache
+            .publish_reader(&m, std::io::Cursor::new(b"abc"))
+            .expect("download");
+        let copies = cache.copies_dir();
+        let copy = cache
+            .private_copy(&m)
+            .expect("copy")
+            .canonicalize()
+            .expect("canonical");
+        let real_ino = ino(&copies);
+
+        // A different directory at the name, with a stale or the current mark.
+        let aside = cache.private.join("verified-aside");
+        fs::rename(&copies, &aside).expect("move aside");
+        ensure_dir_at(&copies).expect("look-alike directory");
+        assert!(matches!(
+            cache.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        assert!(matches!(
+            cache.ensure_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        fs::remove_dir(&copies).expect("drop look-alike");
+        fs::rename(&aside, &copies).expect("restore");
+        assert!(cache.open_copies_dir().expect("restored").is_some());
+
+        // The right inode number on another volume (mounted over the name).
+        remount::move_to_other_volume(real_ino, dev(&cache.private).wrapping_add(3));
+        assert!(matches!(
+            cache.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        fs::write(
+            cache.copies_dir_mark(),
+            format!("{} {real_ino}", dev(&cache.private)),
+        )
+        .expect("legacy dir mark");
+        assert!(matches!(
+            cache.open_copies_dir(),
+            Err(StoreError::UnsafePath(_))
+        ));
+        remount::move_to_other_volume(real_ino, dev(&cache.private));
+        assert!(
+            cache
+                .open_copies_dir()
+                .expect("legacy, same volume")
+                .is_some()
+        );
+
+        // A file that is itself a mount point is never loaded in place (the
+        // seam keeps it unlinkable, so it is replaced by a fresh copy; a real
+        // mount point cannot be unlinked, so loading then fails closed).
+        let file_ino = ino(&copy);
+        remount::move_to_other_volume(file_ino, dev(&copies).wrapping_add(9));
+        assert!(!cache.resolve(&m).expect("resolve").trusted);
+        let found = cache.resolve(&m).expect("resolve");
+        let loaded = cache.prepare_load(&m, &found).expect("copied instead");
+        assert_ne!(
+            ino(&loaded.path),
+            file_ino,
+            "fresh inode, not the foreign one"
+        );
+        drop(loaded);
+        assert!(loads_in_place(&cache), "the fresh copy is ours");
+        // The same with a 1.1.x mark naming the right inode.
+        let fresh = ino(&copy);
+        let mark = cache.mark_path(&m, &copy).expect("mark path");
+        let current = fs::read(&mark).expect("current mark");
+        fs::write(&mark, legacy_file_mark(&cache, &copy, dev(&copies))).expect("legacy mark");
+        assert!(
+            cache.resolve(&m).expect("resolve").trusted,
+            "legacy mark, same volume"
+        );
+        remount::move_to_other_volume(fresh, dev(&copies).wrapping_add(11));
+        assert!(
+            !cache.resolve(&m).expect("resolve").trusted,
+            "legacy mark, foreign volume"
+        );
+        fs::write(&mark, current).expect("restore the current mark");
+
+        // A replaced file (same bytes, another inode) is not ours either.
+        let replaced = ino(&copy);
+        let tmp = cache.private.join("replacement");
+        fs::write(&tmp, b"abc").expect("replacement");
+        fs::rename(&tmp, &copy).expect("swap file");
+        assert!(!cache.resolve(&m).expect("resolve").trusted);
+        let mark = cache.mark_path(&m, &copy).expect("mark path");
+        fs::write(&mark, legacy_file_mark_for_inode(&mark, replaced)).expect("legacy mark");
+        assert!(
+            !cache.resolve(&m).expect("resolve").trusted,
+            "legacy mark, other inode"
+        );
+    }
+    /// Turn the current mark at `mark` into a legacy one naming `ino`.
+    #[cfg(unix)]
+    fn legacy_file_mark_for_inode(mark: &Path, ino: u64) -> String {
+        let current = fs::read_to_string(mark).expect("current mark");
+        let (head, path) = current.split_once('\n').expect("path line");
+        let fields: Vec<&str> = head.split(' ').collect();
+        format!(
+            "2 {} {} 1 {ino} {}\n{path}",
+            fields[1],
+            fields[2],
+            fields[4..].join(" ")
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_file_marks_upgrade_only_from_the_exact_1_1_layout() {
+        let path = "/c/verified/m.gguf";
+        assert_eq!(
+            ModelCache::upgrade_legacy_mark(&format!("2 3 99 16777234 42 1.5 100600 501\n{path}")),
+            Some(format!("3 3 99 42 1.5 100600 501\n{path}"))
+        );
+        for bad in [
+            format!("3 3 99 42 1.5 100600 501\n{path}"),
+            format!("2 3 99 x 42 1.5 100600 501\n{path}"),
+            format!("2 3 99 1 42 1.5 100600\n{path}"),
+            format!("2 3 99 1 42 1.5 100600 501 7\n{path}"),
+            "2 3 99 1 42 1.5 100600 501".to_owned(),
+        ] {
+            assert_eq!(ModelCache::upgrade_legacy_mark(&bad), None, "{bad}");
+        }
     }
 
     #[cfg(unix)]

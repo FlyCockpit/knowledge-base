@@ -380,6 +380,8 @@ export const indexStatusSchema = closed({
   fingerprint: hashSchema.nullable(),
   freshness: freshnessSchema,
   errorCode: z.string().nullable(),
+  /** Why the desired generation failed, when the store recorded it; local stores only today. */
+  errorMessage: unicodeBoundedString({ max: 1024 }).optional(),
   /**
    * The active generation was built under previous built-in embedder
    * settings (still query-compatible) or an older model identity (lexical-only);
@@ -410,7 +412,7 @@ export const indexNoticeSchema = z.union([
   /**
    * The KB was searched over its lexical-only (FTS5) generation because it has no
    * embedding profile, its profile can no longer embed (revoked, or otherwise unusable),
-   * or its hybrid generation is still being built.
+   * or its hybrid generation is still being built or failed to build.
    */
   closed({
     kbId: kbIdSchema,
@@ -421,6 +423,8 @@ export const indexNoticeSchema = z.union([
       "EMBEDDING_PROFILE_UNAVAILABLE",
       /** A healthy profile's first (or next) hybrid generation is still being built. */
       "SEMANTIC_INDEX_BUILDING",
+      /** The KB's desired hybrid generation failed to build; see the index status errorCode/errorMessage. */
+      "SEMANTIC_INDEX_FAILED",
     ]),
   }),
 ]);

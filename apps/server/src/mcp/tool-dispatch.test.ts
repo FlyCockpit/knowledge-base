@@ -211,6 +211,7 @@ describe("EMBEDDING_REBUILD_PENDING search notice", () => {
     ["EMBEDDING_PROFILE_REVOKED", /embedding provider was revoked/],
     ["EMBEDDING_PROFILE_UNAVAILABLE", /embedding model isn't available/],
     ["SEMANTIC_INDEX_BUILDING", /semantic index is still building/],
+    ["SEMANTIC_INDEX_FAILED", /semantic index failed to build/],
   ])("LEXICAL_ONLY %s says why the search was lexical-only", (detail, why) => {
     const result = toolSuccess(
       "knowledge_search",
@@ -222,7 +223,8 @@ describe("EMBEDDING_REBUILD_PENDING search notice", () => {
     expect(warning).toContain(`knowledge base ${kbId} was searched lexical-only`);
     expect(warning).toMatch(why);
     // A building semantic index needs no action from the user.
-    if (detail === "SEMANTIC_INDEX_BUILDING") expect(warning).not.toMatch(/settings/);
+    if (detail === "SEMANTIC_INDEX_FAILED") expect(warning).toMatch(/errorCode\/errorMessage/);
+    else if (detail === "SEMANTIC_INDEX_BUILDING") expect(warning).not.toMatch(/settings/);
     else expect(warning).toMatch(/knowledge base settings/);
   });
 

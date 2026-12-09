@@ -36,6 +36,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0002_export_reader_acks",
         sql: include_str!("db/0002_export_reader_acks.sql"),
     },
+    Migration {
+        version: 3,
+        name: "0003_generation_error_message",
+        sql: include_str!("db/0003_generation_error_message.sql"),
+    },
 ];
 /// Target schema version written to `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

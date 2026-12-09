@@ -258,7 +258,8 @@
       "NO_EMBEDDING_PROFILE": "Solo búsqueda por palabras clave: esta base de conocimiento no tiene un modelo de embeddings seleccionado, así que los resultados no se ordenan por significado.",
       "EMBEDDING_PROFILE_REVOKED": "Solo búsqueda por palabras clave: se revocó el proveedor de embeddings que usa esta base de conocimiento, así que los resultados no se ordenan por significado.",
       "EMBEDDING_PROFILE_UNAVAILABLE": "Solo búsqueda por palabras clave: el modelo de embeddings no está disponible por ahora (un administrador pudo haberlo desactivado o aún no está listo), así que los resultados no se ordenan por significado.",
-      "SEMANTIC_INDEX_BUILDING": "Por ahora solo búsqueda por palabras clave: el índice semántico del modelo de embeddings seleccionado todavía se está creando. Los resultados se ordenarán por significado cuando termine."
+      "SEMANTIC_INDEX_BUILDING": "Por ahora solo búsqueda por palabras clave: el índice semántico del modelo de embeddings seleccionado todavía se está creando. Los resultados se ordenarán por significado cuando termine.",
+      "SEMANTIC_INDEX_FAILED": "Solo búsqueda por palabras clave: no se pudo crear el índice semántico del modelo de embeddings seleccionado, así que los resultados no se ordenan por significado. Revisa el estado del índice en la configuración y vuelve a crearlo."
     },
     "lexicalSettingsLink": "Elige un modelo de embeddings en la configuración",
     "lexicalAdminLink": "Modelo integrado (administración)",

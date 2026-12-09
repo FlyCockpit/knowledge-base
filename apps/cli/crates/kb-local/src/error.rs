@@ -252,6 +252,55 @@ impl fmt::Display for StoreError {
     }
 }
 
+/// A bounded diagnostic safe to persist and return through index status.
+pub(crate) fn failure_explanation(error: &StoreError) -> String {
+    // Every spelling of the home directory the process knows (Git Bash on
+    // Windows sets `HOME=/c/Users/a` while paths read `C:\Users\a`).
+    let homes: Vec<String> = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .collect();
+    sanitize_failure_explanation(&error.to_string(), &home_spellings(&homes))
+}
+
+/// Each home as given plus its canonical spelling (a home reached through a
+/// symlink appears canonicalized in the cache's own paths).
+fn home_spellings(homes: &[String]) -> Vec<String> {
+    let mut all = Vec::new();
+    for home in homes.iter().filter(|h| !h.is_empty()) {
+        all.push(home.clone());
+        if let Ok(canonical) = std::fs::canonicalize(home) {
+            all.push(canonical.display().to_string());
+        }
+    }
+    all.dedup();
+    all
+}
+
+fn sanitize_failure_explanation(text: &str, homes: &[String]) -> String {
+    let mut safe = crate::sensitive_text::redact_sensitive_substrings(text);
+    // Longest first, so a home inside another is never half replaced.
+    let mut homes: Vec<&str> = homes
+        .iter()
+        .map(|h| h.trim_end_matches(['/', '\\']))
+        .filter(|h| !h.is_empty())
+        .collect();
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    for home in homes {
+        // Only the whole home component (`/Users/a/x`, not `/Users/ab`).
+        for sep in ['/', '\\', '`'] {
+            safe = safe.replace(&format!("{home}{sep}"), &format!("~{sep}"));
+        }
+    }
+    let mut chars = safe.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let mut bounded: String = chars.by_ref().take(512).collect();
+    if chars.next().is_some() {
+        bounded.pop();
+        bounded.push('…');
+    }
+    bounded
+}
+
 impl std::error::Error for StoreError {}
 
 impl StoreError {
@@ -369,6 +418,70 @@ pub(crate) fn constraint_to_conflict(error: rusqlite::Error, what: &str) -> Stor
 #[cfg(test)]
 mod reason_tests {
     use super::*;
+
+    #[test]
+    fn failure_explanations_redact_home_credentials_and_controls() {
+        // Construct a synthetic credential, never use a real secret in a test.
+        let credential = ["sk-", "synthetic", "0123456789"].concat();
+        let text = format!("unsafe path: `/synthetic/home/x`\n{credential}\t\r\0\u{7f}done");
+        assert_eq!(
+            sanitize_failure_explanation(&text, &["/synthetic/home".into()]),
+            "unsafe path: `~/x` [redacted]    done"
+        );
+        assert_eq!(
+            sanitize_failure_explanation(
+                "`/synthetic/homer/x` and `/synthetic/home`",
+                &["/synthetic/home/".into()]
+            ),
+            "`/synthetic/homer/x` and `~`"
+        );
+        assert_eq!(sanitize_failure_explanation("/x/y", &["/".into()]), "/x/y");
+        // Git Bash on Windows: both spellings of one home are redacted.
+        assert_eq!(
+            sanitize_failure_explanation(
+                r"`C:\Users\alice\AppData\kb` and `/c/Users/alice/x`",
+                &["/c/Users/alice".into(), r"C:\Users\alice".into()]
+            ),
+            r"`~\AppData\kb` and `~/x`"
+        );
+        assert_eq!(sanitize_failure_explanation("unchanged", &[]), "unchanged");
+        assert_eq!(
+            sanitize_failure_explanation("unchanged", &[String::new()]),
+            "unchanged"
+        );
+        let error = StoreError::IndexUnavailable;
+        assert_eq!(failure_explanation(&error), error.to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failure_explanations_redact_the_canonical_home_behind_a_symlink() {
+        let base = std::env::temp_dir().join(format!(
+            "kb-home-alias-{}",
+            crate::state::new_uuid_v4().expect("uuid")
+        ));
+        let real = base.join("srv-users-alice");
+        std::fs::create_dir_all(&real).expect("real home");
+        let alias = base.join("home-alice");
+        std::os::unix::fs::symlink(&real, &alias).expect("alias");
+        let canonical = std::fs::canonicalize(&alias).expect("canonical");
+        let spellings = home_spellings(&[alias.display().to_string()]);
+        let text = format!("`{}/x` and `{}/y`", canonical.display(), alias.display());
+        assert_eq!(
+            sanitize_failure_explanation(&text, &spellings),
+            "`~/x` and `~/y`"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failure_explanations_truncate_at_512_characters_including_ellipsis() {
+        let exact = "界".repeat(512);
+        assert_eq!(sanitize_failure_explanation(&exact, &[]), exact);
+        let bounded = sanitize_failure_explanation(&"界".repeat(513), &[]);
+        assert_eq!(bounded.chars().count(), 512);
+        assert_eq!(bounded, format!("{}…", "界".repeat(511)));
+    }
 
     /// Every INVALID_ARGUMENT kb-local reports says why (NOT_FOUND has
     /// no reason codes in kb/1; its details stay empty).

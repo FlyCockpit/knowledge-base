@@ -1017,6 +1017,10 @@
                   "null"
                 ]
               },
+              "errorMessage": {
+                "maxLength": 1024,
+                "type": "string"
+              },
               "fingerprint": {
                 "anyOf": [
                   {
@@ -3346,6 +3350,10 @@
                   "null"
                 ]
               },
+              "errorMessage": {
+                "maxLength": 1024,
+                "type": "string"
+              },
               "fingerprint": {
                 "anyOf": [
                   {
@@ -4402,6 +4410,10 @@
               "string",
               "null"
             ]
+          },
+          "errorMessage": {
+            "maxLength": 1024,
+            "type": "string"
           },
           "fingerprint": {
             "anyOf": [
@@ -5570,7 +5582,8 @@
                         "NO_EMBEDDING_PROFILE",
                         "EMBEDDING_PROFILE_REVOKED",
                         "EMBEDDING_PROFILE_UNAVAILABLE",
-                        "SEMANTIC_INDEX_BUILDING"
+                        "SEMANTIC_INDEX_BUILDING",
+                        "SEMANTIC_INDEX_FAILED"
                       ],
                       "type": "string"
                     },
@@ -5978,7 +5991,8 @@
                               "NO_EMBEDDING_PROFILE",
                               "EMBEDDING_PROFILE_REVOKED",
                               "EMBEDDING_PROFILE_UNAVAILABLE",
-                              "SEMANTIC_INDEX_BUILDING"
+                              "SEMANTIC_INDEX_BUILDING",
+                              "SEMANTIC_INDEX_FAILED"
                             ],
                             "type": "string"
                           },
@@ -6561,7 +6575,8 @@
                         "NO_EMBEDDING_PROFILE",
                         "EMBEDDING_PROFILE_REVOKED",
                         "EMBEDDING_PROFILE_UNAVAILABLE",
-                        "SEMANTIC_INDEX_BUILDING"
+                        "SEMANTIC_INDEX_BUILDING",
+                        "SEMANTIC_INDEX_FAILED"
                       ],
                       "type": "string"
                     },

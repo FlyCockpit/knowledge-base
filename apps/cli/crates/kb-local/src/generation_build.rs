@@ -529,7 +529,12 @@ impl Store {
             }
         };
         if stalls >= MAX_STALLED_ATTEMPTS {
-            return self.fail_generation(&s.id, token, "INDEX_BUILD_STALLED");
+            return self.fail_generation(
+                &s.id,
+                token,
+                "INDEX_BUILD_STALLED",
+                Some("the build made no progress within its watchdog window three times"),
+            );
         }
         // A superseded (or otherwise settled) generation is never resurrected.
         let tx = self.conn.unchecked_transaction()?;
@@ -547,9 +552,10 @@ impl Store {
         id: &KbId,
         token: Option<&str>,
         code: &str,
+        message: Option<&str>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        if tx.execute("UPDATE index_generations SET state='FAILED',reserved_bytes=0,error_code=?3,finished_ms=?4 WHERE id=?1 AND (?2 IS NULL OR attempt=?2) AND state IN ('BUILDING','INDEXING')",(id.as_str(),token,code,ms(self.now_ms())))?==1 {
+        if tx.execute("UPDATE index_generations SET state='FAILED',reserved_bytes=0,error_code=?3,error_message=?4,finished_ms=?5 WHERE id=?1 AND (?2 IS NULL OR attempt=?2) AND state IN ('BUILDING','INDEXING')",(id.as_str(),token,code,message,ms(self.now_ms())))?==1 {
             tx.execute("UPDATE index_jobs SET state='FAILED' WHERE generation_id=?1",[id.as_str()])?;
             tx.execute("INSERT INTO index_events VALUES(?1,?2,'generation_fail')",(state::new_uuid_v4()?.as_str(),id.as_str()))?;
         }

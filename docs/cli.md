@@ -379,9 +379,10 @@ hybrid again with their existing index (same fingerprint, no rebuild). All
 stores share one cache and one embedding worker, so two `kb mcp` sessions (or
 stores) search concurrently with one model in memory. The worker only ever
 loads a file `kb` created itself (exclusive creation, owner-only from the
-start, filled from the stream it hashed, its creation mark recorded: device,
-inode, size, mtime, ctime, mode and owner; on Windows file ID, ChangeTime and
-owner-only ACL) in the owner-only `verified/` directory of the platform cache,
+start, filled from the stream it hashed, its creation mark recorded: inode
+(checked on the volume of its directory, never by device number, which
+macOS reassigns at every boot), size, mtime, ctime, mode and owner; on
+Windows volume serial number, file ID, ChangeTime and owner-only ACL) in the owner-only `verified/` directory of the platform cache,
 in place for as long as that mark still matches. Any later `chmod`, ACL change
 or write moves ctime, so a file that was ever loosened (or written through a
 handle kept from then) never matches again and loads from a fresh copy

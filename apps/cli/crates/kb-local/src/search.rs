@@ -486,7 +486,8 @@ impl Store {
     }
     /// Notice detail from the KB's CURRENT profile (server `lexicalNoticeFor`):
     /// a set, unrevoked profile whose desired (epoch-current) generation is a
-    /// hybrid one still pending/building reports `SEMANTIC_INDEX_BUILDING`.
+    /// hybrid one reports `SEMANTIC_INDEX_FAILED` after failure, or
+    /// `SEMANTIC_INDEX_BUILDING` while pending/building.
     fn lexical_only_reason(&self, kb: &KbId) -> Result<LexicalOnlyReason, StoreError> {
         let raw: Option<String> = self.conn.query_row(
             "SELECT profile_json FROM kbs WHERE id=?1",
@@ -506,6 +507,14 @@ impl Store {
             )?;
         if revoked {
             return Ok(LexicalOnlyReason::EmbeddingProfileRevoked);
+        }
+        let failed: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kbs k JOIN index_generations g ON g.kb_id=k.id AND g.epoch=k.desired_epoch WHERE k.id=?1 AND json_type(g.snapshot_json,'$.profile')='object' AND g.state='FAILED')",
+            [kb.as_str()],
+            |r| r.get(0),
+        )?;
+        if failed {
+            return Ok(LexicalOnlyReason::SemanticIndexFailed);
         }
         let building: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM kbs k JOIN index_generations g ON g.kb_id=k.id AND g.epoch=k.desired_epoch JOIN index_jobs j ON j.generation_id=g.id WHERE k.id=?1 AND json_type(g.snapshot_json,'$.profile')='object' AND g.state IN ('PENDING','BUILDING','INDEXING') AND j.state IN ('PENDING','RUNNING'))",

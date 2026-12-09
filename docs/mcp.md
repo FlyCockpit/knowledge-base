@@ -248,7 +248,9 @@ key itself is refused on `/mcp`, and an MCP token is refused on the REST API.
   `generationId`, `freshness`, `indexedCommitSha`, `headSha` and `indexNotices`;
   every other row has them null and `indexNotices: []`. A failed base does not
   fail the call. Each base's index notices add the same one-line text warning
-  `knowledge_search` adds, after the JSON envelope.
+  `knowledge_search` adds, after the JSON envelope. `LEXICAL_ONLY` detail
+  `SEMANTIC_INDEX_FAILED` means the desired hybrid build failed; inspect index
+  status `errorCode` and optional `errorMessage` (local stores today).
 - **Whole-call failures.** Invalid input, a sensitive query (`SENSITIVE_QUERY`)
   and the connection's own authorization fail the call before any base is
   searched. A cancelled call answers `CANCELLED` only after every base already in

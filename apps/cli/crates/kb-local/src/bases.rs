@@ -288,10 +288,31 @@ impl Store {
             Some(IndexState::Pending | IndexState::Building | IndexState::Indexing)
         );
         let indexed_commit_sha = snapshot.as_ref().map(|s| s.commit_sha.clone());
+        let (stored_code, stored_message): (Option<String>, Option<String>) = if failed {
+            self.conn.query_row(
+                "SELECT error_code, error_message FROM index_generations WHERE id=?1",
+                [desired
+                    .as_ref()
+                    .ok_or(StoreError::IndexUnavailable)?
+                    .0
+                    .as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+        } else {
+            (None, None)
+        };
         let (freshness, error_code) = if active.is_some() && !usable {
             (Freshness::Unavailable, Some("INDEX_UNAVAILABLE"))
         } else if failed {
-            (Freshness::Failed, Some("INDEX_BUILD_FAILED"))
+            (
+                Freshness::Failed,
+                Some(
+                    stored_code
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("INDEX_BUILD_FAILED"),
+                ),
+            )
         } else if building {
             (Freshness::Building, None)
         } else if !usable {
@@ -323,6 +344,11 @@ impl Store {
                 .transpose()?,
             freshness,
             error_code: error_code.map(str::to_owned),
+            error_message: if freshness == Freshness::Failed {
+                stored_message
+            } else {
+                None
+            },
             rebuild_pending: snapshot
                 .as_ref()
                 .and_then(|s| s.builtin())

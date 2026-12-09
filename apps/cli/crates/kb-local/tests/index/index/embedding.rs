@@ -77,8 +77,12 @@ async fn chunk_limit_fails_before_any_embedding_and_records_its_code() {
             .expect("ledger"),
         ("FAILED".into(), "INDEX_CHUNK_LIMIT_EXCEEDED".into(), 0)
     );
-    // kb/1 projection is unchanged.
-    assert_eq!(f.status().error_code.as_deref(), Some("INDEX_BUILD_FAILED"));
+    // Status preserves the build's specific failure code and explanation.
+    assert_eq!(
+        f.status().error_code.as_deref(),
+        Some("INDEX_CHUNK_LIMIT_EXCEEDED")
+    );
+    assert!(f.status().error_message.is_some());
     assert!(
         !f.store
             .paths()
@@ -657,4 +661,75 @@ fn normalization_matches_the_server_on_real_model_output() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn failed_build_persists_a_safe_explanation_in_status() {
+    let f = Fixture::new(2);
+    let job = f.set("profile-explained-failure");
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.is_empty()));
+    let path = home.as_deref().unwrap_or("synthetic-home");
+    let failure = format!("model cache: `{path}/x` is not a regular file\nretry later");
+    let attempt = f
+        .store
+        .claim_generation(&job.generation_id, Duration::from_secs(60))
+        .expect("claim");
+    assert!(
+        f.store
+            .build_generation(
+                attempt,
+                async |_, _| Err(StoreError::UnsafePath(failure.clone())),
+                &mut |_| Ok(()),
+            )
+            .await
+            .is_err()
+    );
+    let (state, code, message): (String, String, String) = f
+        .db()
+        .query_row(
+            "SELECT state,error_code,error_message FROM index_generations WHERE id=?1",
+            [job.generation_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("failed generation");
+    assert_eq!(state, "FAILED");
+    assert_eq!(code, "INDEX_BUILD_FAILED");
+    let expected_path = if home.is_some() { "~" } else { path };
+    assert_eq!(
+        message,
+        format!("unsafe path: model cache: `{expected_path}/x` is not a regular file retry later")
+    );
+    let status = f.status();
+    assert_eq!(status.freshness, Freshness::Failed);
+    assert_eq!(status.error_code.as_deref(), Some(code.as_str()));
+    assert_eq!(status.error_message.as_deref(), Some(message.as_str()));
+    check::<IndexStatusGet>(&status);
+
+    // Older failed rows retain the generic fallback and omit an absent message.
+    for code in [None, Some("")] {
+        f.db()
+            .execute(
+                "UPDATE index_generations SET error_code=?2,error_message=NULL WHERE id=?1",
+                (job.generation_id.as_str(), code),
+            )
+            .expect("legacy failure");
+        let status = f.status();
+        assert_eq!(status.error_code.as_deref(), Some("INDEX_BUILD_FAILED"));
+        assert!(status.error_message.is_none());
+        assert!(
+            serde_json::to_value(status)
+                .expect("status JSON")
+                .get("errorMessage")
+                .is_none()
+        );
+    }
+    f.store.advance_clock_for_tests(3601);
+    f.rebuild("rebuild-after-explained-failure");
+    assert!(
+        f.status().error_message.is_none(),
+        "building omits the old explanation"
+    );
 }

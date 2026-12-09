@@ -91,6 +91,15 @@ async fn generation_state_machine_walks_every_transition() {
         assert_eq!(state(&job), expected, "stall {stall}");
     }
 
+    assert_eq!(
+        f.status().error_code.as_deref(),
+        Some("INDEX_BUILD_STALLED")
+    );
+    assert_eq!(
+        f.status().error_message.as_deref(),
+        Some("the build made no progress within its watchdog window three times")
+    );
+
     // BUILDING -> PENDING when storage could not be used just now, any number
     // of times: the OS refusing a file (a Windows sharing violation) or
     // SQLite. A volume that cannot do the operation is an outcome.

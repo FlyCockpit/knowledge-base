@@ -273,6 +273,10 @@ generation, search serves the same file's FTS5 arm instead of failing:
 | Provider revoked | `EMBEDDING_PROFILE_REVOKED` |
 | Built-in disabled or removed, provider unready, or the query embedding failed, timed out or was invalid | `EMBEDDING_PROFILE_UNAVAILABLE` |
 | A newly chosen profile's first hybrid build is still running | `SEMANTIC_INDEX_BUILDING` |
+| The desired hybrid generation failed to build | `SEMANTIC_INDEX_FAILED` |
+
+For a failed desired generation, index status reports `errorCode`. Local stores
+also report an optional `errorMessage` with a redacted, bounded explanation.
 
 Those hits carry `mode:"lexical"`; the web UI shows "Keyword search only: no
 embedding model is selected" or "the embedding model is failing (reason)".
@@ -435,10 +439,14 @@ itself (exclusive creation, owner-only from the start, filled from the
 stream that was hashed) through a directory chain nobody else can change:
 downloads and adoptions are always created in the owner-only `verified/`
 directory of the platform cache (a configured `models_dir` is only ever read),
-and each such inode's creation mark is recorded (Unix device,
-inode, size, mtime, ctime, mode and owner; Windows file ID, ChangeTime and an
+and each such inode's creation mark is recorded (Unix inode, size, mtime,
+ctime, mode and owner; Windows volume serial number, file ID, ChangeTime and an
 owner-only ACL). A file loads in place only while its current mark equals
-the recorded one; location proves nothing. Every other file, including one
+the recorded one and, on Unix, it is on the same volume as its directory;
+location proves nothing. Unix device numbers are never recorded: macOS
+assigns them at every mount, so a recorded one stops matching after a
+reboot (marks written by 1.1.x that include one are still accepted, the
+number ignored, and are rewritten). Every other file, including one
 whose mark no longer matches (any `chmod`, ACL change or write moves ctime),
 is copied into a fresh `verified/` inode while hashing, then reused. Permissions are
 not enough for a file `kb` did not create, because they say nothing about a

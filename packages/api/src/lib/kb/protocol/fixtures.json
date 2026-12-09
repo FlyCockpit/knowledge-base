@@ -4697,6 +4697,42 @@
             "indexedCommitSha": "0000000000000000000000000000000000000000",
             "rebuildPending": null
           }
+        },
+        {
+          "label": "null-error-message",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "COMPLETE",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "FAILED",
+            "dimensions": 1024,
+            "errorCode": "INDEX_BUILD_FAILED",
+            "errorMessage": null,
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "failed",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "rebuildPending": null
+          }
+        },
+        {
+          "label": "oversized-error-message",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "COMPLETE",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "FAILED",
+            "dimensions": 1024,
+            "errorCode": "INDEX_BUILD_FAILED",
+            "errorMessage": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "failed",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "rebuildPending": null
+          }
         }
       ],
       "validInput": {
@@ -4717,7 +4753,26 @@
         "indexedCommitSha": "0000000000000000000000000000000000000000",
         "rebuildPending": null
       },
-      "validOutputVariants": []
+      "validOutputVariants": [
+        {
+          "label": "failed-with-explanation",
+          "value": {
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "activeState": "COMPLETE",
+            "desiredEpoch": "1",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredState": "FAILED",
+            "dimensions": 1024,
+            "errorCode": "INDEX_BUILD_FAILED",
+            "errorMessage": "unsafe path: model cache: `~/x` is not a regular file",
+            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "freshness": "failed",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "rebuildPending": null
+          }
+        }
+      ]
     },
     "knowledge_pull_requests_create": {
       "invalidInputs": [
@@ -5580,6 +5635,23 @@
         "results": []
       },
       "validOutputVariants": [
+        {
+          "label": "semantic-index-failed",
+          "value": {
+            "freshness": "current",
+            "generationId": "abcdefghijklmnopqrstuvwx",
+            "headSha": "0000000000000000000000000000000000000000",
+            "indexNotices": [
+              {
+                "code": "LEXICAL_ONLY",
+                "detail": "SEMANTIC_INDEX_FAILED",
+                "kbId": "abcdefghijklmnopqrstuvwx"
+              }
+            ],
+            "indexedCommitSha": "0000000000000000000000000000000000000000",
+            "results": []
+          }
+        },
         {
           "label": "populated-hit",
           "value": {

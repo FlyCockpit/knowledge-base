@@ -409,6 +409,8 @@ pub enum LexicalOnlyReason {
     EmbeddingProfileUnavailable,
     /// The KB's desired generation is a hybrid one still pending or building.
     SemanticIndexBuilding,
+    /// The KB's desired hybrid generation failed to build.
+    SemanticIndexFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -631,6 +633,8 @@ pub struct IndexStatus {
     pub freshness: Freshness,
     #[serde(deserialize_with = "nullable")]
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub rebuild_pending: Option<RebuildPendingReason>,
 }

@@ -326,7 +326,12 @@ impl Store {
                 // embedding-call timeout is a build failure, like EmbeddingFailed.
                 self.interrupt_generation(&a.snapshot, Some(&a.token), AttemptEnd::Interrupted)?;
             } else {
-                self.fail_generation(&a.snapshot.id, Some(&a.token), code)?;
+                self.fail_generation(
+                    &a.snapshot.id,
+                    Some(&a.token),
+                    code,
+                    Some(&crate::error::failure_explanation(e)),
+                )?;
             }
         }
         result.map(|()| BuiltGeneration {

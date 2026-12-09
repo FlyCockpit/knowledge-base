@@ -35,3 +35,17 @@ export const FIXTURE_INDEX_STATUS = {
   errorCode: null,
   rebuildPending: null,
 };
+
+export const FIXTURE_FAILED_INDEX_STATUS = {
+  ...FIXTURE_INDEX_STATUS,
+  desiredState: "FAILED" as const,
+  freshness: "failed" as const,
+  errorCode: "INDEX_BUILD_FAILED",
+  errorMessage: "unsafe path: model cache: `~/x` is not a regular file",
+};
+
+export const FIXTURE_SEMANTIC_INDEX_FAILED_NOTICE = {
+  kbId: FIXTURE_KB_ID,
+  code: "LEXICAL_ONLY" as const,
+  detail: "SEMANTIC_INDEX_FAILED" as const,
+};

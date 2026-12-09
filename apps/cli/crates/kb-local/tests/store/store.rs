@@ -296,23 +296,33 @@ fn numbered_forward_migrations_upgrade_a_real_1_0_0_store_fixture() {
         kb_local::state::SCHEMA_VERSION
     );
     drop(opened);
+    let upgraded = rusqlite::Connection::open(&db_path).unwrap();
+    let column_type: String = upgraded
+        .query_row(
+            "SELECT type FROM pragma_table_info('index_generations') WHERE name='error_message'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(column_type, "TEXT");
+    drop(upgraded);
 
-    let m3 = Migration {
-        version: 3,
-        name: "0003_add_kb_marker",
-        sql: "ALTER TABLE kbs ADD COLUMN migration_marker TEXT NOT NULL DEFAULT 'from-v1';",
-    };
     let m4 = Migration {
         version: 4,
-        name: "0004_add_migration_audit",
+        name: "0004_add_kb_marker",
+        sql: "ALTER TABLE kbs ADD COLUMN migration_marker TEXT NOT NULL DEFAULT 'from-v1';",
+    };
+    let m5 = Migration {
+        version: 5,
+        name: "0005_add_migration_audit",
         sql: "CREATE TABLE migration_audit (id INTEGER PRIMARY KEY, note TEXT NOT NULL) STRICT; \
               INSERT INTO migration_audit (id, note) VALUES (1, 'upgraded');",
     };
-    let plan = [MIGRATIONS[0], MIGRATIONS[1], m3, m4];
+    let plan = [MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], m4, m5];
 
-    // Concurrent-opener downgrade refusal: a v3 runner that observes user_version=1
-    // while a v4 opener holds BEGIN IMMEDIATE and upgrades 1 -> 4 must fail closed
-    // with RecoveryRequired after acquiring the write lock, never returning Ok(3).
+    // Concurrent-opener downgrade refusal: a v4 runner that observes user_version=1
+    // while a v5 opener holds BEGIN IMMEDIATE and upgrades 1 -> 5 must fail closed
+    // with RecoveryRequired after acquiring the write lock, never returning Ok(4).
     let race_base = temp_root("migrate-race");
     let race_db = race_base.as_path().join("state.sqlite");
     {
@@ -328,8 +338,8 @@ fn numbered_forward_migrations_upgrade_a_real_1_0_0_store_fixture() {
         .unwrap();
     let (contended_tx, contended_rx) = std::sync::mpsc::channel();
     let race_path = race_db.clone();
-    let plan_v3 = [MIGRATIONS[0], MIGRATIONS[1], m3];
-    let v3_worker = std::thread::spawn(move || {
+    let plan_v4 = [MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], m4];
+    let v4_worker = std::thread::spawn(move || {
         let mut conn = rusqlite::Connection::open(&race_path).unwrap();
         // Synchronize on actual SQLite BEGIN IMMEDIATE contention: fires only
         // after `apply_migrations` has already read `user_version == 1` outside
@@ -340,28 +350,29 @@ fn numbered_forward_migrations_upgrade_a_real_1_0_0_store_fixture() {
             true
         }))
         .unwrap();
-        apply_migrations(&mut conn, &plan_v3)
+        apply_migrations(&mut conn, &plan_v4)
     });
     contended_rx
         .recv_timeout(Duration::from_secs(5))
-        .expect("v3 worker must contend on BEGIN IMMEDIATE after reading user_version=1");
+        .expect("v4 worker must contend on BEGIN IMMEDIATE after reading user_version=1");
     tx.execute_batch(MIGRATIONS[1].sql).unwrap();
-    tx.execute_batch(m3.sql).unwrap();
+    tx.execute_batch(MIGRATIONS[2].sql).unwrap();
     tx.execute_batch(m4.sql).unwrap();
-    tx.pragma_update(None, "user_version", 4).unwrap();
+    tx.execute_batch(m5.sql).unwrap();
+    tx.pragma_update(None, "user_version", 5).unwrap();
     tx.commit().unwrap();
     assert!(matches!(
-        v3_worker.join().unwrap(),
+        v4_worker.join().unwrap(),
         Err(StoreError::RecoveryRequired(_))
     ));
 
-    // Forward migration of the upgraded 1.0.0 store fixture: 2 -> 3 -> 4.
+    // Forward migration of the upgraded 1.0.0 store fixture: 3 -> 4 -> 5.
     let mut conn = rusqlite::Connection::open(&db_path).unwrap();
-    assert_eq!(apply_migrations(&mut conn, &plan).unwrap(), 4);
+    assert_eq!(apply_migrations(&mut conn, &plan).unwrap(), 5);
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     // Every 1.0.0 row survives the forward upgrade intact.
     let stored_uuid: String = conn
@@ -387,21 +398,21 @@ fn numbered_forward_migrations_upgrade_a_real_1_0_0_store_fixture() {
     assert_eq!(note, "upgraded");
 
     // Re-running at the target version is an idempotent no-op.
-    assert_eq!(apply_migrations(&mut conn, &plan).unwrap(), 4);
+    assert_eq!(apply_migrations(&mut conn, &plan).unwrap(), 5);
 
     // A failing later migration rolls back completely without advancing user_version.
-    let m5_bad = Migration {
-        version: 5,
-        name: "0005_broken",
+    let m6_bad = Migration {
+        version: 6,
+        name: "0006_broken",
         sql: "CREATE TABLE partial_table (id INTEGER PRIMARY KEY) STRICT; \
               INSERT INTO nonexistent_table VALUES (1);",
     };
-    let bad_plan = [MIGRATIONS[0], MIGRATIONS[1], m3, m4, m5_bad];
+    let bad_plan = [MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], m4, m5, m6_bad];
     assert!(apply_migrations(&mut conn, &bad_plan).is_err());
     let after_fail: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(after_fail, 4);
+    assert_eq!(after_fail, 5);
     let partial_exists: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='partial_table'",
@@ -1675,4 +1686,29 @@ fn crash_helper_unwind_drains_before_directory_removal() {
     }));
     assert!(result.is_err());
     assert!(removed.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn generation_error_message_migrates_from_v2_without_losing_failures() {
+    use kb_local::state::{MIGRATIONS, apply_migrations};
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../fixtures/store-1.0.0.sql"))
+        .unwrap();
+    apply_migrations(&mut conn, &MIGRATIONS[..2]).unwrap();
+    // Pin a representative failure before adding the optional explanation.
+    conn.execute("INSERT INTO index_generations(id,kb_id,epoch,state,created_at,commit_sha,snapshot_json,job_id,error_code) VALUES('bbbbbbbbbbbbbbbbbbbbbbbb','aaaaaaaaaaaaaaaaaaaaaaaa',1,'FAILED','2026-12-03T00:00:00Z','0000000000000000000000000000000000000000','{}','33333333-3333-4333-8333-333333333333','INDEX_CHUNK_LIMIT_EXCEEDED')", []).unwrap();
+    apply_migrations(&mut conn, MIGRATIONS).unwrap();
+    let (code, message): (String, Option<String>) = conn
+        .query_row(
+            "SELECT error_code,error_message FROM index_generations WHERE state='FAILED' LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(code, "INDEX_CHUNK_LIMIT_EXCEEDED");
+    assert_eq!(message, None);
+    assert_eq!(
+        apply_migrations(&mut conn, MIGRATIONS).unwrap(),
+        kb_local::state::SCHEMA_VERSION
+    );
 }

@@ -101,6 +101,19 @@ describe("index status projection", () => {
       errorCode: null,
     });
   });
+  it("keeps server build error codes generic and omits local explanations", () => {
+    const status = projectIndexStatus(
+      {
+        ...row,
+        desiredState: "FAILED",
+        jobState: "FAILED",
+        errorCode: "INDEX_CHUNK_LIMIT_EXCEEDED",
+      },
+      true,
+    );
+    expect(status.errorCode).toBe("INDEX_BUILD_FAILED");
+    expect(status).not.toHaveProperty("errorMessage");
+  });
   it("marks a KB serving an index built under previous embedding settings as rebuild pending", () => {
     // Default: nothing pending.
     expect(projectIndexStatus(row, true).rebuildPending).toBeNull();
@@ -123,15 +136,38 @@ describe("lexical-only notice", () => {
   const noticeFor = (row: Record<string, unknown> | undefined) =>
     lexicalNoticeFor(vi.fn().mockResolvedValue({ rows: row ? [row] : [] }) as LockQuery, kbId);
   it.each([
-    [{ providerId: null, revoked: null, building: false }, "NO_EMBEDDING_PROFILE"],
-    [{ providerId: "p".repeat(24), revoked: true, building: false }, "EMBEDDING_PROFILE_REVOKED"],
-    // A healthy model's first hybrid build is queued or running: not a failure.
-    [{ providerId: "p".repeat(24), revoked: false, building: true }, "SEMANTIC_INDEX_BUILDING"],
+    [{ providerId: null, revoked: null, building: false, failed: true }, "NO_EMBEDDING_PROFILE"],
     [
-      { providerId: "p".repeat(24), revoked: false, building: false },
+      { providerId: "p".repeat(24), revoked: true, building: false, failed: true },
+      "EMBEDDING_PROFILE_REVOKED",
+    ],
+    // A healthy model's first hybrid build is queued or running: not a failure.
+    [
+      { providerId: "p".repeat(24), revoked: false, building: true, failed: true },
+      "SEMANTIC_INDEX_BUILDING",
+    ],
+    [
+      { providerId: "p".repeat(24), revoked: false, building: false, failed: true },
+      "SEMANTIC_INDEX_FAILED",
+    ],
+    [
+      { providerId: "p".repeat(24), revoked: false, building: false, failed: false },
       "EMBEDDING_PROFILE_UNAVAILABLE",
     ],
   ])("%o -> %s", async (row, detail) => {
     expect(await noticeFor(row)).toEqual({ kbId, code: "LEXICAL_ONLY", detail });
+  });
+  it("only checks desired hybrid failures, including failed/cancelled jobs", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
+    expect(await lexicalNoticeFor(query as LockQuery, kbId)).toEqual({
+      kbId,
+      code: "LEXICAL_ONLY",
+      detail: "NO_EMBEDDING_PROFILE",
+    });
+    const [sql, values] = query.mock.calls[0]!;
+    expect(values).toEqual([kbId]);
+    expect(sql).toContain('g.epoch=k."desiredEpoch"');
+    expect(sql).toContain('g."providerId" IS NOT NULL');
+    expect(sql).toContain("g.state='FAILED' OR j.state IN ('FAILED','CANCELLED')");
   });
 });

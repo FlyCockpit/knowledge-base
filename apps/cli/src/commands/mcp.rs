@@ -906,6 +906,7 @@ fn build_next<'a>(
                 } else {
                     tracing::warn!(
                         code = e.protocol_code().as_str(),
+                        error = %e,
                         "local index build failed"
                     );
                 }

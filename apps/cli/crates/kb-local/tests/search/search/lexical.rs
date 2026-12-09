@@ -173,8 +173,8 @@ async fn profileless_kb_builds_activates_and_searches_a_lexical_generation() {
         lexical_query(&f).await.index_notices,
         lexical_notice(&f, LexicalOnlyReason::SemanticIndexBuilding)
     );
-    // Once that hybrid build fails (its revision stopped being READY), the
-    // profile is set and unrevoked but unusable: "unavailable".
+    // A desired hybrid build that fails because its revision stopped being
+    // READY reports the build failure, while the lexical file keeps serving.
     f.db()
         .execute(
             "UPDATE provider_revisions SET state='FAILED' WHERE provider_id=?1",
@@ -190,7 +190,7 @@ async fn profileless_kb_builds_activates_and_searches_a_lexical_generation() {
     assert_eq!(f.status().active_generation_id, Some(desired));
     assert_eq!(
         lexical_query(&f).await.index_notices,
-        lexical_notice(&f, LexicalOnlyReason::EmbeddingProfileUnavailable)
+        lexical_notice(&f, LexicalOnlyReason::SemanticIndexFailed)
     );
     no_leases(&f);
 }
@@ -396,6 +396,10 @@ async fn a_semantic_build_never_leaves_a_kb_without_a_lexical_index() {
     assert_eq!(f.status().desired_state, Some(IndexState::Failed));
     let out = lexical_query(&f).await;
     assert_eq!(out.generation_id, companion);
+    assert_eq!(
+        out.index_notices,
+        lexical_notice(&f, LexicalOnlyReason::SemanticIndexFailed)
+    );
     assert!(!out.results.is_empty());
     no_leases(&f);
 }

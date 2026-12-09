@@ -1295,10 +1295,7 @@ fn engine_loop(shared: Arc<Shared>, cache: ModelCache, mut engine: Engine) {
             },
             Err(e) => Reply {
                 too_long: e.protocol_code() == kb_client::ErrorCode::EmbeddingInputTooLong,
-                error: Some(match &e {
-                    StoreError::Explained(_, why) => why.clone(),
-                    _ => "embedding failed".into(),
-                }),
+                error: Some(reply_error(&e)),
                 ..Reply::default()
             },
         };
@@ -1609,6 +1606,52 @@ impl ModelHost {
         rt.shutdown_timeout(Duration::ZERO);
         drop(alive);
         result
+    }
+}
+
+/// The text a failed model request reports to its client, over the
+/// owner-only connection to this user's own `kb`: a model-cache refusal or
+/// IO failure says why (a build records it on its failed generation);
+/// anything else from the native runtime stays generic.
+fn reply_error(e: &StoreError) -> String {
+    match e {
+        StoreError::Explained(_, why) => why.clone(),
+        StoreError::UnsafePath(_)
+        | StoreError::RecoveryRequired(_)
+        | StoreError::StorageUnavailable(_)
+        | StoreError::Io(_) => e.to_string(),
+        _ => "embedding failed".into(),
+    }
+}
+
+#[cfg(test)]
+mod reply_error_tests {
+    use super::*;
+
+    #[test]
+    fn model_cache_refusals_reach_the_client_and_runtime_errors_stay_generic() {
+        let refusal = "model cache: `~/c/verified` is not the private model cache `kb` created";
+        assert_eq!(
+            reply_error(&StoreError::UnsafePath(refusal.into())),
+            format!("unsafe path: {refusal}")
+        );
+        assert!(
+            reply_error(&StoreError::Io(std::io::Error::other("disk gone"))).contains("disk gone")
+        );
+        assert_eq!(
+            reply_error(&StoreError::Explained(
+                kb_client::ErrorCode::IndexUnavailable,
+                "the model file changed while it was being loaded".into()
+            )),
+            "the model file changed while it was being loaded"
+        );
+        for generic in [
+            StoreError::Internal("llama.cpp detail".into()),
+            StoreError::EmbeddingFailed,
+            StoreError::IndexUnavailable,
+        ] {
+            assert_eq!(reply_error(&generic), "embedding failed");
+        }
     }
 }
 

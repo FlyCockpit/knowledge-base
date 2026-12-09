@@ -429,6 +429,7 @@ mod warning_tests {
             "EMBEDDING_PROFILE_REVOKED",
             "EMBEDDING_PROFILE_UNAVAILABLE",
             "SEMANTIC_INDEX_BUILDING",
+            "SEMANTIC_INDEX_FAILED",
         ]
         .map(|d| (d, why_of(d)))
         {

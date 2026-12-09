@@ -181,15 +181,23 @@ export async function qwenRebuildReason(
 /**
  * Why a KB is searched over a lexical-only generation, as its search notice. Read under
  * the caller's lock: no profile at all, a revoked provider, a hybrid build still running for
- * the desired epoch, or any other unusable profile.
+ * the desired epoch, a failed desired hybrid build, or any other unusable profile.
  */
 export async function lexicalNoticeFor(query: LockQuery, kbId: string): Promise<IndexNotice> {
   const row = (
-    await query<{ providerId: string | null; revoked: boolean | null; building: boolean }>(
+    await query<{
+      providerId: string | null;
+      revoked: boolean | null;
+      building: boolean;
+      failed: boolean;
+    }>(
       `SELECT k."profileProviderId" AS "providerId",(p."revokedAt" IS NOT NULL) AS revoked,
               EXISTS (SELECT 1 FROM index_generation g JOIN durable_job j ON j.id=g."jobId"
                        WHERE g."kbId"=k.id AND g.epoch=k."desiredEpoch" AND g."providerId" IS NOT NULL
-                         AND ${inProgressBuildSql("g", "j")}) AS building
+                         AND ${inProgressBuildSql("g", "j")}) AS building,
+              EXISTS (SELECT 1 FROM index_generation g JOIN durable_job j ON j.id=g."jobId"
+                       WHERE g."kbId"=k.id AND g.epoch=k."desiredEpoch" AND g."providerId" IS NOT NULL
+                         AND (g.state='FAILED' OR j.state IN ('FAILED','CANCELLED'))) AS failed
          FROM knowledge_base k LEFT JOIN embedding_provider p ON p.id=k."profileProviderId"
         WHERE k.id=$1`,
       [kbId],
@@ -202,7 +210,9 @@ export async function lexicalNoticeFor(query: LockQuery, kbId: string): Promise<
       : // A healthy profile whose hybrid build is still running is not failing.
         row.building
         ? "SEMANTIC_INDEX_BUILDING"
-        : "EMBEDDING_PROFILE_UNAVAILABLE";
+        : row.failed
+          ? "SEMANTIC_INDEX_FAILED"
+          : "EMBEDDING_PROFILE_UNAVAILABLE";
   return { kbId, code: "LEXICAL_ONLY", detail };
 }
 

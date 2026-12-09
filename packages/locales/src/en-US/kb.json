@@ -258,7 +258,8 @@
       "NO_EMBEDDING_PROFILE": "Keyword search only: no embedding model is selected for this knowledge base, so results are not ranked by meaning.",
       "EMBEDDING_PROFILE_REVOKED": "Keyword search only: the embedding provider this knowledge base uses was revoked, so results are not ranked by meaning.",
       "EMBEDDING_PROFILE_UNAVAILABLE": "Keyword search only: the embedding model isn't available right now (an administrator may have disabled it, or it isn't ready), so results are not ranked by meaning.",
-      "SEMANTIC_INDEX_BUILDING": "Keyword search only for now: the semantic index for the selected embedding model is still building. Results will be ranked by meaning once it completes."
+      "SEMANTIC_INDEX_BUILDING": "Keyword search only for now: the semantic index for the selected embedding model is still building. Results will be ranked by meaning once it completes.",
+      "SEMANTIC_INDEX_FAILED": "Keyword search only: the semantic index for the selected embedding model failed to build, so results are not ranked by meaning. Check the index status in settings and rebuild it."
     },
     "lexicalSettingsLink": "Choose an embedding model in settings",
     "lexicalAdminLink": "Built-in model (admin)",
