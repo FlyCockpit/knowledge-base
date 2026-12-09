@@ -4,9 +4,11 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
-- **Portable MCP tool schemas:** `tools/list` (the server and `kb mcp` alike, from the same bytes) now advertises each tool input as a generated portable projection (`advertised.json`): no `$schema`, `x-kb-*`, root `anyOf`/`allOf`/`if`/`then`/`else`, `oneOf`, `not` or `const`. The rules those expressed (which fields go together, path syntax, byte limits) are written into the tool and field descriptions, so OpenAI strict, Anthropic and Gemini clients no longer reject the whole tool list. Calls are still validated against the full `schema.json` contract. Server discovery now leaves out a tool whose `kbId` neither a knowledge base of the connection nor one it could create qualifies for, instead of advertising a never-matching `kbId`. A `kb mcp --server` forwarder verifies the new schemas, so update `kb` together with the server.
-- **CLI dependency update:** update `serde`, `serde_core` and `serde_derive` to `1.0.230` in the `kb` CLI workspace because `1.0.229` was yanked (`cargo deny` refuses yanked crates); no code changes.
-- **2FA authenticator issuer and icon use the deployment's branding:** TOTP setup QR codes and `otpauth://` URIs now use the deployment's configured display name (`VITE_APP_NAME`, defaulting to `KnowledgeBase`) instead of the `knowledge-base` slug, and include an `image` parameter pointing at `<origin>/pwa-512x512.png`. Existing authenticator entries continue working and keep their old label until re-added.
+## 1.1.1 — 2026-12-09
+
+- **MCP tool compatibility:** The server and CLI advertise portable tool schemas that work across model providers, including Gemini. Upgrade `kb` and the server together if you use `kb mcp --server`.
+- **Authenticator branding:** New two-factor setup codes use the deployment's configured display name and include its logo for apps that support it. Existing entries keep their current label and continue working.
+- **CLI build fix:** Updated Serde to 1.0.230 after 1.0.229 was yanked.
 
 ## 1.1.0 — 2026-12-07
 

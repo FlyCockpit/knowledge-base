@@ -5,4 +5,4 @@
  * keeps the three equal). `/install.sh` and `/install.ps1` install the CLI
  * release of exactly this version.
  */
-export const SERVER_VERSION = "1.1.0";
+export const SERVER_VERSION = "1.1.1";

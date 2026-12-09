@@ -95,14 +95,14 @@ or `pnpm`, pin a release tag (or digest) from
 Verify image provenance before pulling:
 
 ```sh
-gh attestation verify oci://ghcr.io/flycockpit/knowledge-base:v1.1.0 --owner FlyCockpit
-gh attestation verify oci://ghcr.io/flycockpit/knowledge-base-worker:v1.1.0 --owner FlyCockpit
+gh attestation verify oci://ghcr.io/flycockpit/knowledge-base:v1.1.1 --owner FlyCockpit
+gh attestation verify oci://ghcr.io/flycockpit/knowledge-base-worker:v1.1.1 --owner FlyCockpit
 ```
 
 Create a private `.env` (mode `0600`) with per-instance secrets:
 
 ```sh
-KB_IMAGE_TAG=v1.1.0
+KB_IMAGE_TAG=v1.1.1
 KB_DOMAIN=kb.example.com
 POSTGRES_PASSWORD=<random-password>
 REDIS_PASSWORD=<random-password>
@@ -191,7 +191,7 @@ services:
     restart: unless-stopped
 
   server:
-    image: ghcr.io/flycockpit/knowledge-base:${KB_IMAGE_TAG:-v1.1.0}
+    image: ghcr.io/flycockpit/knowledge-base:${KB_IMAGE_TAG:-v1.1.1}
     init: true
     stop_grace_period: 100s
     environment:
@@ -211,7 +211,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ghcr.io/flycockpit/knowledge-base-worker:${KB_IMAGE_TAG:-v1.1.0}
+    image: ghcr.io/flycockpit/knowledge-base-worker:${KB_IMAGE_TAG:-v1.1.1}
     init: true
     stop_grace_period: 30s
     environment:
@@ -267,7 +267,7 @@ its variables into your shell):
 (set -a && . ./.env && curl -fsS "https://${KB_DOMAIN}/ready")
 ```
 
-`/ready` returns `{"ok":true,"version":"1.1.0","commit":"<sha>","checks":{"postgres":true,"redis":true,"workers":true}}` once migrations have applied and the worker has joined.
+`/ready` returns `{"ok":true,"version":"1.1.1","commit":"<sha>","checks":{"postgres":true,"redis":true,"workers":true}}` once migrations have applied and the worker has joined.
 
 Create the first admin account:
 

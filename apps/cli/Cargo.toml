@@ -5,7 +5,7 @@
 
 [package]
 name = "kb"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 publish = false
 # Minimum Supported Rust Version, shared by every workspace package through
@@ -37,8 +37,8 @@ name = "kb"
 path = "src/main.rs"
 
 [dependencies]
-kb-client = { path = "crates/kb-client", version = "1.1.0" }
-kb-local = { path = "crates/kb-local", version = "1.1.0" }
+kb-client = { path = "crates/kb-client", version = "1.1.1" }
+kb-local = { path = "crates/kb-local", version = "1.1.1" }
 # Reuse the workspace transport/crypto crates. Match kb-client's rustls-only,
 # explicit-provider HTTP configuration (`kb_client::tls`: aws-lc-rs, hybrid
 # X25519MLKEM768 first).
