@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "kb"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "kb-client"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64",
  "reqwest",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "kb-local"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "apple-native-keyring-store",
  "base64",

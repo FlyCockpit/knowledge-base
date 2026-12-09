@@ -3,7 +3,7 @@
 # paths, OS file locks). Like kb-client it never depends on the CLI package.
 [package]
 name = "kb-local"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 publish = false
 rust-version.workspace = true
@@ -18,7 +18,7 @@ path = "src/lib.rs"
 [dependencies]
 # Shared kb/1 scalars (KbId, Uuid), error codes and the attachment identity
 # algorithm — one implementation for local and remote.
-kb-client = { path = "../kb-client", version = "1.1.1" }
+kb-client = { path = "../kb-client", version = "1.1.2" }
 # Durable local registry. `bundled` compiles the pinned SQLite amalgamation
 # (no system libsqlite3 drift across macOS/Linux/Windows release targets).
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }

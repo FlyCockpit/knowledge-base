@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+## 1.1.2 — 2026-12-09
+
+- **Local semantic search survives a Mac reboot or upgrade:** `kb` no longer refuses its own model cache after macOS restarts. Before, knowledge bases using the built-in embedding model could no longer build their semantic index, and search fell back to keywords. Existing caches keep working without being cleared or downloaded again, and are upgraded in place. The cache stays as strictly protected as before: a swapped or redirected cache directory is still refused. A knowledge base whose index build already failed recovers with its next change or `knowledge_index_rebuild`.
+- **Index build failures say why:** when a local index build fails, `knowledge_index_status` now reports the specific error code and an `errorMessage` explaining the cause (home directory shown as `~`), and `kb mcp` logs the reason. Search results say `SEMANTIC_INDEX_FAILED` when a knowledge base's semantic index failed to build, instead of reporting the embedding model as unavailable. The server and web UI use the same notice. Upgrade `kb` and the server together if you use `kb mcp --server`.
+
+### Upgrade notes
+
+- **No downgrade of local stores:** `kb` 1.1.2 upgrades a local store's database when it first opens it, and `kb` 1.1.1 then refuses that store. On macOS and Linux it also rewrites the model cache's ownership records, which 1.1.1 no longer accepts. To go back to 1.1.1, restore a backup of the store taken before the upgrade and on macOS and Linux delete `kb`'s model cache folder (`~/Library/Caches/kb/models` on macOS; `$XDG_CACHE_HOME/kb/models`, by default `~/.cache/kb/models`, on Linux), then run `kb model download <model>` with 1.1.1.
+
 ## 1.1.1 — 2026-12-09
 
 - **MCP tool compatibility:** The server and CLI advertise portable tool schemas that work across model providers, including Gemini. Upgrade `kb` and the server together if you use `kb mcp --server`.
