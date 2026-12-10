@@ -185,22 +185,34 @@ jobs:
   # keep building on the deploy platform instead (see the rebrand pattern doc).
   build-containers:
     name: Build ${{ matrix.name }} container (${{ matrix.platform }})
+    # All or nothing: this job already pushes image digests to GHCR, so it waits
+    # for every check, every CLI artifact build and the CLI release verification
+    # (verify-cli-release). A published image serves
+    # /install.sh, which installs this version's CLI release, so no image ships
+    # before that release can (scripts/release/release-graph.test.mjs).
     needs:
       - validate
       - node-checks
       - release-preflight
-    # `release-preflight` is skipped when the Rust CLI has been removed
+      - plan-cli-release
+      - build-cli-local-artifacts
+      - build-cli-global-artifacts
+      - verify-cli-release
+    # The CLI jobs are skipped when the Rust CLI has been removed
     # (validate.outputs.cli_present == 'false'), and a skipped `needs` job would
-    # otherwise skip this one too — which is why it was briefly dropped from the
-    # list. Keep it as a real gate instead: explicit result checks mean the CLI
-    # preflight still has to pass when it runs, while a CLI-free repo (where it
-    # is skipped) can still publish.
+    # otherwise skip this one too. Keep them as real gates instead: explicit
+    # result checks mean they still have to pass when the CLI is present, while
+    # a CLI-free repo (where they are skipped) can still publish.
     if: >-
       !cancelled()
       && !inputs.dry_run
       && needs.validate.result == 'success'
       && needs.node-checks.result == 'success'
-      && (needs.release-preflight.result == 'success' || needs.release-preflight.result == 'skipped')
+      && (needs.release-preflight.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.release-preflight.result == 'skipped'))
+      && (needs.plan-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.plan-cli-release.result == 'skipped'))
+      && (needs.build-cli-local-artifacts.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.build-cli-local-artifacts.result == 'skipped'))
+      && (needs.build-cli-global-artifacts.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.build-cli-global-artifacts.result == 'skipped'))
+      && (needs.verify-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.verify-cli-release.result == 'skipped'))
     permissions:
       contents: read
       packages: write
@@ -809,8 +821,8 @@ jobs:
       && needs.node-checks.result == 'success'
       && needs.publish-containers.result == 'success'
       && needs.plan-cli-release.result == 'success'
-      && (needs.build-cli-global-artifacts.result == 'skipped' || needs.build-cli-global-artifacts.result == 'success')
-      && (needs.build-cli-local-artifacts.result == 'skipped' || needs.build-cli-local-artifacts.result == 'success')
+      && needs.build-cli-local-artifacts.result == 'success'
+      && needs.build-cli-global-artifacts.result == 'success'
     # Job-level permissions replace the workflow's: contents to upload the
     # release, id-token and attestations to sign build provenance for the CLI
     # archives (keyless, no repository secret involved).
@@ -935,6 +947,7 @@ jobs:
           name: homebrew-formula
           path: apps/cli/artifacts/kb.rb
           if-no-files-found: error
+          overwrite: true
 
       # The GitHub Release body: the CHANGELOG.md section, then cargo-dist's
       # install and download tables.
@@ -957,6 +970,7 @@ jobs:
           name: release-notes
           path: ${{ runner.temp }}/notes.md
           if-no-files-found: error
+          overwrite: true
 
       # Signed SLSA build provenance for every CLI release asset (archives,
       # installers, CLI-only source.tar.gz, per-file checksums, sha256.sum,
@@ -1090,25 +1104,26 @@ jobs:
           echo "::error::Could not push Formula/kb.rb to FlyCockpit/homebrew-tap after 5 attempts."
           exit 1
 
-  # Dry-run counterpart of publish-cli-release: gathers the same artifacts,
-  # computes the release announcement and runs the same archive and checksum
-  # check, with a read-only token. `dist host` only writes local manifests; the
-  # attestation and `gh release create` exist only in publish-cli-release.
-  verify-cli-dry-run:
-    name: Verify CLI release artifacts (dry run)
+  # Read-only counterpart of publish-cli-release, on every run: gathers the
+  # same artifacts, computes the release announcement and runs the same
+  # archive, checksum, formula and release-notes checks with a read-only token.
+  # A release's build-containers waits for it, so a CLI release that would
+  # fail these checks publishes nothing at all. `dist host` only writes local
+  # manifests; the attestation and `gh release create` exist only in
+  # publish-cli-release, which repeats the checks and overwrites the same
+  # (identical) formula and notes artifacts.
+  verify-cli-release:
+    name: Verify CLI release artifacts
     needs:
       - validate
       - node-checks
-      - build-containers-dry-run
       - plan-cli-release
       - build-cli-local-artifacts
       - build-cli-global-artifacts
     if: >-
       !cancelled()
-      && inputs.dry_run
       && needs.validate.result == 'success'
       && needs.node-checks.result == 'success'
-      && needs.build-containers-dry-run.result == 'success'
       && needs.plan-cli-release.result == 'success'
       && needs.build-cli-local-artifacts.result == 'success'
       && needs.build-cli-global-artifacts.result == 'success'
@@ -1220,6 +1235,7 @@ jobs:
           name: homebrew-formula
           path: apps/cli/artifacts/kb.rb
           if-no-files-found: error
+          overwrite: true
 
       # The GitHub Release body: the CHANGELOG.md section, then cargo-dist's
       # install and download tables.
@@ -1242,13 +1258,14 @@ jobs:
           name: release-notes
           path: ${{ runner.temp }}/notes.md
           if-no-files-found: error
+          overwrite: true
 
   release-summary:
     name: Release summary
     needs:
       - validate
       - build-containers-dry-run
-      - verify-cli-dry-run
+      - verify-cli-release
       - publish-containers
       - publish-cli-release
       - publish-homebrew-formula
@@ -1263,7 +1280,7 @@ jobs:
         ||
         (inputs.dry_run
           && needs.build-containers-dry-run.result == 'success'
-          && (needs.verify-cli-dry-run.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.verify-cli-dry-run.result == 'skipped')))
+          && (needs.verify-cli-release.result == 'success' || (needs.validate.outputs.cli_present == 'false' && needs.verify-cli-release.result == 'skipped')))
       )
     runs-on: ubuntu-latest
     steps:

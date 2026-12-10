@@ -119,6 +119,18 @@ preflight gates, creates the GitHub Release for that tag, and uploads the CLI
 artifacts. Watch it in the repo's Actions tab; when it's green, the GitHub
 Release has all the artifacts.
 
+A release is all or nothing: no job that publishes anything (the container
+builds, which push image digests to GHCR, the container tags, the GitHub
+Release and the Homebrew formula) starts until every check and every CLI
+artifact build, all platforms included, has passed, and the "Verify CLI release
+artifacts" job has checked the archives, checksums, Homebrew formula and
+Release body that the release will publish. A published image serves
+`/install.sh` for its version's CLI, so no image ships before that CLI release
+can. If a CLI build fails or hangs, nothing is published; fix it and run the
+release again. `scripts/release/release-graph.test.mjs` (`pnpm
+deploy:test-unit`) checks this rule against the workflow's job graph; keep it
+passing when you add or change a job.
+
 ### Dry run
 
 Run the "Release" workflow from the default branch with the same version and
@@ -136,7 +148,7 @@ whether the run was a dry run. It can be repeated, including for a version that
 is already released.
 
 The dry run also writes the Release body and the Homebrew formula, checks them
-the same way, and shows both in the "Verify CLI release artifacts (dry run)"
+the same way, and shows both in the "Verify CLI release artifacts"
 job summary (and as the `release-notes` and `homebrew-formula` run artifacts).
 The `publish-homebrew-formula` job is skipped.
 

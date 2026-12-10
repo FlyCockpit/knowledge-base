@@ -126,11 +126,12 @@ describe("installer source and version", () => {
       );
     }
 
-    for (const name of ["build-containers-dry-run", "verify-cli-dry-run"]) {
-      expect(jobs.get(name), name).toMatch(
-        /^ {4}if: >-\n {6}!cancelled\(\)\n {6}&& inputs\.dry_run\n {6}&& /m,
-      );
-    }
+    expect(jobs.get("build-containers-dry-run")).toMatch(
+      /^ {4}if: >-\n {6}!cancelled\(\)\n {6}&& inputs\.dry_run\n {6}&& /m,
+    );
+    // The CLI verification runs on every run: a release's container builds
+    // wait for it (scripts/release/release-graph.test.mjs checks the graph).
+    expect(jobs.get("verify-cli-release")).not.toMatch(/inputs\.dry_run/);
     const preflight = readFileSync(
       join(repoRoot, ".github/workflows/release-preflight.yml"),
       "utf8",
@@ -149,8 +150,8 @@ describe("installer source and version", () => {
       /- name: Check CLI archives and checksums\n[\s\S]*?sha256sum --check --strict sha256\.sum\n/.exec(
         jobs.get(name) ?? "",
       )?.[0];
-    expect(archiveCheck("verify-cli-dry-run")).toBeDefined();
-    expect(archiveCheck("verify-cli-dry-run")).toBe(archiveCheck("publish-cli-release"));
+    expect(archiveCheck("verify-cli-release")).toBeDefined();
+    expect(archiveCheck("verify-cli-release")).toBe(archiveCheck("publish-cli-release"));
   });
 
   it("writes the Release body and Homebrew formula on every run, and publishes the formula last", () => {
@@ -171,7 +172,7 @@ describe("installer source and version", () => {
     expect(generated).toContain("ruby -c");
     expect(generated).toContain('cat "$RUNNER_TEMP/notes.md"\n');
     expect(generated).toContain('>> "$GITHUB_STEP_SUMMARY"');
-    expect(shared("verify-cli-dry-run")).toBe(generated);
+    expect(shared("verify-cli-release")).toBe(generated);
     // The release uses that body, attests all release assets and attaches them.
     const publish = jobs.get("publish-cli-release") ?? "";
     expect(publish).toContain('--notes-file "$RUNNER_TEMP/notes.md" apps/cli/artifacts/*');

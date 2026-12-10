@@ -121,7 +121,7 @@
     "db:test-unit": "node --test 'scripts/db/*.test.mjs' 'scripts/db/lib/*.test.mjs'",
     "deploy:check": "node scripts/deploy-check.mjs",
     "deploy:generate-admin": "node scripts/deploy-generate-admin.mjs",
-    "deploy:test-unit": "node --test scripts/deploy-check.test.mjs scripts/deploy-generate-admin.test.mjs scripts/build-commit.test.mjs scripts/docker-entrypoint.test.mjs scripts/image-smoke-resolve.test.mjs scripts/release/homebrew-formula.test.mjs scripts/release/release-notes.test.mjs",
+    "deploy:test-unit": "node --test scripts/deploy-check.test.mjs scripts/deploy-generate-admin.test.mjs scripts/build-commit.test.mjs scripts/docker-entrypoint.test.mjs scripts/image-smoke-resolve.test.mjs scripts/release/homebrew-formula.test.mjs scripts/release/release-notes.test.mjs scripts/release/release-graph.test.mjs",
     "test:scripts:affected": "node scripts/test-scripts-affected.ts",
     "backup:test-unit": "node --import tsx --test scripts/backup/*.test.mjs scripts/lib/kb-backup.test.mjs scripts/lib/kb-restore.test.mjs scripts/restore-archive.test.mjs scripts/lib/bounded-child.test.mjs scripts/cleanup-consumers.test.mjs scripts/lib/asset-storage-control.test.mjs",
     "backup:test": "node scripts/backup/test-backup-restore.mjs"
