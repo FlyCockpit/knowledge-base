@@ -19,6 +19,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -102,6 +103,8 @@ pub struct McpClient {
     credential: Credential,
     options: ClientOptions,
     next_id: AtomicU64,
+    /// N7: a connection binds its first successfully admitted catalog.
+    verified: OnceLock<Advertised>,
 }
 
 impl fmt::Debug for McpClient {
@@ -151,6 +154,7 @@ impl McpClient {
             credential,
             options,
             next_id: AtomicU64::new(1),
+            verified: OnceLock::new(),
         })
     }
 
@@ -191,14 +195,38 @@ impl McpClient {
     }
 
     /// Fail explicitly unless the server lists a non-empty subset of the
-    /// pinned catalog, in catalog order, with pinned schemas (inputs may only
-    /// narrow `kbId` with an `enum`). Returns what a forwarder advertises;
-    /// forwarders must call this before advertising anything.
+    /// pinned catalog, in catalog order, with exact inputs/semantics (inputs
+    /// may only narrow `kbId` with an `enum`) and compatible success data.
+    /// Binds the first admitted catalog for this client; forwarders must call
+    /// this before advertising or forwarding anything.
     pub async fn verify_catalog(&self, ctl: &CallControl) -> Result<Advertised, ClientError> {
-        ctl.run(self.exchange(Method::ToolsList, None, ctl, |result| {
-            protocol::verify_catalog(&result)
-        }))
+        ctl.run(async {
+            if let Some(verified) = self.verified.get() {
+                return Ok(verified.clone());
+            }
+            let advertised = self
+                .exchange(Method::ToolsList, None, ctl, |result| {
+                    protocol::verify_catalog(&result)
+                })
+                .await?;
+            // No await between final control check and publication. Concurrent
+            // verification always returns the winning bound catalog.
+            ctl.check()?;
+            let _ = self.verified.set(advertised);
+            self.verified
+                .get()
+                .cloned()
+                .ok_or(ClientError::IncompatibleCatalog)
+        })
         .await
+    }
+
+    fn verified_output(&self, name: ToolName) -> Result<Value, ClientError> {
+        self.verified
+            .get()
+            .and_then(|list| list.server_output(name))
+            .cloned()
+            .ok_or(ClientError::IncompatibleCatalog)
     }
 
     /// Agent forwarding only: schema-check a known tool and preserve the exact
@@ -211,12 +239,14 @@ impl McpClient {
         ctl: &CallControl,
     ) -> Result<Value, ClientError> {
         ctl.run(async {
+            // N7: fail closed before transport without a verified tool binding.
+            let server = self.verified_output(name)?;
             let arguments = ctl.cpu(move || Ok(name.check_input(arguments)?)).await?;
             self.exchange(
                 Method::ToolsCall(name),
                 Some(arguments),
                 ctl,
-                move |result| protocol::decode_forwarded_result(name, result),
+                move |result| protocol::decode_forwarded_result(name, result, &server),
             )
             .await
         })
@@ -235,6 +265,30 @@ impl McpClient {
                 .cpu(move || Ok(crate::encode_input::<T>(&input)?))
                 .await?;
             self.call_encoded::<T>(arguments, ctl).await
+        })
+        .await
+    }
+
+    /// Forwarding-internal typed call: validate the connection's schema,
+    /// remove only additional closed-object fields, then pinned typed decode.
+    pub async fn call_projected<T: Tool>(
+        &self,
+        input: &T::Input,
+        ctl: &CallControl,
+    ) -> Result<T::Output, ClientError> {
+        ctl.run(async {
+            let server = self.verified_output(T::NAME)?;
+            let input = input.clone();
+            let arguments = ctl
+                .cpu(move || Ok(crate::encode_input::<T>(&input)?))
+                .await?;
+            self.exchange(
+                Method::ToolsCall(T::NAME),
+                Some(arguments),
+                ctl,
+                move |result| protocol::decode_projected_result::<T>(result, &server),
+            )
+            .await
         })
         .await
     }

@@ -285,3 +285,88 @@ fn write_modes_intersect_per_server_and_refuse_with_details() {
     write_mode_refusal(&reply["result"], "dream");
     edits.close();
 }
+
+#[test]
+fn n6_raw_write_conflicts_are_ignored_after_read_only_or_dream_narrowing() {
+    for settings in [vec!["--read-only"], vec!["--write-mode", "dream"]] {
+        let tool = "knowledge_documents_create";
+        let a = Fake::full(&[KB_A]).with_addition(tool, "boolean");
+        let b = Fake::full(&[KB_B]).with_addition(tool, "integer");
+        let (a, b, dir) = pair(a, b);
+        cli(dir.path())
+            .args([
+                "config",
+                "add-server",
+                "b",
+                &b.origin,
+                "--allow-loopback-http",
+            ])
+            .args(&settings)
+            .assert()
+            .success();
+        let name = format!("a={}", a.origin);
+        let mut peer = Peer::start(
+            dir.path(),
+            &[
+                "mcp",
+                "--server",
+                &name,
+                "--server",
+                "b",
+                "--allow-loopback-http",
+            ],
+        );
+        let tools = peer.tools();
+        assert_eq!(
+            row(&tools, tool)["inputSchema"]["properties"]["server"]["enum"],
+            json!(["a"])
+        );
+        assert_eq!(
+            row(&tools, "knowledge_bases_list")["inputSchema"]["properties"]["server"]["enum"],
+            json!(["a", "b"])
+        );
+        peer.ok("knowledge_bases_list", json!({"server":"b"}));
+        let stderr = peer.close();
+        assert!(!stderr.contains("conflicting output additions"), "{stderr}");
+        assert_eq!(calls(&b).len(), 1);
+    }
+}
+
+#[test]
+fn n6_empty_mode_intersection_still_fails_with_a_conflicting_catalog() {
+    use kb_client::authoring::AuthoringMode;
+    let tool = "knowledge_search_all";
+    let (a, b, dir) = pair(
+        Fake::full(&[KB_A]).with_addition(tool, "boolean"),
+        Fake::full(&[KB_B]).with_addition(tool, "integer"),
+    );
+    let resource = McpResource::parse(&b.origin, TransportPolicy::AllowLoopbackHttp).unwrap();
+    CredentialStore::new(dir.path().join("data/credentials"))
+        .save_with_mode(
+            &resource,
+            &SecretToken::new(token("b")),
+            Some(AuthoringMode::Dream),
+        )
+        .unwrap();
+    let (a_name, b_name) = (format!("a={}", a.origin), format!("b={}", b.origin));
+    let failed = cli(dir.path())
+        .args([
+            "mcp",
+            "--server",
+            &a_name,
+            "--server",
+            &b_name,
+            "--allow-loopback-http",
+            "--write-mode",
+            "edit",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("server `b`"), "{stderr}");
+    assert!(stderr.contains("write mode"), "{stderr}");
+    assert!(failed.stdout.is_empty());
+    assert!(calls(&a).is_empty() && calls(&b).is_empty());
+}

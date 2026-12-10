@@ -126,6 +126,17 @@ impl Fake {
             search: None,
         }
     }
+    fn with_addition(mut self, tool: &str, kind: &str) -> Self {
+        let row = self
+            .tools
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == tool)
+            .unwrap();
+        row["outputSchema"]["properties"]["data"]["properties"]["extra"] = json!({"type":kind});
+        self
+    }
     fn searching(
         mut self,
         reply: impl Fn(&[&'static str], &Value) -> (u16, Value) + Send + Sync + 'static,
@@ -287,7 +298,23 @@ impl Peer {
             id: 0,
         };
         peer.send("server/discover", json!({}));
-        let ready = peer.replies.recv_timeout(Duration::from_secs(180));
+        // The child owner retains stdout until drainage. An exited CLI cannot
+        // signal channel EOF, so observe its status while awaiting readiness.
+        let until = Instant::now() + Duration::from_secs(180);
+        let ready = loop {
+            match peer.replies.recv_timeout(Duration::from_millis(100)) {
+                Ok(reply) => break Ok(reply),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("reply pipe closed"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if peer.child.try_wait().unwrap().is_some() {
+                        break Err("CLI exited before readiness");
+                    }
+                    if Instant::now() >= until {
+                        break Err("CLI readiness timed out");
+                    }
+                }
+            }
+        };
         assert!(
             ready.as_ref().is_ok_and(|r| r["result"].is_object()),
             "successful CLI readiness: {ready:?}; stderr: {}",
@@ -496,3 +523,4 @@ mod credentials;
 mod federated;
 mod routing;
 mod scope;
+mod startup;

@@ -376,7 +376,15 @@ fn changed_server_redirects_and_ambient_proxy_never_forward_a_token_to_b() {
 
 #[test]
 fn incompatible_catalog_fails_before_advertising_any_tools() {
-    for change in ["empty", "reordered", "input", "output", "unknown"] {
+    for change in [
+        "empty",
+        "reordered",
+        "input",
+        "output",
+        "unknown",
+        "output-type",
+        "annotation",
+    ] {
         let server = Server::new(move |_, wire, _| {
             if wire.contains("tools/list") {
                 let mut tools = catalog().unwrap();
@@ -385,6 +393,11 @@ fn incompatible_catalog_fails_before_advertising_any_tools() {
                     "reordered" => tools.as_array_mut().unwrap().reverse(),
                     "input" => tools[0]["inputSchema"] = json!({}),
                     "output" => tools[0]["outputSchema"] = json!({}),
+                    "output-type" => {
+                        tools[0]["outputSchema"]["properties"]["data"]["properties"]["nextCursor"] =
+                            json!({"type":"integer"})
+                    }
+                    "annotation" => tools[0]["annotations"]["openWorldHint"] = json!(true),
                     _ => tools[0]["name"] = json!("control/mint"),
                 }
                 rpc(wire, json!({"resultType":"complete","tools":tools}))
@@ -569,5 +582,72 @@ fn a_dream_only_login_narrows_one_server_and_refuses_edits_locally() {
     );
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
     assert_eq!(tool_calls(&scoped), 0);
+    peer.close();
+}
+
+#[test]
+fn i5_i8_additive_server_outputs_are_advertised_and_forwarded_unchanged() {
+    let mut tools = catalog().unwrap();
+    let row = tools
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["name"] == "knowledge_search")
+        .unwrap();
+    let data = &mut row["outputSchema"]["properties"]["data"];
+    data["properties"]["extra"] = json!({"type":"string","maxLength":64});
+    data["properties"]["freshness"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("future"));
+    let advertised = tools.clone();
+    let mut data = fixture()["tools"]["knowledge_search"]["validOutput"].clone();
+    data["extra"] = json!("added response field");
+    data["freshness"] = json!("future");
+    let envelope = json!({"schemaVersion":"kb/1","data":data});
+    // Whitespace in the text mirror must survive, along with warnings.
+    let expected = json!({"resultType":"complete","isError":false,"structuredContent":envelope,
+        "content":[{"type":"text","text":serde_json::to_string_pretty(&envelope).unwrap()},{"type":"text","text":"A warning.\n"}]});
+    let reply = expected.clone();
+    let server = Server::new(move |_, wire, _| {
+        let request: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+        match request["method"].as_str().unwrap() {
+            "tools/list" => rpc(wire, json!({"resultType":"complete","tools":tools})),
+            "tools/call" => {
+                let mut reply = reply.clone();
+                if request["params"]["arguments"]["query"] == "undeclared" {
+                    reply["structuredContent"]["data"]["undeclared"] = json!(true);
+                    reply["content"][0]["text"] = json!(reply["structuredContent"].to_string());
+                }
+                rpc(wire, reply)
+            }
+            _ => answer(wire),
+        }
+    });
+    let dir = support::canonical_tempdir();
+    save(dir.path(), &server.origin);
+    let mut peer = Peer::start(
+        dir.path(),
+        &["mcp", "--server", &server.origin, "--allow-loopback-http"],
+    );
+    assert_eq!(
+        peer.request("tools/list", json!({}))["result"]["tools"],
+        advertised
+    );
+    let args = fixture()["tools"]["knowledge_search"]["validInput"].clone();
+    let actual = peer.request(
+        "tools/call",
+        json!({"name":"knowledge_search","arguments":args}),
+    )["result"]
+        .clone();
+    assert_eq!(
+        serde_json::to_vec(&actual).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    let mut args = args;
+    args["query"] = json!("undeclared");
+    let refused = peer.call("knowledge_search", args);
+    assert!(refused.get("error").is_some(), "{refused}");
+    assert!(refused.get("data").is_none());
     peer.close();
 }

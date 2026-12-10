@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::KbError;
 use crate::mcp::catalog::{self, Advertised};
+use crate::mcp::compat;
 use crate::mcp::origin::OriginError;
 use crate::tools::{Tool, ToolName};
 
@@ -44,7 +45,7 @@ pub enum ClientError {
     /// The server does not speak MCP 2026-07-28 stateless JSON (legacy
     /// handshake, SSE, sessions, or a different revision).
     UnsupportedProfile,
-    /// The remote catalog is not exactly the pinned kb/1 data plane.
+    /// The remote catalog is incompatible with the pinned kb/1 data plane.
     IncompatibleCatalog,
     /// JSON-RPC error code from the server (its message is discarded).
     Rpc {
@@ -360,15 +361,52 @@ pub(crate) fn decode_tool_result<T: Tool>(
     crate::decode_envelope::<T>(structured.clone()).map_err(ClientError::Kb)
 }
 
-/// A forwarding adapter validates through the same typed contract, but keeps
-/// the original envelope/content rather than re-serializing citations or secrets.
+/// I5/N1/N9: validate against this connection's bound schema and preserve
+/// the original result. Exact-pinned successes also keep the typed check.
 pub(crate) fn decode_forwarded_result(
     name: ToolName,
     result: Map<String, Value>,
+    server: &Value,
+) -> Result<Value, ClientError> {
+    let pinned = catalog::output_envelope(name).map_err(|_| ClientError::IncompatibleCatalog)?;
+    decode_forwarded_with_pinned(name, result, server, &pinned)
+}
+fn decode_forwarded_with_pinned(
+    name: ToolName,
+    result: Map<String, Value>,
+    server: &Value,
+    pinned: &Value,
 ) -> Result<Value, ClientError> {
     let structured = validated_result(&result)?;
-    name.check_envelope(structured.clone())?;
+    if structured.get("error").is_some() {
+        // N1: typed error decoding also enforces version, two members, error only.
+        name.check_envelope(structured.clone())?;
+    } else {
+        if !crate::schema::conforms(server, structured) {
+            return Err(ClientError::MalformedResponse);
+        }
+        // N9/R1-f: defence in depth for pinned-conforming successes;
+        // the server-schema check above is the forwarding boundary.
+        if crate::schema::conforms(pinned, structured) {
+            name.check_envelope(structured.clone())?;
+        }
+    }
     Ok(Value::Object(result))
+}
+
+/// I6/N7: internal consumers get only projected, pinned-typed data.
+pub(crate) fn decode_projected_result<T: Tool>(
+    result: Map<String, Value>,
+    server: &Value,
+) -> Result<T::Output, ClientError> {
+    let result = decode_forwarded_result(T::NAME, result, server)?;
+    let mut structured = result["structuredContent"].clone();
+    if let Some(data) = structured.get_mut("data") {
+        let (_, pinned) = crate::schema::tool_schemas(T::NAME.as_str())
+            .map_err(|_| ClientError::IncompatibleCatalog)?;
+        *data = compat::project(pinned, data);
+    }
+    crate::decode_envelope::<T>(structured).map_err(ClientError::Kb)
 }
 
 fn validated_result(result: &Map<String, Value>) -> Result<&Value, ClientError> {
@@ -413,14 +451,24 @@ fn validated_result(result: &Map<String, Value>) -> Result<&Value, ClientError> 
     Ok(structured)
 }
 
-/// The one accepted shape of a server's tool list: a non-empty subset of the
-/// pinned catalog in catalog order, each input schema identical to the pinned
-/// advertised one (`advertised.json`) except for an optional added `enum` on
-/// `kbId`/`source.kbId`, and each
-/// output schema identical. The full catalog is the all-groups case. Returns
-/// the rows to advertise: the server's (possibly narrowed) input schema and
-/// description with the pinned output envelope and catalog annotations.
+/// I1–I4: catalog subset/order and inputs/semantics stay pinned; only
+/// success data may evolve under the compatibility rules.
 pub(crate) fn verify_catalog(result: &Map<String, Value>) -> Result<Advertised, ClientError> {
+    verify_catalog_with(result, |name| {
+        let input = crate::schema::advertised_input(name.as_str())?;
+        let (_, data) = crate::schema::tool_schemas(name.as_str())?;
+        Ok((input.clone(), data.clone()))
+    })
+}
+// I8: historical pinned schemas exercise the same production admission path.
+fn verify_catalog_with(
+    result: &Map<String, Value>,
+    pinned_source: impl Fn(ToolName) -> Result<(Value, Value), crate::schema::SchemaViolation>,
+) -> Result<Advertised, ClientError> {
+    // I3/N5: budget schema additions below; descriptions and the existing
+    // KB-ID narrowing retain their original admission rules. Transport
+    // independently caps the complete HTTP response at 8 MiB.
+    let mut additions = 0;
     let names = decode_tools_list(result).map_err(|_| ClientError::IncompatibleCatalog)?;
     if names.is_empty() {
         return Err(ClientError::IncompatibleCatalog);
@@ -439,14 +487,46 @@ pub(crate) fn verify_catalog(result: &Map<String, Value>) -> Result<Advertised, 
             return Err(ClientError::IncompatibleCatalog);
         }
         last = Some(position);
-        let pinned = crate::schema::advertised_input(name.as_str())
-            .map_err(|_| ClientError::IncompatibleCatalog)?;
-        let envelope =
+        let (pinned, data) = pinned_source(name).map_err(|_| ClientError::IncompatibleCatalog)?;
+        let mut envelope =
             catalog::output_envelope(name).map_err(|_| ClientError::IncompatibleCatalog)?;
+        envelope["properties"]["data"] = data;
         let input = tool
             .get("inputSchema")
             .ok_or(ClientError::IncompatibleCatalog)?;
-        if !narrowed_input_matches(pinned, input) || tool.get("outputSchema") != Some(&envelope) {
+        let server = tool
+            .get("outputSchema")
+            .ok_or(ClientError::IncompatibleCatalog)?;
+        // I2: the existing input check is deliberately unchanged.
+        if !narrowed_input_matches(&pinned, input) {
+            return Err(ClientError::IncompatibleCatalog);
+        }
+        verify_outer_envelope(&envelope, server)?;
+        additions += compat::addition_bytes(
+            &envelope["properties"]["data"],
+            &server["properties"]["data"],
+        )
+        .map_err(|_| ClientError::IncompatibleCatalog)?;
+        if additions > compat::CATALOG_ADDITION_BYTES {
+            return Err(ClientError::IncompatibleCatalog);
+        }
+        // I4: descriptions remain server text, but row semantics are exact.
+        if !tool.as_object().is_some_and(|row| {
+            row.keys().all(|key| {
+                [
+                    "name",
+                    "description",
+                    "inputSchema",
+                    "outputSchema",
+                    "annotations",
+                ]
+                .contains(&key.as_str())
+            })
+        }) {
+            return Err(ClientError::IncompatibleCatalog);
+        }
+        let annotations = json!({"readOnlyHint":name.read_only(),"destructiveHint":!name.read_only(),"openWorldHint":false});
+        if tool.get("annotations") != Some(&annotations) {
             return Err(ClientError::IncompatibleCatalog);
         }
         let local;
@@ -462,11 +542,26 @@ pub(crate) fn verify_catalog(result: &Map<String, Value>) -> Result<Advertised, 
             }
             Some(_) => return Err(ClientError::IncompatibleCatalog),
         };
-        let row = catalog::tool_row(name, description, input)
+        let mut row = catalog::tool_row(name, description, input)
             .map_err(|_| ClientError::IncompatibleCatalog)?;
+        // I7: preserve the verified server envelope, including pinned-equal bytes.
+        row["outputSchema"] = server.clone();
         rows.push((name, row));
     }
     Ok(Advertised::from_rows(rows))
+}
+
+/// N1: no compatibility relaxation outside /properties/data.
+fn verify_outer_envelope(pinned: &Value, server: &Value) -> Result<(), ClientError> {
+    let mut candidate = server.clone();
+    let data = candidate
+        .pointer_mut("/properties/data")
+        .ok_or(ClientError::IncompatibleCatalog)?;
+    *data = pinned["properties"]["data"].clone();
+    if candidate != *pinned {
+        return Err(ClientError::IncompatibleCatalog);
+    }
+    Ok(())
 }
 
 /// Where a server may narrow a pinned input schema with a KB-ID `enum`.
@@ -685,5 +780,427 @@ mod tests {
                 Advertised::local().unwrap().tools()
             );
         }
+    }
+    fn list(tools: Value) -> Map<String, Value> {
+        json!({"resultType":"complete","tools":tools})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+    fn source(name: ToolName, old: bool) -> Result<(Value, Value), crate::schema::SchemaViolation> {
+        let input = crate::schema::advertised_input(name.as_str())?.clone();
+        let mut data = crate::schema::tool_schemas(name.as_str())?.1.clone();
+        if old {
+            old_schema(&mut data);
+        }
+        Ok((input, data))
+    }
+    // I8: derive precisely the 1.1.1 success schemas from the current artifact.
+    fn old_schema(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                if let Some(props) = object.get_mut("properties").and_then(Value::as_object_mut) {
+                    props.remove("errorMessage");
+                }
+                if let Some(values) = object.get_mut("enum").and_then(Value::as_array_mut) {
+                    values.retain(|v| v != "SEMANTIC_INDEX_FAILED");
+                }
+                for child in object.values_mut() {
+                    old_schema(child);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    old_schema(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    #[test]
+    fn i1_compat_matrix_refuses_unknown_duplicate_out_of_order_and_empty_tools() {
+        let full = catalog::catalog().unwrap();
+        assert!(verify_catalog(&list(full.clone())).is_ok());
+        for kind in ["unknown", "duplicate", "order", "empty"] {
+            let mut tools = full.clone();
+            match kind {
+                "unknown" => tools[0]["name"] = json!("removed_tool"),
+                "duplicate" => {
+                    let first = tools[0].clone();
+                    tools.as_array_mut().unwrap().push(first);
+                }
+                "order" => tools.as_array_mut().unwrap().reverse(),
+                _ => tools = json!([]),
+            }
+            assert_eq!(
+                verify_catalog(&list(tools)),
+                Err(ClientError::IncompatibleCatalog),
+                "{kind}"
+            );
+        }
+    }
+    #[test]
+    fn i2_input_changes_are_refused() {
+        let full = catalog::catalog().unwrap();
+        let at = full
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["name"] == "knowledge_search")
+            .unwrap();
+        for kind in ["new", "remove", "bound", "type", "enum", "required"] {
+            let mut tools = full.clone();
+            let input = &mut tools[at]["inputSchema"];
+            match kind {
+                "new" => input["properties"]["extra"] = json!({"type":"boolean"}),
+                "remove" => {
+                    input["properties"].as_object_mut().unwrap().remove("query");
+                }
+                "bound" => input["properties"]["query"]["maxLength"] = json!(1),
+                "type" => input["properties"]["query"]["type"] = json!("number"),
+                "enum" => input["properties"]["mode"] = json!({"type":"string","enum":["lexical"]}),
+                _ => input["required"] = json!([]),
+            }
+            assert_eq!(
+                verify_catalog(&list(tools)),
+                Err(ClientError::IncompatibleCatalog),
+                "{kind}"
+            );
+        }
+        // Tighten an EXISTING enum (not the special added KB-ID narrowing).
+        let (mut input, data) = source(ToolName::KnowledgeBasesList, false).unwrap();
+        input["properties"]["mode"] = json!({"type":"string","enum":["a","b"]});
+        let mut tools = json!([full[0].clone()]);
+        tools[0]["inputSchema"] = input.clone();
+        tools[0]["inputSchema"]["properties"]["mode"]["enum"] = json!(["a"]);
+        assert!(verify_catalog_with(&list(tools), |_| Ok((input.clone(), data.clone()))).is_err());
+    }
+    #[test]
+    fn i4_annotation_changes_are_refused() {
+        for kind in ["changed", "missing", "extra", "unknown_row_key"] {
+            let mut tools = catalog::catalog().unwrap();
+            match kind {
+                "changed" => tools[0]["annotations"]["readOnlyHint"] = json!(false),
+                "missing" => {
+                    tools[0].as_object_mut().unwrap().remove("annotations");
+                }
+                "extra" => tools[0]["annotations"]["newHint"] = json!(true),
+                _ => tools[0]["title"] = json!("unknown"),
+            }
+            assert_eq!(
+                verify_catalog(&list(tools)),
+                Err(ClientError::IncompatibleCatalog),
+                "{kind}"
+            );
+        }
+    }
+    #[test]
+    fn n1_outer_envelope_change_is_refused() {
+        let full = catalog::catalog().unwrap();
+        assert!(verify_catalog(&list(full.clone())).is_ok());
+        for kind in ["version", "required", "open", "extra"] {
+            let mut tools = full.clone();
+            let envelope = &mut tools[0]["outputSchema"];
+            match kind {
+                "version" => envelope["properties"]["schemaVersion"]["const"] = json!("kb/2"),
+                "required" => envelope["required"] = json!(["data"]),
+                "open" => envelope["additionalProperties"] = json!(true),
+                _ => envelope["properties"]["extra"] = json!({"type":"boolean"}),
+            }
+            assert!(verify_catalog(&list(tools)).is_err(), "{kind}");
+        }
+    }
+    fn matrix(old_cli: bool) {
+        let mut tools = catalog::catalog().unwrap();
+        if !old_cli {
+            for row in tools.as_array_mut().unwrap() {
+                old_schema(&mut row["outputSchema"]["properties"]["data"]);
+            }
+        }
+        let verified =
+            verify_catalog_with(&list(tools.clone()), |name| source(name, old_cli)).unwrap();
+        assert_eq!(verified.tools(), tools);
+        let corpus: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../packages/api/src/lib/kb/protocol/fixtures.json"
+        )))
+        .unwrap();
+        for (name, label) in [
+            (ToolName::KnowledgeIndexStatus, "failed-with-explanation"),
+            (ToolName::KnowledgeSearch, "semantic-index-failed"),
+        ] {
+            let row = &corpus["tools"][name.as_str()];
+            let data = if old_cli {
+                row["validOutputVariants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["label"] == label)
+                    .unwrap()["value"]
+                    .clone()
+            } else {
+                row["validOutput"].clone()
+            };
+            let envelope = json!({"schemaVersion":"kb/1","data":data});
+            let result = result(envelope, false);
+            let mut pinned = catalog::output_envelope(name).unwrap();
+            pinned["properties"]["data"] = source(name, old_cli).unwrap().1;
+            let actual = decode_forwarded_with_pinned(
+                name,
+                result.clone(),
+                verified.server_output(name).unwrap(),
+                &pinned,
+            )
+            .unwrap();
+            assert_eq!(actual, Value::Object(result));
+        }
+        for forbidden in ["type", "required", "input"] {
+            let mut bad = tools.clone();
+            match forbidden {
+                "type" => {
+                    bad[0]["outputSchema"]["properties"]["data"]["properties"]["nextCursor"] =
+                        json!({"type":"integer"})
+                }
+                "required" => {
+                    bad[0]["outputSchema"]["properties"]["data"]["properties"]["extra"] =
+                        json!({"type":"boolean"});
+                    bad[0]["outputSchema"]["properties"]["data"]["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("extra"));
+                }
+                _ => bad[0]["inputSchema"]["properties"]["extra"] = json!({"type":"boolean"}),
+            }
+            assert!(
+                verify_catalog_with(&list(bad), |name| source(name, old_cli)).is_err(),
+                "{forbidden}"
+            );
+        }
+    }
+    #[test]
+    fn compat_matrix_old_cli_new_server() {
+        matrix(true);
+    }
+    #[test]
+    fn compat_matrix_new_cli_old_server() {
+        matrix(false);
+    }
+
+    #[test]
+    fn i5_n1_results_use_server_schema_and_exact_error_framing() {
+        let name = ToolName::KnowledgeBasesList;
+        let mut server = catalog::output_envelope(name).unwrap();
+        server["properties"]["data"]["properties"]["extra"] = json!({"type":"boolean"});
+        let mut data = page();
+        data["extra"] = json!(true);
+        let ok = result(json!({"schemaVersion":"kb/1","data":data}), false);
+        assert_eq!(
+            decode_forwarded_result(name, ok.clone(), &server).unwrap(),
+            Value::Object(ok)
+        );
+        data["undeclared"] = json!(true);
+        assert!(
+            decode_forwarded_result(
+                name,
+                result(json!({"schemaVersion":"kb/1","data":data}), false),
+                &server
+            )
+            .is_err()
+        );
+        let error = json!({"schemaVersion":"kb/1","error":{"code":"NOT_FOUND","message":"Not found","retryable":false,"details":{}}});
+        assert!(decode_forwarded_result(name, result(error.clone(), true), &server).is_ok());
+        for kind in ["version", "extra", "data", "new_error"] {
+            let mut bad = error.clone();
+            match kind {
+                "version" => bad["schemaVersion"] = json!("kb/2"),
+                "extra" => bad["extra"] = json!(true),
+                "data" => bad["data"] = page(),
+                _ => bad["error"]["code"] = json!("FUTURE_ERROR"),
+            }
+            assert!(
+                decode_forwarded_result(name, result(bad, true), &server).is_err(),
+                "{kind}"
+            );
+        }
+        let exact = result(json!({"schemaVersion":"kb/1","data":page()}), false);
+        assert!(decode_forwarded_result(name, exact, &server).is_ok());
+    }
+    #[test]
+    fn n5_catalog_addition_budget_is_cumulative() {
+        for mixed in [false, true] {
+            for total in [
+                compat::CATALOG_ADDITION_BYTES - 1,
+                compat::CATALOG_ADDITION_BYTES,
+                compat::CATALOG_ADDITION_BYTES + 1,
+            ] {
+                let mut tools = catalog::catalog().unwrap();
+                tools.as_array_mut().unwrap().retain(|row| {
+                    let pinned = &row["outputSchema"]["properties"]["data"];
+                    let mut probe = pinned.clone();
+                    compat::extend_enum(&mut probe, 7)
+                        && compat::output_compatible(pinned, &probe).is_ok()
+                });
+                assert!(tools.as_array().unwrap().len() >= 9);
+                for row in tools.as_array_mut().unwrap() {
+                    row["description"] = json!("");
+                }
+                let mut charged = 0;
+                for (i, row) in tools.as_array_mut().unwrap().iter_mut().take(9).enumerate() {
+                    let data = &mut row["outputSchema"]["properties"]["data"];
+                    let pinned = data.clone();
+                    let budget = if i < 8 {
+                        compat::TOOL_ADDITION_BYTES - 1
+                    } else {
+                        total - 8 * (compat::TOOL_ADDITION_BYTES - 1)
+                    };
+                    let property_charge = if mixed && i < 8 {
+                        data["properties"]["extra"] = json!({"type":"boolean"});
+                        serde_json::to_vec(&json!({"extra":{"type":"boolean"}}))
+                            .unwrap()
+                            .len()
+                            + 1
+                    } else {
+                        0
+                    };
+                    assert!(compat::extend_enum(data, budget - property_charge));
+                    // Every tool independently passes; only the cumulative boundary differs.
+                    assert_eq!(compat::addition_bytes(&pinned, data).unwrap(), budget);
+                    charged += budget;
+                }
+                assert_eq!(charged, total);
+                let wire = list(tools);
+                assert_eq!(
+                    verify_catalog(&wire).is_ok(),
+                    total <= compat::CATALOG_ADDITION_BYTES,
+                    "{mixed}: {total}"
+                );
+                // Older servers lacking large optional pinned fields get no
+                // credit against their catalog's counted additions either.
+                assert_eq!(
+                    verify_catalog_with(&wire, |name| {
+                        let input = crate::schema::advertised_input(name.as_str())?.clone();
+                        let (_, pinned) = crate::schema::tool_schemas(name.as_str())?;
+                        let mut pinned = pinned.clone();
+                        pinned["properties"]["removedOptional"] =
+                            json!({"type":"string","description":"x".repeat(9000)});
+                        Ok((input, pinned))
+                    })
+                    .is_ok(),
+                    total <= compat::CATALOG_ADDITION_BYTES
+                );
+            }
+        }
+    }
+    #[test]
+    fn r1b_added_integer_bounds_are_enforced_before_forward_or_projection() {
+        let name = ToolName::KnowledgeBasesList;
+        for (key, bound, inside, outside) in [
+            (
+                "minimum",
+                9_007_199_254_740_991_i64,
+                9_007_199_254_740_991_i64,
+                9_007_199_254_740_990_i64,
+            ),
+            (
+                "maximum",
+                -9_007_199_254_740_991,
+                -9_007_199_254_740_991,
+                -9_007_199_254_740_990,
+            ),
+        ] {
+            let mut server = catalog::output_envelope(name).unwrap();
+            let pinned = server["properties"]["data"].clone();
+            server["properties"]["data"]["properties"]["extra"] =
+                json!({"type":"integer",key:bound});
+            assert!(compat::output_compatible(&pinned, &server["properties"]["data"]).is_ok());
+            for (value, ok) in [(inside, true), (outside, false)] {
+                let mut data = page();
+                data["extra"] = json!(value);
+                let reply = result(json!({"schemaVersion":"kb/1","data":data}), false);
+                assert_eq!(
+                    decode_forwarded_result(name, reply.clone(), &server).is_ok(),
+                    ok
+                );
+                assert_eq!(
+                    decode_projected_result::<crate::tools::BasesList>(reply, &server).is_ok(),
+                    ok
+                );
+            }
+        }
+    }
+    #[test]
+    fn n6_sixteen_verified_servers_join_large_disjoint_enums() {
+        let mut lists = Vec::new();
+        for server in 0..16 {
+            let mut tools = catalog::catalog().unwrap();
+            tools
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["name"] == "knowledge_search_all");
+            let row = &mut tools[0];
+            row["description"] = json!("");
+            let values = row["outputSchema"]["properties"]["data"]["properties"]["knowledgeBases"]
+                ["items"]["properties"]["status"]["enum"]
+                .as_array_mut()
+                .unwrap();
+            values.extend((0..1000).map(|n| json!(format!("{server:x}{n:03x}"))));
+            lists.push((format!("s{server}"), verify_catalog(&list(tools)).unwrap()));
+        }
+        let parts: Vec<_> = lists
+            .iter()
+            .map(|(label, list)| (label.as_str(), list))
+            .collect();
+        let (joined, conflicts) = Advertised::union_with_conflicts(&parts).unwrap();
+        assert!(conflicts.is_empty());
+        let tools = joined.tools();
+        let values = &tools[0]["outputSchema"]["properties"]["data"]["properties"]["knowledgeBases"]
+            ["items"]["properties"]["status"]["enum"];
+        let pinned = catalog::output_envelope(ToolName::KnowledgeSearchAll).unwrap();
+        let original = pinned["properties"]["data"]["properties"]["knowledgeBases"]["items"]["properties"]["status"]["enum"].as_array().unwrap().len();
+        assert_eq!(values.as_array().unwrap().len(), original + 16000);
+        assert_eq!(
+            tools[0]["inputSchema"]["properties"]["server"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+    }
+    #[test]
+    fn n7_verified_outputs_survive_retain_hide_narrow_and_instructions() {
+        let name = ToolName::KnowledgeSearch;
+        let scoped = Advertised::scoped(
+            ToolScope::new(&[], false, Some(&[kb(A)])),
+            &LiveAuthority::owner(Some(vec![A.into()])),
+        )
+        .unwrap();
+        let mut tools = scoped.tools();
+        let row = tools
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == name.as_str())
+            .unwrap();
+        row["outputSchema"]["properties"]["data"]["properties"]["extra"] =
+            json!({"type":"boolean"});
+        let expected = row["outputSchema"].clone();
+        let verified = verify_catalog(&list(tools)).unwrap();
+        assert_eq!(verified.server_output(name), Some(&expected));
+        for list in [
+            verified.clone().retain(|_| false),
+            verified
+                .hide(|_| false)
+                .with_instructions(Some("notes".into())),
+        ] {
+            assert_eq!(list.server_output(name), Some(&expected));
+            assert!(list.tools().as_array().unwrap().is_empty());
+        }
+    }
+    #[test]
+    fn i2_i4_description_size_is_not_charged_to_schema_additions() {
+        let mut tools = catalog::catalog().unwrap();
+        tools[0]["description"] = json!("x".repeat(compat::CATALOG_ADDITION_BYTES + 1));
+        let verified = verify_catalog(&list(tools.clone())).unwrap();
+        assert_eq!(verified.tools(), tools);
     }
 }

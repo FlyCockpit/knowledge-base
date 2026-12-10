@@ -167,8 +167,11 @@ only on each command, or for one server once remembered by
 rejected as appropriate. Opt into a proxy only via config `proxy`, without URL
 credentials. Remote startup verifies the server's tool list before advertising
 it: a non-empty subset of the pinned catalog, in catalog order, with the pinned
-advertised schemas except an optional `kbId` enum (a server and `kb` of
-different releases may not match). The agent sees exactly that list and the
+advertised inputs except an optional `kbId` enum, and unchanged tool behaviour.
+Response schemas may add bounded optional fields and enum values, or lack those
+additions on an older server; existing field types and bounds stay exact.
+`kb mcp --server` therefore works across these additive server releases without
+upgrading both together. Input or behaviour changes are still refused. The agent sees exactly that list and the
 server's instructions; other tools are refused locally. `--read-only` lists
 only read tools (write tools are neither advertised nor callable). `--tools <group|preset,...>` narrows the
 server's list the same way, on top of the server grant, and checks each call's
@@ -215,8 +218,9 @@ servers.
 
 - **Addressing.** The pair `(server, kbId)` identifies a knowledge base. A kbId
   that one server has shown (its `kbId` enum, a KB list/get/create/update
-  result, or a row other than `not_found` in a `knowledge_search_all` call
-  that named that server) and the named server has not is refused locally
+  result, or a row with a known positive/status value (`ok`, `lexical_only`,
+  `rebuilding`, `unavailable`, `rate_limited`, or `deadline`) in a
+  `knowledge_search_all` call that named that server) and the named server has not is refused locally
   (`FORBIDDEN`), so one
   server's KB, path or sealed ciphertext request never reaches another. This
   holds for every element of `knowledge_search_all`'s `kbIds` when the call
@@ -252,8 +256,10 @@ servers.
   that server's 3 in-flight slots: a server already at 3 is `busy` and gets
   no call. Every server call is joined before the reply.
 
-  Replies are untrusted. Only one that validates against the pinned
-  `knowledge_search_all` output schema is used; the CLI then drops rows for
+  Replies are untrusted. Each must validate against that server's verified
+  response schema. For merging, the CLI drops additional fields from closed
+  objects and decodes the pinned types; an unknown enum value makes that
+  server unavailable. The CLI then drops rows for
   bases that server was not sent (when `kbIds` were given), hits of a base the
   same reply does not mark `ok` or `lexical_only`, and hits past the per-base
   limit, renumbers each base's ranks, and stamps every hit, base row and
@@ -293,15 +299,29 @@ servers.
 - **Instructions.** One text: the server list and these rules, notices for
   servers left out, then each server's own instructions quoted line by line
   (`> `; every CR, CRLF and Unicode line separator becomes a quoted line break),
-  at most 4 KiB per server and 16 KiB in all.
-- **Startup.** All servers are verified at once (10 s in all, including
-  reading each stored credential). A server with no
-  stored credential, unreachable, or with an incompatible catalog is reported on
+  at most 4 KiB per server and 16 KiB in all, including the preamble and every
+  local notice. Conflict exclusions have one quoted summary per server naming
+  its label, shown origin and excluded tool count; each tool's `server` enum
+  and stderr name the exact exclusions. Notices that do not fit collapse into
+  one final “… N more notices omitted (see the kb mcp log on stderr)” line;
+  upstream blocks receive the remaining budget.
+- **Startup.** All servers are verified at once under a 10 s discovery cutoff,
+  including reading each stored credential. A server with no stored credential,
+  unreachable, or with an incompatible catalog is reported on
   stderr and in the instructions and left out for the session; the shape stays
   multi-server. If none verifies, `kb mcp` fails with the first one's error;
   this holds for the search across servers too: a server left out at startup
   is not retried during the session, so a session with no usable server would
-  have nothing to search.
+  have nothing to search. A stalled discovery, tool listing or credential
+  load is left out at that cutoff. Verified survivors proceed to bounded pure
+  catalog assembly on a blocking thread, independently of the expired discovery
+  deadline; cancellation still stops startup and late work cannot publish.
+  After read-only, tool and write-mode narrowing, output schemas are joined once
+  per tool in configured server order. A
+  conflicting addition excludes only the later server's route for that tool
+  (and its fan-out for `knowledge_search_all`); its other tools remain usable.
+  Stderr names every excluded server/tool pair; instructions summarize each
+  affected server. An empty write-mode intersection remains a startup error.
 - **Failures.** A server that drops fails only its own calls
   (`STORAGE_UNAVAILABLE`); a lost mutation reply is an unknown outcome on that
   server only (retry there with the same idempotency key). Each server has at

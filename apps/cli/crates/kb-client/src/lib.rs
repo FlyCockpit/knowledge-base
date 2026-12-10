@@ -10,6 +10,7 @@
 //! * [`mcp`] — the MCP transports: [`mcp::stdio`] (the bounded newline server)
 //!   and [`mcp::client`] (the origin-bound [`McpClient`]) over
 //!   [`mcp::protocol`] (the explicit MCP 2026-07-28 stateless HTTP profile),
+//!   [`mcp::compat`] (bounded output admission, join and pinned projection),
 //!   [`mcp::catalog`] (what a session advertises), [`mcp::scope`] (a local
 //!   session's tool groups, read-only flag, write mode and KB selection, with
 //!   the server's discovery and authorization rules) and [`mcp::origin`]
@@ -46,6 +47,7 @@ pub mod types;
 pub mod mcp {
     pub mod catalog;
     pub mod client;
+    pub mod compat;
     pub mod origin;
     pub mod protocol;
     pub mod scope;

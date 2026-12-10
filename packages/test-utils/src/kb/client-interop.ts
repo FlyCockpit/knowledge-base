@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
 import { createServer as createHttpsServer, type ServerOptions } from "node:https";
 import advertised from "@knowledge-base/api/lib/kb/protocol/advertised.json" with { type: "json" };
-import { KB_TOOL_NAMES } from "@knowledge-base/api/lib/kb/protocol/catalog";
+import { KB_TOOL_CATALOG, KB_TOOL_NAMES } from "@knowledge-base/api/lib/kb/protocol/catalog";
 import {
   buildKbErrorCallToolResult,
   buildKbSuccessCallToolResult,
@@ -111,6 +111,14 @@ export async function startClientInteropFixture(
                     schemaVersion: { const: "kb/1" },
                     data: protocol.tools[name].output,
                   },
+                },
+                // As the server lists them (apps/server/src/mcp/discovery.ts):
+                // the CLI forwarder refuses a row whose hints differ from its
+                // pinned catalog.
+                annotations: {
+                  readOnlyHint: KB_TOOL_CATALOG[name].readOnly,
+                  destructiveHint: !KB_TOOL_CATALOG[name].readOnly,
+                  openWorldHint: false,
                 },
               }
             : {}),

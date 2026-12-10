@@ -483,7 +483,7 @@ const KNOWN_KEYWORDS: &[&str] = &[
     "x-kb-utf8-max-bytes",
 ];
 
-fn audit_schema(schema: &Value) -> Result<(), SchemaViolation> {
+pub(crate) fn audit_schema(schema: &Value) -> Result<(), SchemaViolation> {
     let object = match schema {
         Value::Bool(_) => return Ok(()),
         Value::Object(object) => object,

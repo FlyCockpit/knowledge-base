@@ -620,3 +620,218 @@ fn search_is_listed_and_reports_statuses_when_no_server_at_startup_lists_it() {
     assert!(calls(&servers[0]).is_empty());
     peer.close();
 }
+
+#[test]
+fn i5_i6_n6_n7_extended_server_joins_routes_and_projects_for_federation() {
+    let extended_reply = |kbs: &[&'static str], args: &Value| {
+        let (status, result) = searched(kbs, args);
+        let mut envelope = result["structuredContent"].clone();
+        envelope["data"]["extra"] = json!(true);
+        if args["query"] == "future" {
+            envelope["data"]["knowledgeBases"][0]["status"] = json!("future");
+        }
+        (status, tool_result(envelope))
+    };
+    let mut extended = Fake::full(&[KB_A]).searching(extended_reply);
+    let schema_row = extended
+        .tools
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["name"] == "knowledge_search_all")
+        .unwrap();
+    let data = &mut schema_row["outputSchema"]["properties"]["data"];
+    data["properties"]["extra"] = json!({"type":"boolean"});
+    data["properties"]["knowledgeBases"]["items"]["properties"]["status"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("future"));
+    let extended_schema = data.clone();
+    let plain = Fake::full(&[KB_B]).searching(|kbs, args| {
+        let (status, result) = searched(kbs, args);
+        if args["query"] == "undeclared" {
+            let mut envelope = result["structuredContent"].clone();
+            envelope["data"]["extra"] = json!(true);
+            (status, tool_result(envelope))
+        } else {
+            (status, result)
+        }
+    });
+    let (servers, dir) = serve_all(vec![extended, plain]);
+    let mut peer = start_all(dir.path(), &[&servers[0].origin, &servers[1].origin]);
+    let tools = peer.tools();
+    let all = row(&tools, "knowledge_search_all");
+    assert_eq!(
+        all["outputSchema"]["properties"]["data"]["anyOf"][0],
+        extended_schema
+    );
+    assert_eq!(
+        all["outputSchema"]["properties"]["data"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let own = peer.call(
+        "knowledge_search_all",
+        json!({"server":"a","query":"future"}),
+    );
+    assert_eq!(own["structuredContent"]["data"]["extra"], true);
+    assert_eq!(
+        own["structuredContent"]["data"]["knowledgeBases"][0]["status"],
+        "future"
+    );
+    assert!(kb_client::schema::conforms(
+        &all["outputSchema"],
+        &own["structuredContent"]
+    ));
+    let refused = peer.call(
+        "knowledge_search_all",
+        json!({"server":"b","query":"undeclared"}),
+    );
+    assert!(
+        refused["structuredContent"].get("error").is_some(),
+        "{refused}"
+    );
+    let merged = everywhere(&mut peer, json!({"query":"x"}));
+    assert_eq!(
+        statuses(&merged),
+        [status("a", "ok", None), status("b", "ok", None)]
+    );
+    assert_eq!(hits(&merged).len(), 8);
+    let future = everywhere(&mut peer, json!({"query":"future"}));
+    assert_eq!(
+        statuses(&future),
+        [
+            status("a", "unavailable", Some("INTERNAL")),
+            status("b", "ok", None)
+        ]
+    );
+    assert!(hits(&future).iter().all(|(server, _, _)| server == "b"));
+    peer.close();
+}
+
+#[test]
+fn n6_three_server_conflict_loses_only_the_conflicting_tool() {
+    let tool = "knowledge_search_all";
+    let a = Fake::full(&[KB_A]).with_addition(tool, "boolean");
+    let b = Fake::full(&[KB_B]).with_addition(tool, "integer");
+    let c = Fake::full(&[KB_C]).with_addition(tool, "boolean");
+    let (servers, dir) = serve_all(vec![a, b, c]);
+    let mut peer = start_all(
+        dir.path(),
+        &[&servers[0].origin, &servers[1].origin, &servers[2].origin],
+    );
+    let tools = peer.tools();
+    assert_eq!(
+        row(&tools, tool)["inputSchema"]["properties"]["server"]["enum"],
+        json!(["a", "c"])
+    );
+    assert_eq!(
+        row(&tools, "knowledge_bases_list")["inputSchema"]["properties"]["server"]["enum"],
+        json!(["a", "b", "c"])
+    );
+    let instructions = peer.request("server/discover", json!({}))["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        instructions.contains(
+            &format!("\n> Server `b` ({}) does not serve 1 tools here because of conflicting output additions", servers[1].origin)
+        ),
+        "{instructions}"
+    );
+    let refused = peer.request(
+        "tools/call",
+        json!({"name":tool,"arguments":{"server":"b","query":"x"}}),
+    );
+    assert!(
+        refused["error"].is_object() || refused["result"]["isError"] == true,
+        "{refused}"
+    );
+    assert!(calls(&servers[1]).is_empty());
+    peer.ok("knowledge_bases_list", json!({"server":"b"}));
+    let data = everywhere(&mut peer, json!({"query":"x"}));
+    assert_eq!(
+        statuses(&data),
+        [
+            status("a", "ok", None),
+            status("b", "unsupported", None),
+            status("c", "ok", None)
+        ]
+    );
+    assert_eq!(searches(&servers[0]).len(), 1);
+    assert!(searches(&servers[1]).is_empty());
+    assert_eq!(searches(&servers[2]).len(), 1);
+    let stderr = peer.close();
+    assert!(
+        stderr.contains("Server `b` tool `knowledge_search_all` has conflicting output additions"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn r2b_maximum_conflict_set_keeps_every_excluded_pair_out_of_routes() {
+    let names: Vec<_> = (0..16)
+        .map(|n| format!("{}{:02}", "s".repeat(30), n))
+        .collect();
+    let servers: Vec<_> = (0..16)
+        .map(|n| {
+            let mut fake = Fake::full(&[KB_A]);
+            for name in ToolName::ALL {
+                fake =
+                    fake.with_addition(name.as_str(), if n == 0 { "boolean" } else { "integer" });
+            }
+            fake.serve()
+        })
+        .collect();
+    let dir = support::canonical_tempdir();
+    let mut args = vec!["mcp".to_owned(), "--allow-loopback-http".to_owned()];
+    for (name, server) in names.iter().zip(&servers) {
+        save(dir.path(), &server.origin, name);
+        args.extend(["--server".into(), format!("{name}={}", server.origin)]);
+    }
+    let mut peer = Peer::start(
+        dir.path(),
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let tools = peer.tools();
+    assert_eq!(tools.len(), 34);
+    for tool in &tools {
+        assert_eq!(
+            tool["inputSchema"]["properties"]["server"]["enum"],
+            json!([names[0]]),
+            "{}",
+            tool["name"]
+        );
+    }
+    let discover = peer.request("server/discover", json!({}));
+    let text = discover["result"]["instructions"].as_str().unwrap();
+    assert!(text.len() <= 16 * 1024, "{}", text.len());
+    assert_eq!(text.matches("does not serve 34 tools here").count(), 15);
+    let mut previous = 0;
+    for name in &names[1..] {
+        let at = text.find(&format!("> Server `{name}`")).unwrap();
+        assert!(at > previous);
+        previous = at;
+    }
+    assert_eq!(discover, {
+        let mut next = peer.request("server/discover", json!({}));
+        next["id"] = discover["id"].clone();
+        next
+    });
+    let stderr = peer.close();
+    for name in &names[1..] {
+        for tool in ToolName::ALL {
+            assert!(stderr.contains(&format!(
+                "Server `{name}` tool `{}` has conflicting output additions",
+                tool.as_str()
+            )));
+        }
+    }
+    assert_eq!(
+        stderr.matches("has conflicting output additions").count(),
+        15 * 34
+    );
+    assert!(servers.iter().all(|s| calls(s).is_empty()));
+}

@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+- `kb mcp --server` now works with a newer server that only adds response fields or values, and with an older server. Input or behaviour changes are still refused.
+
 ## 1.1.2 — 2026-12-09
 
 - **Local semantic search survives a Mac reboot or upgrade:** `kb` no longer refuses its own model cache after macOS restarts. Before, knowledge bases using the built-in embedding model could no longer build their semantic index, and search fell back to keywords. Existing caches keep working without being cleared or downloaded again, and are upgraded in place. The cache stays as strictly protected as before: a swapped or redirected cache directory is still refused. A knowledge base whose index build already failed recovers with its next change or `knowledge_index_rebuild`.

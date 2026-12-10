@@ -136,8 +136,10 @@ fn listed(mode: &str) -> Value {
             node["enum"] = json!([KB_A]);
         }
         "enum-on-output" => {
-            tools[1]["outputSchema"]["properties"]["data"]["properties"]["kbId"]["enum"] =
-                json!([KB_A])
+            // Tightening an existing output field is still forbidden. A
+            // brand-new optional enum field is now a compatible addition.
+            tools[1]["outputSchema"]["properties"]["data"]["properties"]["kb"]["properties"]["id"]
+                ["enum"] = json!([KB_A])
         }
         _ => unreachable!("unknown mode {mode}"),
     }
@@ -153,7 +155,6 @@ async fn catalog_verification_accepts_ordered_subsets_and_narrowed_kb_ids_only()
         "narrowed",
         "description",
         "no-description",
-        "extra-fields",
     ] {
         let tools = listed(mode);
         let reply = tools.clone();
@@ -210,6 +211,7 @@ async fn catalog_verification_accepts_ordered_subsets_and_narrowed_kb_ids_only()
 #[tokio::test]
 async fn catalog_verification_rejects_every_other_drift() {
     for mode in [
+        "extra-fields",
         "empty",
         "reordered",
         "out-of-order-subset",
@@ -282,14 +284,15 @@ async fn agent_forwarding_preserves_validated_warnings_errors_and_ciphertext() {
     );
     let mut expected = result.clone();
     expected["resultType"] = json!("complete");
-    let server = mock(move |r, _| {
+    let server = forwarding_mock(move |r, _| {
         let mut result = result.clone();
         result["resultType"] = json!("complete");
         rpc_result(r, result)
     })
     .await;
-    let reply = server
-        .client(CANARY)
+    let client = server.client(CANARY);
+    client.verify_catalog(&fixture_control()).await.unwrap();
+    let reply = client
         .forward_tool(
             ToolName::KnowledgeDocumentsCreate,
             fixtures()["tools"]["knowledge_documents_create"]["validInput"].clone(),
@@ -304,9 +307,10 @@ async fn agent_forwarding_preserves_validated_warnings_errors_and_ciphertext() {
         let envelope = json!({"schemaVersion":"kb/1","data":row["validOutput"]});
         let result = json!({"resultType":"complete","isError":false,"structuredContent":envelope,"content":[{"type":"text","text":envelope.to_string()},{"type":"text","text":"Rebuild pending"}]});
         let expected = result.clone();
-        let server = mock(move |r, _| rpc_result(r, result.clone())).await;
-        let reply = server
-            .client(CANARY)
+        let server = forwarding_mock(move |r, _| rpc_result(r, result.clone())).await;
+        let client = server.client(CANARY);
+        client.verify_catalog(&fixture_control()).await.unwrap();
+        let reply = client
             .forward_tool(*name, row["validInput"].clone(), &fixture_control())
             .await
             .unwrap();
@@ -317,16 +321,18 @@ async fn agent_forwarding_preserves_validated_warnings_errors_and_ciphertext() {
 #[tokio::test]
 async fn forwarding_rejects_malformed_output_and_inherits_deadline_and_cancel() {
     use kb_client::ToolName;
-    let server = mock(|r, _| rpc_result(r,json!({"resultType":"complete","isError":false,"structuredContent":{"schemaVersion":"kb/1","data":{"items":[],"nextCursor":null}},"content":[{"type":"text","text":"{}"}]}))).await;
+    let server = forwarding_mock(|r, _| rpc_result(r,json!({"resultType":"complete","isError":false,"structuredContent":{"schemaVersion":"kb/1","data":{"items":[],"nextCursor":null}},"content":[{"type":"text","text":"{}"}]}))).await;
+    let client = server.client(CANARY);
+    client.verify_catalog(&fixture_control()).await.unwrap();
     assert!(
-        server
-            .client(CANARY)
+        client
             .forward_tool(ToolName::KnowledgeBasesList, json!({}), &fixture_control())
             .await
             .is_err()
     );
-    let server = mock(|_, _| Reply::Hang).await;
+    let server = forwarding_mock(|_, _| Reply::Hang).await;
     let client = server.client(CANARY);
+    client.verify_catalog(&fixture_control()).await.unwrap();
     let control = CallControl::timeout(Duration::from_millis(100));
     assert_eq!(
         client
@@ -481,6 +487,206 @@ async fn wait_eof(stream: &mut TcpStream) {
             break;
         }
     }
+}
+
+// Forwarding requires a real admitted catalog on the same client.
+async fn forwarding_mock(
+    handler: impl Fn(&Captured, usize) -> Reply + Send + Sync + 'static,
+) -> Mock {
+    mock(move |request, count| {
+        if request.json()["method"] == "tools/list" {
+            rpc_result(request,json!({"resultType":"complete","tools":kb_client::mcp::catalog::catalog().expect("pinned catalog fixture")}))
+        } else { handler(request,count) }
+    }).await
+}
+
+#[tokio::test]
+async fn n7_forwarding_and_projection_fail_closed_without_verified_binding() {
+    let server = mock(|_, _| Reply::Hang).await;
+    let client = server.client(CANARY);
+    assert_eq!(
+        client
+            .forward_tool(
+                kb_client::ToolName::KnowledgeBasesList,
+                json!({}),
+                &fixture_control()
+            )
+            .await
+            .unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert_eq!(
+        client
+            .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
+            .await
+            .unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn r1b_admitted_integer_bounds_reject_bad_forwarded_and_projected_results() {
+    for (key, bound, outside) in [
+        (
+            "minimum",
+            9_007_199_254_740_991_i64,
+            9_007_199_254_740_990_i64,
+        ),
+        ("maximum", 9_007_199_254_740_991, 9_007_199_254_740_992),
+        ("minimum", -9_007_199_254_740_991, -9_007_199_254_740_992),
+        ("maximum", -9_007_199_254_740_991, -9_007_199_254_740_990),
+    ] {
+        let mut tools = kb_client::mcp::catalog::catalog().unwrap();
+        let at = row(&tools, "knowledge_bases_list");
+        tools[at]["outputSchema"]["properties"]["data"]["properties"]["extra"] =
+            json!({"type":"integer",key:bound});
+        let value = Arc::new(Mutex::new(bound));
+        let sent = value.clone();
+        let server = mock(move |r,_| {
+            if r.json()["method"] == "tools/list" {
+                rpc_result(r,json!({"resultType":"complete","tools":tools}))
+            } else {
+                let envelope = json!({"schemaVersion":"kb/1","data":{"items":[],"nextCursor":null,"extra":*sent.lock().unwrap()}});
+                rpc_result(r,json!({"resultType":"complete","isError":false,"structuredContent":envelope,"content":[{"type":"text","text":envelope.to_string()}]}))
+            }
+        }).await;
+        let client = server.client(CANARY);
+        client.verify_catalog(&fixture_control()).await.unwrap();
+        for (wire, ok) in [(bound, true), (outside, false)] {
+            *value.lock().unwrap() = wire;
+            let forward = client
+                .forward_tool(
+                    kb_client::ToolName::KnowledgeBasesList,
+                    json!({}),
+                    &fixture_control(),
+                )
+                .await;
+            let projected = client
+                .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
+                .await;
+            if ok {
+                assert_eq!(
+                    forward.unwrap()["structuredContent"]["data"]["extra"],
+                    json!(bound)
+                );
+                assert!(projected.is_ok());
+            } else {
+                assert_eq!(forward.unwrap_err(), ClientError::MalformedResponse);
+                assert_eq!(projected.unwrap_err(), ClientError::MalformedResponse);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn n7_binding_is_per_client_and_plain_typed_calls_stay_exact() {
+    let mut tools = kb_client::mcp::catalog::catalog().unwrap();
+    let at = row(&tools, "knowledge_bases_list");
+    tools[at]["outputSchema"]["properties"]["data"]["properties"]["extra"] =
+        json!({"type":"boolean"});
+    let server=mock(move |r,_| {
+        if r.json()["method"]=="tools/list" { rpc_result(r,json!({"resultType":"complete","tools":tools})) }
+        else {
+            let envelope=json!({"schemaVersion":"kb/1","data":{"items":[],"nextCursor":null,"extra":true}});
+            rpc_result(r,json!({"resultType":"complete","isError":false,"structuredContent":envelope,"content":[{"type":"text","text":envelope.to_string()}]}))
+        }
+    }).await;
+    let client = server.client(CANARY);
+    let first = client.verify_catalog(&fixture_control()).await.unwrap();
+    assert_eq!(
+        client.verify_catalog(&fixture_control()).await.unwrap(),
+        first
+    );
+    assert_eq!(server.requests().len(), 1, "binding is immutable");
+    assert!(
+        client
+            .forward_tool(
+                kb_client::ToolName::KnowledgeBasesList,
+                json!({}),
+                &fixture_control()
+            )
+            .await
+            .is_ok()
+    );
+    assert!(
+        client
+            .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
+            .await
+            .is_ok()
+    );
+    assert!(
+        client
+            .call::<BasesList>(&input::<BasesList>(), &fixture_control())
+            .await
+            .is_err()
+    );
+    let fresh = server.client(CANARY);
+    let count = server.requests().len();
+    assert_eq!(
+        fresh
+            .forward_tool(
+                kb_client::ToolName::KnowledgeBasesList,
+                json!({}),
+                &fixture_control()
+            )
+            .await
+            .unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert_eq!(
+        server.requests().len(),
+        count,
+        "another client cannot borrow the binding"
+    );
+}
+
+#[tokio::test]
+async fn n7_failed_verification_never_binds_and_retry_can_bind_a_subset() {
+    let server = mock(move |r, count| {
+        if r.json()["method"] == "tools/list" {
+            let tools = if count == 0 {
+                json!([])
+            } else {
+                let full = kb_client::mcp::catalog::catalog().unwrap();
+                json!([full[0].clone()])
+            };
+            rpc_result(r, json!({"resultType":"complete","tools":tools}))
+        } else {
+            panic!("unlisted calls never reach HTTP")
+        }
+    })
+    .await;
+    let client = server.client(CANARY);
+    assert_eq!(
+        client.verify_catalog(&fixture_control()).await.unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert_eq!(
+        client
+            .forward_tool(
+                kb_client::ToolName::KnowledgeBasesList,
+                json!({}),
+                &fixture_control()
+            )
+            .await
+            .unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert_eq!(server.requests().len(), 1);
+    client.verify_catalog(&fixture_control()).await.unwrap();
+    assert_eq!(
+        client
+            .forward_tool(
+                kb_client::ToolName::KnowledgeDocumentsGet,
+                json!({}),
+                &fixture_control()
+            )
+            .await
+            .unwrap_err(),
+        ClientError::IncompatibleCatalog
+    );
+    assert_eq!(server.requests().len(), 2);
 }
 
 async fn mock(handler: impl Fn(&Captured, usize) -> Reply + Send + Sync + 'static) -> Mock {
@@ -1280,6 +1486,13 @@ async fn all_public_entries_reject_abandoned_calls_before_dispatch() {
         assert_eq!(
             client
                 .call::<DocumentsGet>(&input::<DocumentsGet>(), &control)
+                .await
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            client
+                .call_projected::<DocumentsGet>(&input::<DocumentsGet>(), &control)
                 .await
                 .unwrap_err(),
             expected
