@@ -6,7 +6,7 @@ name: kb-test
 services:
   postgres:
     profiles: [postgres]
-    image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    image: postgres:19.0-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     # Non-UTC server default session TimeZone (scripts/test-kb.mjs supplies a
     # zone distinct from the Node TZ) so session-offset bugs stay visible.
     command: ["postgres", "-c", "timezone=${KB_TEST_PG_TIMEZONE:-Pacific/Kiritimati}"]
@@ -31,7 +31,7 @@ services:
 
   redis:
     profiles: [redis]
-    image: valkey/valkey:9.1.3-trixie@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    image: valkey/valkey:9.2.1-trixie@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70
     command:
       [
         "valkey-server",
