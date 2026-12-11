@@ -1,8 +1,5 @@
-// The Release workflow is all or nothing: no job that can publish anything
-// (a write permission or the `release` environment) may run before every
-// check and every CLI artifact build of that run has passed. On 2026-12-09 a
-// hung CLI build left a release half-published because the container jobs did
-// not wait for the CLI builds.
+// All checks and CLI builds gate staging. All staging gates the public
+// release, and that release gates the container tags and Homebrew formula.
 //
 // This test reads the job graph of .github/workflows/release.yml (`needs`,
 // `if`, `permissions`, `environment`) and simulates GitHub's job scheduling:
@@ -12,7 +9,10 @@
 // looks only at direct needs, so it lets jobs run at least as often as
 // GitHub does).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -292,7 +292,9 @@ function violations(text) {
 test("no publishing job runs unless every check and CLI artifact build passed", () => {
   const { gates, publishing, found } = violations(workflow);
   for (const writer of [
+    "draft-cli-release",
     "build-containers",
+    "stage-containers",
     "publish-containers",
     "publish-cli-release",
     "publish-homebrew-formula",
@@ -311,6 +313,50 @@ test("no publishing job runs unless every check and CLI artifact build passed", 
     assert.ok(gates.includes(gate), `${gate} is no longer a gate of the release`);
   }
   assert.deepEqual(found, []);
+});
+
+test("failure or skipping anywhere in staging blocks every public release surface", () => {
+  const jobs = parseJobs(workflow);
+  for (const gate of ["draft-cli-release", "build-containers", "stage-containers"]) {
+    for (const bad of ["failure", "cancelled", "skipped"]) {
+      const results = simulate(jobs, {
+        dryRun: false,
+        cliPresent: true,
+        outcome: (name) => (name === gate ? bad : "success"),
+      });
+      for (const job of ["publish-cli-release", "publish-containers", "publish-homebrew-formula"]) {
+        assert.equal(results.get(job), "skipped", `${job} after ${gate} ended ${bad}`);
+      }
+    }
+  }
+});
+
+test("only successful GitHub publication authorizes image promotion and the tap", () => {
+  const jobs = parseJobs(workflow);
+  for (const bad of ["failure", "cancelled", "skipped"]) {
+    const results = simulate(jobs, {
+      dryRun: false,
+      cliPresent: true,
+      outcome: (name) => (name === "publish-cli-release" ? bad : "success"),
+    });
+    assert.equal(results.get("stage-containers"), "success");
+    assert.equal(results.get("publish-containers"), "skipped");
+    assert.equal(results.get("publish-homebrew-formula"), "skipped");
+  }
+});
+
+test("the publication job rechecks both attested aliases before publishing the draft", () => {
+  const publish = workflow
+    .split("  publish-cli-release:\n")[1]
+    .split("  publish-homebrew-formula:")[0];
+  const commitPoint = publish.indexOf("github-release.sh publish");
+  assert.ok(commitPoint > 0);
+  for (const name of ["app", "worker"]) {
+    const digest = publish.indexOf("release-index-" + name + "/index-digest");
+    assert.ok(digest >= 0 && digest < commitPoint);
+  }
+  assert.equal(publish.match(/publish-image-tags.sh check/g)?.length, 2);
+  assert.doesNotMatch(publish, /packages: write/);
 });
 
 test("a full release runs every publishing job and nothing of a dry run", () => {
@@ -360,10 +406,13 @@ test("a repository without the CLI still publishes its containers", () => {
     "plan-cli-release",
     "build-cli-local-artifacts",
     "build-cli-global-artifacts",
+    "verify-cli-release",
+    "draft-cli-release",
   ]) {
     assert.equal(results.get(cli), "skipped", cli);
   }
   assert.equal(results.get("build-containers"), "success");
+  assert.equal(results.get("stage-containers"), "success");
   assert.equal(results.get("publish-containers"), "success");
   assert.equal(results.get("publish-cli-release"), "skipped");
   assert.equal(results.get("publish-homebrew-formula"), "skipped");
@@ -372,7 +421,8 @@ test("a repository without the CLI still publishes its containers", () => {
 
 test("the check catches the 2026-12-09 graph, where containers did not wait for CLI builds", () => {
   // The workflow before the fix: build-containers needed only the checks.
-  const cliJob = /plan-cli-release|build-cli-(?:local|global)-artifacts|verify-cli-release/;
+  const cliJob =
+    /plan-cli-release|build-cli-(?:local|global)-artifacts|verify-cli-release|draft-cli-release/;
   const before = workflow.replace(/^ {2}build-containers:\n[\s\S]*?(?=^ {2}\S)/m, (job) =>
     job
       .split("\n")
@@ -424,4 +474,275 @@ test("the expression subset follows GitHub's rules", () => {
   assert.equal(evaluate("a == 'failure' || (n == null && a != 'x')", { ref, status }), true);
   assert.throws(() => evaluate("contains(a, 'x')", { ref, status }), /unsupported function/);
   assert.throws(() => evaluate("a[0]", { ref, status }), /unsupported expression syntax/);
+});
+
+test("CLI consumers only read artifacts from completed producers", () => {
+  const local = workflow
+    .split("  build-cli-local-artifacts:\n")[1]
+    .split("  build-cli-global-artifacts:")[0];
+  const verify = workflow.split("  verify-cli-release:\n")[1].split("  release-summary:")[0];
+  assert.match(local, /name: artifacts-plan-dist-manifest/);
+  assert.doesNotMatch(local, /pattern: artifacts-/);
+  assert.equal(verify.match(/pattern: artifacts-\*/g)?.length, 1);
+  assert.ok(
+    verify.indexOf("pattern: artifacts-*") < verify.indexOf("uses: actions/upload-artifact"),
+  );
+});
+
+test("all attestation subjects get one retry and an exhausted retry fails the job", () => {
+  const action = readFileSync(
+    path.join(here, "../../.github/actions/attest-with-retry/action.yml"),
+    "utf8",
+  );
+  assert.doesNotMatch(workflow, /uses: actions\/attest@/);
+  assert.equal(workflow.match(/uses: \.\/\.github\/actions\/attest-with-retry/g)?.length, 4);
+  assert.equal(action.match(/uses: actions\/attest@[a-f0-9]{40}/g)?.length, 2);
+  assert.equal(action.match(/continue-on-error: true/g)?.length, 1);
+  assert.match(action, /id: attest\n {6}continue-on-error: true/);
+  assert.match(action, /if: steps\.attest\.outcome == 'failure'\n {6}uses: actions\/attest@/);
+});
+
+test("the verifier rejects an incorrect sidecar for each published archive", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "kb-release-sums-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const cli = path.join(workspace, "apps/cli");
+  const distrib = path.join(cli, "target/distrib");
+  mkdirSync(distrib, { recursive: true });
+  writeFileSync(path.join(cli, "dist-manifest.json"), "{}");
+  const archives = [
+    "kb-x86_64-unknown-linux-musl.tar.xz",
+    "kb-aarch64-unknown-linux-musl.tar.xz",
+    "kb-x86_64-apple-darwin.tar.xz",
+    "kb-aarch64-apple-darwin.tar.xz",
+    "kb-x86_64-pc-windows-msvc.zip",
+    "source.tar.gz",
+  ];
+  const digest = createHash("sha256").update("artifact").digest("hex");
+  for (const name of [
+    ...archives,
+    "kb-installer.sh",
+    "kb-installer.ps1",
+    "THIRD_PARTY_LICENSES.html",
+  ]) {
+    writeFileSync(path.join(distrib, name), "artifact");
+  }
+  const checksums = archives.map((name) => digest + " *" + name);
+  writeFileSync(path.join(distrib, "sha256.sum"), checksums.join("\n") + "\n");
+  for (const [index, name] of archives.entries()) {
+    writeFileSync(path.join(distrib, name + ".sha256"), checksums[index] + "\n");
+  }
+  const step =
+    /- name: Check CLI archives and checksums\n {8}shell: bash\n {8}run: \|\n((?: {10}.*\n)+)/.exec(
+      workflow,
+    );
+  assert.ok(step);
+  const verify = () =>
+    spawnSync("bash", ["-c", step[1]], {
+      cwd: workspace,
+      env: { PATH: process.env.PATH, RUNNER_TEMP: workspace },
+      encoding: "utf8",
+    });
+  const checked = verify();
+  assert.equal(checked.status, 0, checked.stderr);
+  for (const [index, archive] of archives.entries()) {
+    const file = path.join(distrib, archive + ".sha256");
+    writeFileSync(file, checksums[(index + 1) % checksums.length] + "\n");
+    const bad = verify();
+    assert.notEqual(bad.status, 0, archive);
+    assert.ok(bad.stdout.includes(archive + ".sha256 does not match"));
+    writeFileSync(file, checksums[index] + "\n");
+  }
+});
+
+test("publication verifies the draft and an older release cannot replace Latest", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const work = mkdtempSync(path.join(tmpdir(), "kb-release-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bundle = path.join(work, "bundle");
+  const assets = path.join(bundle, "assets");
+  mkdirSync(assets, { recursive: true });
+  const manifest = JSON.stringify({ announcement_title: "kb v1.2.3" });
+  writeFileSync(path.join(assets, "dist-manifest.json"), manifest);
+  writeFileSync(path.join(bundle, "notes.md"), "Release notes\n");
+  const statePath = path.join(work, "state.json");
+  const output = path.join(work, "output");
+  const tag = "v1.2.3";
+  const commit = "a".repeat(40);
+  const state = {
+    tagCommit: "",
+    draft: null,
+    newer: null,
+    failRef: false,
+    losePublishResponse: false,
+    fixture: {
+      id: 12,
+      tag_name: tag,
+      target_commitish: commit,
+      name: "kb v1.2.3",
+      body: "Release notes",
+      draft: true,
+      prerelease: false,
+      assets: [
+        {
+          id: 13,
+          name: "dist-manifest.json",
+          state: "uploaded",
+          digest: "sha256:" + createHash("sha256").update(manifest).digest("hex"),
+        },
+      ],
+    },
+    patches: 0,
+  };
+  const save = () => writeFileSync(statePath, JSON.stringify(state));
+  save();
+
+  writeFileSync(
+    path.join(work, "gh"),
+    "#!" + process.execPath + "\n" + "(" + fakeReleaseApi.toString() + ")()\n",
+    { mode: 0o755 },
+  );
+  const invoke = (operation, ...args) =>
+    spawnSync("bash", [path.join(here, "github-release.sh"), operation, tag, ...args], {
+      encoding: "utf8",
+      env: {
+        PATH: work + path.delimiter + process.env.PATH,
+        GITHUB_REPOSITORY: "example/kb",
+        GITHUB_SHA: commit,
+        GITHUB_OUTPUT: output,
+        TEST_RELEASE_STATE: statePath,
+      },
+    });
+  const created = invoke("draft", bundle);
+  assert.equal(created.status, 0, created.stderr);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).tagCommit, "");
+  const fingerprint = /^assets=(.+)$/m.exec(readFileSync(output, "utf8"))[1];
+
+  state.draft = { ...state.fixture, assets: [{ ...state.fixture.assets[0], id: 14 }] };
+  save();
+  assert.match(invoke("publish", "12", fingerprint).stderr, /checked draft changed/);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).patches, 0);
+  state.draft = state.fixture;
+  state.tagCommit = "b".repeat(40);
+  save();
+  assert.match(invoke("publish", "12", fingerprint).stderr, /already points to/);
+
+  state.tagCommit = "";
+  state.failRef = true;
+  save();
+  assert.match(invoke("publish", "12", fingerprint).stderr, /Could not read tag/);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).patches, 0);
+  state.failRef = false;
+  state.losePublishResponse = true;
+  save();
+  assert.notEqual(invoke("publish", "12", fingerprint).status, 0);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const published = invoke("publish", "12", fingerprint);
+    assert.equal(published.status, 0, published.stderr);
+  }
+  const publishedState = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(publishedState.patches, 1);
+  assert.equal(publishedState.tagCommit, commit);
+  assert.equal(publishedState.draft.draft, false);
+  assert.equal(publishedState.latest, "make_latest=true");
+
+  state.tagCommit = "";
+  state.losePublishResponse = false;
+  state.newer = { tag_name: "v1.10.0", draft: false, prerelease: false };
+  save();
+  assert.equal(invoke("publish", "12", fingerprint).status, 0);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).latest, "make_latest=false");
+  writeFileSync(output, "");
+  assert.equal(invoke("latest").status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+});
+
+function fakeReleaseApi() {
+  const { readFileSync, writeFileSync } = require("node:fs");
+  const statePath = process.env.TEST_RELEASE_STATE;
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  const args = process.argv.slice(2);
+  const endpoint = args.find((arg) => arg.startsWith("repos/"));
+  let result;
+  if (args[0] === "release" && args[1] === "create" && args.includes("--draft")) {
+    state.draft = state.fixture;
+    result = state.draft;
+  } else if (endpoint?.includes("/git/matching-refs/tags/")) {
+    if (state.failRef) process.exit(1);
+    result = state.tagCommit
+      ? [{ ref: "refs/tags/v1.2.3", object: { type: "commit", sha: state.tagCommit } }]
+      : [];
+  } else if (endpoint?.endsWith("/releases?per_page=100")) {
+    result = [state.draft, state.newer].filter(Boolean);
+  } else if (endpoint?.endsWith("/releases/12") || endpoint?.endsWith("/releases/tags/v1.2.3")) {
+    if (args.includes("PATCH") && args.includes("draft=false")) {
+      state.patches++;
+      state.latest = args.find((arg) => arg.startsWith("make_latest="));
+      state.draft.draft = false;
+      state.tagCommit = state.draft.target_commitish;
+    }
+    result = state.draft;
+  } else {
+    process.exit(1);
+  }
+  writeFileSync(statePath, JSON.stringify(state));
+  if (args.includes("PATCH") && state.losePublishResponse) process.exit(1);
+  process.stdout.write(JSON.stringify(result));
+}
+
+test("promotion stops if the final version alias read disagrees or fails", {
+  skip: process.platform !== "linux",
+}, (t) => {
+  const work = mkdtempSync(path.join(tmpdir(), "kb-release-alias-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(work, "docker"),
+    `#!/usr/bin/env bash
+set -eu
+if [ "$3" = create ]; then
+  touch wrote-tag
+  exit 1
+fi
+if [ "$4" = registry.example/kb:v1.2.3 ] && [ -f inspected ]; then
+  if [ "$MOCK_LOOKUP" = error ]; then echo "registry unavailable" >&2; exit 1; fi
+  printf '{"digest":"sha256:%064d"}\n' 2
+else
+  if [ "$4" = registry.example/kb:v1.2.3 ]; then touch inspected; fi
+  echo "$4: not found" >&2
+  exit 1
+fi
+`,
+    { mode: 0o755 },
+  );
+  for (const [lookup, message] of [
+    ["conflict", /v1\.2\.3 already points to/],
+    ["error", /registry unavailable/],
+  ]) {
+    rmSync(path.join(work, "inspected"), { force: true });
+    const result = spawnSync(
+      "bash",
+      [
+        path.join(here, "publish-image-tags.sh"),
+        "publish",
+        "registry.example/kb",
+        "sha256:" + "1".repeat(64),
+        "v1.2.3",
+        "1.2.3",
+      ],
+      {
+        cwd: work,
+        env: {
+          PATH: work + path.delimiter + process.env.PATH,
+          GITHUB_SHA: "a".repeat(40),
+          MOCK_LOOKUP: lookup,
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+    assert.deepEqual(readdirSync(work).sort(), ["docker", "inspected"]);
+  }
 });

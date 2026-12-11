@@ -96,8 +96,7 @@ older release leaves a newer formula on the tap alone. Only that job runs in the
 [One-time setup](#one-time-setup)); it fails with an error naming the secret
 when the token is missing. If it fails after the GitHub Release is published,
 fix the cause (set the token, for example) and use "Re-run failed jobs" on that
-run: the job publishes the run's own formula artifact, and nothing else runs
-again.
+run. The job downloads the formula and checksums from the public release.
 
 ## Cutting a release
 
@@ -119,17 +118,38 @@ preflight gates, creates the GitHub Release for that tag, and uploads the CLI
 artifacts. Watch it in the repo's Actions tab; when it's green, the GitHub
 Release has all the artifacts.
 
-A release is all or nothing: no job that publishes anything (the container
-builds, which push image digests to GHCR, the container tags, the GitHub
-Release and the Homebrew formula) starts until every check and every CLI
-artifact build, all platforms included, has passed, and the "Verify CLI release
-artifacts" job has checked the archives, checksums, Homebrew formula and
-Release body that the release will publish. A published image serves
-`/install.sh` for its version's CLI, so no image ships before that CLI release
-can. If a CLI build fails or hangs, nothing is published; fix it and run the
-release again. `scripts/release/release-graph.test.mjs` (`pnpm
-deploy:test-unit`) checks this rule against the workflow's job graph; keep it
-passing when you add or change a job.
+The workflow verifies the CLI archives, checksums, Homebrew formula and
+release body, then builds and scans both container images on each architecture.
+It attests the checked CLI assets and uploads them to a hidden GitHub draft,
+then stages the multi-arch indexes by digest and attests the indexes and
+platform images.
+
+Publishing the draft is the commit point. GitHub creates the tag at the release
+commit and makes the CLI assets available. GHCR then points the version and
+commit tags at the attested indexes, so a released server image can serve
+`/install.sh` for its CLI version. When `publish_latest` is selected, both images
+move `latest` only after both version tags succeed and this is GitHub's Latest
+release. The Homebrew job reads the formula from the public release.
+Publishing an older stable draft after a newer stable release leaves Latest
+where it is.
+
+If staging fails, use **Re-run failed jobs** in Actions. It resumes with the
+successful build and draft outputs from that run. The checked CLI bundle and
+container digests are retained for 30 days. Once the draft is public, retry any
+failed publication or promotion jobs in the same run to finish the remaining
+writes. GitHub, GHCR and the Homebrew tap are separate services, so a registry or
+tap failure at that point can leave promotion pending. The release workflow owns
+the version aliases and checks both images again before publishing the draft.
+If a version alias points at a different digest, resolve the conflict before
+retrying publication.
+
+GitHub can refuse to publish the pinned draft if workflow files on
+`main` changed after dispatch. Confirm the release is still a draft and its
+tag is absent. Discard only that draft, then dispatch from current `main` to
+rebuild and verify all artifacts. [GitHub release API permissions](https://docs.github.com/en/rest/releases/releases#update-a-release)
+
+`scripts/release/release-graph.test.mjs` (`pnpm deploy:test-unit`) tests the
+workflow's ordering and failure gates.
 
 ### Dry run
 
@@ -147,10 +167,9 @@ attested or released, and no tag leaves the runner. The job summary says
 whether the run was a dry run. It can be repeated, including for a version that
 is already released.
 
-The dry run also writes the Release body and the Homebrew formula, checks them
-the same way, and shows both in the "Verify CLI release artifacts"
-job summary (and as the `release-notes` and `homebrew-formula` run artifacts).
-The `publish-homebrew-formula` job is skipped.
+The dry run puts the checked archives, checksums, Release body and Homebrew
+formula in the `verified-cli-release` workflow artifact. The "Verify CLI release
+artifacts" job summary also shows the release body and formula.
 
 ## One-time setup
 

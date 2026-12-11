@@ -90,8 +90,8 @@ describe("installer source and version", () => {
     for (const target of CLI_RELEASE_TARGETS) expect(release).toContain(`kb-${target}.tar.xz`);
     expect(release).toContain(`kb-${CLI_WINDOWS_TARGET}.zip`);
     expect(release).toContain("sha256sum --check --strict sha256.sum");
-    expect(release).toMatch(/uses: actions\/attest@[0-9a-f]{40} /);
-    expect(release).toContain("apps/cli/artifacts/sha256.sum");
+    expect(release).toContain("uses: ./.github/actions/attest-with-retry");
+    expect(release).toContain("verified-release/assets/sha256.sum");
   });
 
   it("publishes nothing on a dry run, and dry-runs the same builds and checks", () => {
@@ -108,7 +108,9 @@ describe("installer source and version", () => {
       ]),
     );
     const publishing = [
+      "draft-cli-release",
       "build-containers",
+      "stage-containers",
       "publish-containers",
       "publish-cli-release",
       "publish-homebrew-formula",
@@ -146,12 +148,7 @@ describe("installer source and version", () => {
     expect(matrix("build-containers-dry-run")).toBeDefined();
     expect(matrix("build-containers-dry-run")).toBe(matrix("build-containers"));
     expect(jobs.get("build-containers-dry-run")).toMatch(/ push: false\n {10}load: true\n/);
-    const archiveCheck = (name: string) =>
-      /- name: Check CLI archives and checksums\n[\s\S]*?sha256sum --check --strict sha256\.sum\n/.exec(
-        jobs.get(name) ?? "",
-      )?.[0];
-    expect(archiveCheck("verify-cli-release")).toBeDefined();
-    expect(archiveCheck("verify-cli-release")).toBe(archiveCheck("publish-cli-release"));
+    expect(jobs.get("verify-cli-release")).toContain("sha256sum --check --strict sha256.sum");
   });
 
   it("writes the Release body and Homebrew formula on every run, and publishes the formula last", () => {
@@ -162,36 +159,20 @@ describe("installer source and version", () => {
         .split(/^(?= {2}[a-z][\w-]*:$)/m)
         .map((block) => [block.slice(2, block.indexOf(":")), block.replace(/^\s*#.*\n/gm, "")]),
     );
-    // The dry run generates and checks exactly what a release publishes.
-    const shared = (name: string) =>
-      /- name: Check CLI archives and checksums\n[\s\S]*?- name: Upload release notes\n(?: {8}.*\n)+/.exec(
-        jobs.get(name) ?? "",
-      )?.[0];
-    const generated = shared("publish-cli-release");
-    expect(generated).toContain("node scripts/release/homebrew-formula.mjs --check");
-    expect(generated).toContain("ruby -c");
-    expect(generated).toContain('cat "$RUNNER_TEMP/notes.md"\n');
-    expect(generated).toContain('>> "$GITHUB_STEP_SUMMARY"');
-    expect(shared("verify-cli-release")).toBe(generated);
-    // The release uses that body, attests all release assets and attaches them.
-    const publish = jobs.get("publish-cli-release") ?? "";
-    expect(publish).toContain('--notes-file "$RUNNER_TEMP/notes.md" apps/cli/artifacts/*');
-    for (const attested of [
-      "apps/cli/artifacts/kb-*.tar.xz",
-      "apps/cli/artifacts/kb-*.zip",
-      "apps/cli/artifacts/kb-*.sha256",
-      "apps/cli/artifacts/kb-installer.sh",
-      "apps/cli/artifacts/kb-installer.ps1",
-      "apps/cli/artifacts/kb.rb",
-      "apps/cli/artifacts/sha256.sum",
-      "apps/cli/artifacts/source.tar.gz",
-      "apps/cli/artifacts/source.tar.gz.sha256",
-      "apps/cli/artifacts/THIRD_PARTY_LICENSES.html",
-      "apps/cli/artifacts/dist-manifest.json",
-    ]) {
-      expect(publish).toContain(`${attested}\n`);
-    }
-    expect(publish).not.toContain("ANNOUNCEMENT_BODY");
+    // Real releases attest and upload exactly the bundle that dry runs verify.
+    const verify = jobs.get("verify-cli-release") ?? "";
+    expect(verify).toContain("node scripts/release/homebrew-formula.mjs --check");
+    expect(verify).toContain("ruby -c");
+    expect(verify).toContain('cat "$RUNNER_TEMP/verified-release/notes.md"');
+    expect(verify).toContain('>> "$GITHUB_STEP_SUMMARY"');
+    const draft = jobs.get("draft-cli-release") ?? "";
+    expect(draft).toMatch(
+      /artifact-ids: \$\{\{ needs\.verify-cli-release\.outputs\.artifact-id \}\}/,
+    );
+    expect(draft).toMatch(/subject-path: \$\{\{ runner\.temp \}\}\/verified-release\/assets\/\*/);
+    expect(draft).toContain(
+      'github-release.sh draft "$RELEASE_TAG" "$RUNNER_TEMP/verified-release"',
+    );
     // A missing or undated CHANGELOG section stops the run before publishing.
     expect(jobs.get("validate")).toContain(
       'node scripts/release/release-notes.mjs "$VERSION" CHANGELOG.md "$GITHUB_REPOSITORY" > /dev/null',
@@ -203,6 +184,8 @@ describe("installer source and version", () => {
     expect(brew).toMatch(
       /^ {4}environment: release\n {4}permissions:\n {6}contents: read\n {4}steps:/m,
     );
+    expect(brew).toContain('gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"');
+    expect(brew).toContain('artifacts/kb.rb "$VERSION" artifacts/sha256.sum');
     expect(brew).toContain("::error::Set HOMEBREW_TAP_TOKEN");
     expect(brew).toContain("repository: FlyCockpit/homebrew-tap");
     expect(brew).toContain('git commit --quiet -m "kb $RELEASE_TAG"');
@@ -279,21 +262,19 @@ describe("installer source and version", () => {
       expect(match, `missing matrix entry ${expected.name}/${expected.arch}`).toBeDefined();
     }
 
-    const publishJob = /^ {2}publish-containers:\n([\s\S]*?)(?=^ {2}plan-cli-release:)/m.exec(
+    const stageJob = /^ {2}stage-containers:\n([\s\S]*?)(?=^ {2}publish-containers:)/m.exec(
       release,
     )?.[1];
-    expect(publishJob).toBeDefined();
-    expect(publishJob).toMatch(
+    expect(stageJob).toBeDefined();
+    expect(stageJob).toMatch(
       /!\s*cancelled\(\)[\s\S]*?needs\.validate\.result == 'success'[\s\S]*?needs\.build-containers\.result == 'success'/,
     );
-    expect(publishJob).toContain("docker buildx imagetools create");
-    expect(publishJob).toContain("id-token: write");
-    expect(publishJob).toContain("attestations: write");
-    expect(publishJob).toContain("push-to-registry: true");
-    expect(publishJob).toContain("create-storage-record: false");
-    expect(publishJob).toContain("steps.publish.outputs.index_digest");
-    expect(publishJob).toContain("steps.publish.outputs.platform_digest_1");
-    expect(publishJob).toContain("steps.publish.outputs.platform_digest_2");
+    expect(stageJob).toContain('docker buildx imagetools create --tag "$IMAGE@$index_digest"');
+    expect(stageJob).toContain("id-token: write");
+    expect(stageJob).toContain("attestations: write");
+    expect(stageJob).toContain("steps.index.outputs.index_digest");
+    expect(stageJob).toContain("steps.index.outputs.platform_digest_1");
+    expect(stageJob).toContain("steps.index.outputs.platform_digest_2");
     expect(buildJob).not.toContain("id-token: write");
     expect(buildJob).not.toContain("attestations: write");
 

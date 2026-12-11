@@ -1,0 +1,37 @@
+name: Attest with a bounded retry
+description: Retry a transient attestation failure once, then fail the job.
+inputs:
+  subject-path:
+    description: Files to attest
+    required: false
+  subject-name:
+    description: Fully qualified OCI image name
+    required: false
+  subject-digest:
+    description: OCI image digest
+    required: false
+runs:
+  using: composite
+  steps:
+    - id: attest
+      continue-on-error: true
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ inputs.subject-path }}
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: ${{ inputs.subject-digest != '' }}
+        create-storage-record: false
+
+    - if: steps.attest.outcome == 'failure'
+      shell: bash
+      run: sleep 15
+
+    - if: steps.attest.outcome == 'failure'
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ inputs.subject-path }}
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: ${{ inputs.subject-digest != '' }}
+        create-storage-record: false
