@@ -715,8 +715,10 @@ jobs:
       # Linux targets are static musl and build inside the digest-pinned Alpine
       # builder below, so the host needs none of cargo-dist's apt packages
       # (its musl-tools has no C++/OpenMP runtime).
+      # Intel macOS already provides CMake and Xcode's libclang. Homebrew LLVM
+      # has no Intel macOS bottle.
       - name: Install dependencies
-        if: ${{ !contains(join(matrix.targets, ','), '-linux-musl') }}
+        if: ${{ !contains(join(matrix.targets, ','), '-linux-musl') && (runner.os != 'macOS' || runner.arch != 'X64') }}
         working-directory: apps/cli
         run: |
           ${{ matrix.packages_install }}
@@ -724,9 +726,19 @@ jobs:
       # Homebrew's llvm formula is keg-only, so expose its libclang directory
       # explicitly for bindgen/clang-sys (same setting as cli-ci.yml and
       # kb-model-smoke.yml).
-      - name: Export Homebrew libclang path on macOS
-        if: runner.os == 'macOS'
+      - name: Export Homebrew libclang path on Apple Silicon
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - name: Export Xcode libclang path on Intel macOS
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          clang="$(xcrun --find clang)"
+          libclang="$(cd "${clang%/*}/../lib" && pwd)"
+          test -r "$libclang/libclang.dylib"
+          cmake --version
+          echo "LIBCLANG_PATH=$libclang" >> "$GITHUB_ENV"
 
       - name: Build artifacts
         if: ${{ !contains(join(matrix.targets, ','), '-linux-musl') }}

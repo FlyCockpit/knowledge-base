@@ -284,7 +284,11 @@ describe("installer source and version", () => {
       )?.[1];
     expect(cliBuildJob).toBeDefined();
     expect(cliBuildJob).toMatch(
-      /if: runner\.os == 'macOS'\s+run: echo "LIBCLANG_PATH=\$\(brew --prefix llvm\)\/lib" >> "\$GITHUB_ENV"/,
+      /if: runner\.os == 'macOS' && runner\.arch == 'ARM64'\s+run: echo "LIBCLANG_PATH=\$\(brew --prefix llvm\)\/lib" >> "\$GITHUB_ENV"/,
+    );
+    expect(cliBuildJob).toContain("runner.os != 'macOS' || runner.arch != 'X64'");
+    expect(cliBuildJob).toMatch(
+      /if: runner\.os == 'macOS' && runner\.arch == 'X64'\s+shell: bash\s+run: \|\s+clang="\$\(xcrun --find clang\)"/,
     );
 
     const summaryJob = /^ {2}release-summary:\n([\s\S]*)$/m.exec(release)?.[1];
