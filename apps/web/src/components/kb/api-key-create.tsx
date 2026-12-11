@@ -338,6 +338,7 @@ export function ApiKeyCreatePage({ lang, serverUrl }: { lang: string; serverUrl:
       >
         <SecretReveal
           value={minted.secret}
+          label={t("common:secretReveal.apiKey")}
           title={t("settings:apiKeys.secretOnce")}
           copyLabel={t("settings:apiKeys.copySecret")}
         />

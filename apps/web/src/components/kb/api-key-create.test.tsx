@@ -1,3 +1,4 @@
+import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enSettings from "@knowledge-base/locales/src/en-US/settings.json";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { createInstance } from "i18next";
@@ -461,16 +462,23 @@ describe("API key secret hygiene", () => {
     }
   });
 
-  it("reveals the minted secret with a copy control and the shown-once warning", () => {
+  it("masks the minted key and keeps its copy control and shown-once warning", async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "en-US", resources: { "en-US": { common: enCommon } } });
     const markup = renderToStaticMarkup(
-      <SecretReveal
-        value={SECRET}
-        title={enSettings.apiKeys.secretOnce}
-        copyLabel={enSettings.apiKeys.copySecret}
-      />,
+      <I18nextProvider i18n={i18n}>
+        <SecretReveal
+          value={SECRET}
+          label={enCommon.secretReveal.apiKey}
+          title={enSettings.apiKeys.secretOnce}
+          copyLabel={enSettings.apiKeys.copySecret}
+        />
+      </I18nextProvider>,
     );
-    expect(markup).toContain(SECRET);
+    expect(markup).not.toContain(SECRET);
+    expect(markup).toContain("••••••••");
     expect(markup).toContain("Copy this API key now.");
     expect(markup).toContain(enSettings.apiKeys.copySecret);
+    expect(markup).toContain('aria-label="Show API key"');
   });
 });

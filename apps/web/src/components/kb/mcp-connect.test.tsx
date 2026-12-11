@@ -1,4 +1,6 @@
+import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enSettings from "@knowledge-base/locales/src/en-US/settings.json";
+import esCommon from "@knowledge-base/locales/src/es-MX/common.json";
 import esSettings from "@knowledge-base/locales/src/es-MX/settings.json";
 import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -16,7 +18,10 @@ beforeAll(async () => {
     fallbackLng: "en-US",
     ns: ["settings"],
     defaultNS: "settings",
-    resources: { "en-US": { settings: enSettings }, "es-MX": { settings: esSettings } },
+    resources: {
+      "en-US": { settings: enSettings, common: enCommon },
+      "es-MX": { settings: esSettings, common: esCommon },
+    },
     interpolation: { escapeValue: false },
     react: { useSuspense: false },
   });
@@ -55,6 +60,14 @@ describe("McpConnectCard", () => {
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
   });
 
+  it("keeps the OAuth JSON visible and omits secret controls", () => {
+    const html = render(
+      <McpClientSetup serverUrl="https://kb.example.com" initialClient="other" />,
+    );
+    expect(html).toContain("https://kb.example.com/mcp");
+    expect(html).not.toContain("data-secret-reveal");
+  });
+
   it("is translated", async () => {
     await i18n.changeLanguage("es-MX");
     try {
@@ -89,11 +102,15 @@ describe("McpClientSetup after a token reveal", () => {
     );
   });
 
-  it("fills the token into the JSON for a private settings file", () => {
+  it("masks only the token in the JSON for a private settings file", () => {
     const html = render(
       <McpClientSetup serverUrl="https://kb.example.com" token={SECRET} initialClient="other" />,
     );
-    expect(html).toContain(`Bearer ${SECRET}`);
+    expect(html).not.toContain(SECRET);
+    expect(html).toContain("Bearer ••••••••");
+    expect(html).toContain("https://kb.example.com/mcp");
+    expect(html).toContain("Copy the Other clients setup");
+    expect(html).toContain('aria-label="Show MCP configuration"');
     expect(html).toContain(markupText(enSettings.connect.hints.token.other));
   });
 });

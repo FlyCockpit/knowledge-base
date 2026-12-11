@@ -409,7 +409,9 @@ test("pending close/reopen does not reveal the old secret or replace a newer dra
 
 test("empty/default PAT creation by keyboard submits once and clears the secret on close", async ({
   page,
+  context,
 }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: fx.origin });
   const name = `Normal ${randomUUID()}`;
   await openMint(page, name);
   const inputs: string[] = [];
@@ -417,10 +419,38 @@ test("empty/default PAT creation by keyboard submits once and clears the secret 
     if (req.url().endsWith("/rpc/mcpTokens/create")) inputs.push(req.postData() ?? "");
   });
   await page.getByRole("textbox", { name: "Token name", exact: true }).press("Enter");
-  await expect(page.getByRole("button", { name: "Copy token" })).toBeVisible();
+  const copyToken = page.getByRole("button", { name: "Copy token", exact: true });
+  const tokenReveal = page.locator("[data-secret-reveal]").filter({ has: copyToken });
+  const tokenField = tokenReveal.locator('[data-slot="copy-field-value"]');
+  await expect(tokenField).toHaveText("••••••••");
+  await copyToken.click();
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(clipboard).toMatch(/^kbp_/);
+  const token = await clipboard();
   // The reveal ends with the next step: connecting a client, the token kept out of the command.
   await expect(page.getByRole("heading", { name: "Next: connect your client" })).toBeVisible();
   await expect(page.getByText(/read -rs KB_MCP_TOKEN/)).toBeVisible();
+  await page.getByRole("button", { name: "Other clients", exact: true }).click();
+  const copyConfig = page.getByRole("button", {
+    name: "Copy the Other clients setup",
+    exact: true,
+  });
+  const configReveal = page.locator("[data-secret-reveal]").filter({ has: copyConfig });
+  const config = configReveal.locator('[data-slot="code-snippet-pre"]');
+  await expect(config).toContainText("Bearer ••••••••");
+  await expect(config).not.toContainText(token);
+  await copyConfig.click();
+  await expect.poll(clipboard).toContain(`Bearer ${token}`);
+  const fullConfig = await clipboard();
+  await configReveal.getByRole("button", { name: "Show MCP configuration", exact: true }).click();
+  expect(await config.textContent()).toBe(fullConfig);
+  await expect(tokenField).toHaveText("••••••••");
+  await configReveal.getByRole("button", { name: "Hide MCP configuration", exact: true }).click();
+  await expect(config).toContainText("Bearer ••••••••");
+  await tokenReveal.getByRole("button", { name: "Show token", exact: true }).click();
+  await expect(tokenField).toHaveText(token);
+  await expect(config).toContainText("Bearer ••••••••");
+  await tokenReveal.getByRole("button", { name: "Hide token", exact: true }).click();
   expect(inputs).toHaveLength(1);
   const input = (
     JSON.parse(inputs[0]!) as {
@@ -620,11 +650,14 @@ test("API key page: problems show next to their section, then the secret once; D
   await keyButton(page).click();
   await expect(page.getByRole("heading", { name: "Your new API key" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy API key" })).toBeVisible();
-  const secret =
-    (
-      await page.locator('[data-secret-reveal] [data-slot="copy-field-value"]').textContent()
-    )?.trim() ?? "";
-  expect(secret).toMatch(/^kbk_/);
+  const reveal = page.locator("[data-secret-reveal]");
+  const value = reveal.locator('[data-slot="copy-field-value"]');
+  await expect(value).toHaveText("••••••••");
+  await reveal.getByRole("button", { name: "Show API key", exact: true }).click();
+  await expect(value).toHaveText(/^kbk_/);
+  const secret = (await value.textContent()) ?? "";
+  await reveal.getByRole("button", { name: "Hide API key", exact: true }).click();
+  await expect(value).toHaveText("••••••••");
   await page.getByRole("link", { name: "Done", exact: true }).click();
   await expect(page).toHaveURL(/\/en-US\/settings\/api-keys$/);
   await expect(page.getByText(name, { exact: true })).toBeVisible();

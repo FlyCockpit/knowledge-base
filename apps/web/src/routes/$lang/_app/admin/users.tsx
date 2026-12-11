@@ -7,7 +7,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@knowledge-base/ui/components/card";
-import { CopyField } from "@knowledge-base/ui/components/copy-field";
 import {
   Dialog,
   DialogContent,
@@ -42,6 +41,7 @@ import { EmptyState } from "@/components/empty-state";
 import { LoadMore } from "@/components/load-more";
 import { PageHeader, PageShell } from "@/components/page-shell";
 import { QueryBoundary } from "@/components/query-boundary";
+import { SecretReveal } from "@/components/secret-reveal";
 import { SegmentedControl } from "@/components/segmented-control";
 import { SkeletonList } from "@/components/skeleton-list";
 import { announceArchivedWithUndo } from "@/hooks/archive-undo";
@@ -658,8 +658,9 @@ function RevealInviteDialog({
         {reveal?.setPasswordUrl && (
           <div className="min-w-0 space-y-1.5">
             <Label>{t("admin:users.setPasswordLinkLabel")}</Label>
-            <CopyField
+            <SecretReveal
               value={reveal.setPasswordUrl}
+              label={t("common:secretReveal.setPasswordLink")}
               copyLabel={t("admin:users.copySetPasswordLinkAriaLabel")}
               onCopied={() => toast.success(t("admin:users.setPasswordLinkCopied"))}
               onCopyError={() => toast.error(t("errors:couldNotCopy"))}

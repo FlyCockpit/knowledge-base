@@ -35,6 +35,7 @@
     "delete": "Delete",
     "deleting": "Deleting…",
     "edit": "Edit",
+    "hide": "Hide",
     "manage": "Manage",
     "reload": "Reload",
     "refresh": "Refresh",
@@ -42,9 +43,20 @@
     "save": "Save",
     "saveChanges": "Save changes",
     "saving": "Saving…",
+    "show": "Show",
     "tryAgain": "Try again",
     "loadMore": "Load more",
     "loadingMore": "Loading…"
+  },
+  "secretReveal": {
+    "show": "Show {{label}}",
+    "hide": "Hide {{label}}",
+    "apiKey": "API key",
+    "mcpToken": "token",
+    "mcpConfig": "MCP configuration",
+    "setPasswordLink": "set-password link",
+    "setupKey": "setup key",
+    "backupCodes": "backup codes"
   },
   "fileDrop": {
     "ignored": "That file can't be dropped here."

@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { SecretReveal } from "@/components/secret-reveal";
 
 const fixture = vi.hoisted(() => ({
   config: undefined as Record<string, unknown> | undefined,
@@ -119,10 +120,8 @@ vi.mock("@knowledge-base/ui/components/sileo", () => ({
   toast: { error: fixture.toastError, success: fixture.toastSuccess },
 }));
 
-vi.mock("@/components/two-factor-setup-details", () => ({
-  TwoFactorSetupDetails: ({ totpURI, backupCodes }: { totpURI: string; backupCodes: string[] }) => (
-    <div data-testid="totp-details" data-uri={totpURI} data-codes={backupCodes.join(",")} />
-  ),
+vi.mock("@/components/lazy-qr-code", () => ({
+  LazyQRCode: ({ value }: { value: string }) => <svg data-testid="totp-qr" data-uri={value} />,
 }));
 
 const { Route } = await import("./setup");
@@ -409,15 +408,57 @@ async function fillAndSubmitAccountForm(overrides?: Partial<Record<string, strin
 
 async function clickButton(label: string) {
   const btn = walkElements(container).find(
-    (el) => el.localName === "button" && el.textContent.includes(label),
+    (el) =>
+      el.localName === "button" &&
+      (el.textContent.includes(label) || el.getAttribute("aria-label") === label),
   );
   if (!btn) throw new Error(`missing button containing "${label}"`);
-  const onClick = reactPropsOf(btn).onClick as (() => void) | undefined;
+  const onClick = reactPropsOf(btn).onClick as (() => void | Promise<void>) | undefined;
   if (!onClick) throw new Error(`button "${label}" has no onClick handler`);
   await act(async () => {
-    onClick();
+    await onClick();
   });
 }
+
+describe("SecretReveal", () => {
+  it.each([
+    { value: "example-key", maskedValue: "••••••••", multiline: false },
+    {
+      value: '{\n  "Authorization": "Bearer example-token"\n}',
+      maskedValue: '{\n  "Authorization": "Bearer ••••••••"\n}',
+      multiline: true,
+    },
+  ])("starts masked, copies the original, and can show and hide ($multiline)", async (props) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await act(async () => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <SecretReveal
+            value={props.value}
+            label="fixture"
+            multiline={props.multiline}
+            maskedValue={props.multiline ? props.maskedValue : undefined}
+            copyLabel="Copy fixture"
+          />
+        </I18nextProvider>,
+      );
+    });
+    const display = () =>
+      walkElements(container).find((el) => el.localName === (props.multiline ? "pre" : "code"))
+        ?.textContent;
+    expect(display()).toBe(props.maskedValue);
+    await clickButton("Copy fixture");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(props.value);
+    expect(display()).toBe(props.maskedValue);
+    await clickButton("Show fixture");
+    expect(display()).toBe(props.value);
+    await clickButton("Copy fixture");
+    expect(writeText.mock.calls).toEqual([[props.value], [props.value]]);
+    await clickButton("Hide fixture");
+    expect(display()).toBe(props.maskedValue);
+  });
+});
 
 describe("/$lang/setup", () => {
   it("renders the container-log token instructions and account fields when available", () => {
@@ -528,11 +569,12 @@ describe("/$lang/setup", () => {
       data: { user: { id: "admin-1" } },
       error: null,
     });
+    const secret = "JBSWY3DPEHPK3PXP";
+    const totpURI = `otpauth://totp/KnowledgeBase:admin@example.test?secret=${secret}&issuer=KnowledgeBase`;
     fixture.twoFactorEnable.mockResolvedValueOnce({
       data: {
         method: "totp",
-        totpURI:
-          "otpauth://totp/KnowledgeBase:admin@example.test?secret=JBSWY3DPEHPK3PXP&issuer=KnowledgeBase",
+        totpURI,
         backupCodes: ["CODE-1", "CODE-2"],
       },
       error: null,
@@ -565,9 +607,26 @@ describe("/$lang/setup", () => {
       password: "a-very-long-password-1234",
       method: "totp",
     });
-    expect(
-      walkElements(container).find((el) => el.getAttribute("data-testid") === "totp-details"),
-    ).toBeDefined();
+    const elements = walkElements(container);
+    const qr = elements.find((el) => el.getAttribute("data-testid") === "totp-qr");
+    expect(qr?.getAttribute("data-uri")).toBe(totpURI);
+    expect(elements.find((el) => el.localName === "code")?.textContent).toBe("••••••••");
+    expect(elements.find((el) => el.localName === "pre")?.textContent).toBe("••••••••\n••••••••");
+    expect(container.textContent).not.toContain(secret);
+    expect(container.textContent).not.toContain("CODE-1");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await clickButton(enAuth.twoFactor.copySecretAriaLabel);
+    await clickButton(enAuth.twoFactor.copyBackupCodesAriaLabel);
+    expect(writeText.mock.calls).toEqual([[secret], ["CODE-1\nCODE-2"]]);
+    await clickButton("Show setup key");
+    expect(container.textContent).toContain(secret);
+    expect(container.textContent).not.toContain("CODE-1");
+    await clickButton("Hide setup key");
+    await clickButton("Show backup codes");
+    expect(container.textContent).not.toContain(secret);
+    expect(container.textContent).toContain("CODE-1\nCODE-2");
+    await clickButton("Hide backup codes");
 
     const codeInput = walkElements(container).find(
       (el) => el.localName === "input" && el.getAttribute("id") === "setup-verify-code",

@@ -1,3 +1,4 @@
+import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enSettings from "@knowledge-base/locales/src/en-US/settings.json";
 import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
@@ -147,7 +148,7 @@ describe("CredentialList", () => {
       fallbackLng: "en-US",
       ns: ["settings"],
       defaultNS: "settings",
-      resources: { "en-US": { settings: enSettings } },
+      resources: { "en-US": { settings: enSettings, common: enCommon } },
       interpolation: { escapeValue: false },
       react: { useSuspense: false },
     });
@@ -278,14 +279,16 @@ describe("CredentialList", () => {
     expect(html()).toContain(enSettings.credentials.neverExpires);
   });
 
-  it("reveals the one-time secret with a copy control and a warning", () => {
+  it("masks the one-time secret and keeps its copy control and warning", () => {
     const markup = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}>
         <PatSecretReveal secret={SECRET} />
       </I18nextProvider>,
     );
-    expect(markup).toContain(SECRET);
+    expect(markup).not.toContain(SECRET);
+    expect(markup).toContain("••••••••");
     expect(markup).toContain(enSettings.credentials.secretOnce);
+    expect(markup).toContain('aria-label="Show token"');
     expect(markup).toContain('data-slot="copy-field"');
   });
 });

@@ -35,6 +35,7 @@
     "delete": "Eliminar",
     "deleting": "Eliminando…",
     "edit": "Editar",
+    "hide": "Ocultar",
     "manage": "Administrar",
     "reload": "Recargar",
     "refresh": "Actualizar",
@@ -42,9 +43,20 @@
     "save": "Guardar",
     "saveChanges": "Guardar cambios",
     "saving": "Guardando…",
+    "show": "Mostrar",
     "tryAgain": "Intentar de nuevo",
     "loadMore": "Cargar más",
     "loadingMore": "Cargando…"
+  },
+  "secretReveal": {
+    "show": "Mostrar {{label}}",
+    "hide": "Ocultar {{label}}",
+    "apiKey": "clave de API",
+    "mcpToken": "token",
+    "mcpConfig": "configuración de MCP",
+    "setPasswordLink": "enlace para elegir contraseña",
+    "setupKey": "clave de configuración",
+    "backupCodes": "códigos de respaldo"
   },
   "fileDrop": {
     "ignored": "Ese archivo no se puede soltar aquí."

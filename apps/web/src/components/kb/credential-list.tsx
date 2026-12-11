@@ -555,10 +555,11 @@ function GrantPermissions({ grant }: { grant: GrantRow }) {
 
 /** One-time secret display. Rendered only inside the open create dialog. */
 export function PatSecretReveal({ secret }: { secret: string }) {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "common"]);
   return (
     <SecretReveal
       value={secret}
+      label={t("common:secretReveal.mcpToken")}
       title={t("credentials.secretOnce")}
       copyLabel={t("credentials.copySecret")}
     />

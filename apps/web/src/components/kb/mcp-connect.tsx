@@ -5,6 +5,7 @@ import { ExternalLink, KeyRound } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { SECRET_MASK, SecretReveal } from "@/components/secret-reveal";
 import { SegmentedControl } from "@/components/segmented-control";
 import {
   KB_DOCS,
@@ -32,9 +33,11 @@ export function McpClientSetup({
   token?: string;
   initialClient?: McpClient;
 }) {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "common"]);
   const [client, setClient] = useState<McpClient>(initialClient);
   const mode = token === undefined ? "oauth" : "token";
+  const code = mcpClientSnippet(client, serverUrl, token);
+  const copyLabel = t("connect.copySnippet", { client: t(`connect.clients.${client}`) });
   return (
     <div className="min-w-0 space-y-3">
       <SegmentedControl<McpClient>
@@ -43,10 +46,17 @@ export function McpClientSetup({
         ariaLabel={t("connect.clientLabel")}
         items={MCP_CLIENTS.map((value) => ({ value, label: t(`connect.clients.${value}`) }))}
       />
-      <CodeSnippet
-        code={mcpClientSnippet(client, serverUrl, token)}
-        copyLabel={t("connect.copySnippet", { client: t(`connect.clients.${client}`) })}
-      />
+      {client === "other" && token !== undefined ? (
+        <SecretReveal
+          value={code}
+          label={t("common:secretReveal.mcpConfig")}
+          multiline
+          maskedValue={mcpClientSnippet(client, serverUrl, SECRET_MASK)}
+          copyLabel={copyLabel}
+        />
+      ) : (
+        <CodeSnippet code={code} copyLabel={copyLabel} />
+      )}
       <p className="text-sm text-muted-foreground">
         {t(`connect.hints.${mode}.${client}`, {
           name: MCP_SERVER_NAME,
