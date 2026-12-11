@@ -215,11 +215,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/cli -> target
-      - name: Native CPU build prerequisites
-        if: runner.os == 'macOS'
+      - name: Export Xcode libclang path on Intel macOS
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        shell: bash
         run: |
-          brew install llvm cmake
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          clang="$(xcrun --find clang)"
+          libclang="$(cd "${clang%/*}/../lib" && pwd)"
+          test -r "$libclang/libclang.dylib"
+          cmake --version
+          echo "LIBCLANG_PATH=$libclang" >> "$GITHUB_ENV"
       - run: cargo fetch --locked
       - run: cargo check --workspace --all-targets --locked --target ${{ matrix.target }}
       - name: Real SQLite on remaining release architecture
