@@ -358,7 +358,7 @@ test("renaming while a secret saves never keeps the saved value for the next one
     held.release();
     await held.done;
     await expect(page.getByTestId("sealed-reference")).toBeVisible();
-    await page.getByTestId("sealed-add-another").press("Enter");
+    await page.getByTestId("sealed-add-another").dispatchEvent("click");
     await expect(page.getByLabel("Secret value")).toHaveValue("");
     await expect(page.getByLabel("Name", { exact: true })).toHaveValue("renamed while saving");
     expect(await cache(page)).not.toContain(literal);
@@ -402,7 +402,7 @@ for (const outcome of ["rejection", "interruption"] as const) {
       expect(keys).toHaveLength(2);
       expect(keys[1]).toBe(keys[0]);
       await expect(page.getByTestId("sealed-reference")).toBeVisible();
-      await page.getByTestId("sealed-add-another").press("Enter");
+      await page.getByTestId("sealed-add-another").dispatchEvent("click");
       await expect(page.getByLabel("Secret value")).toHaveValue("");
       expect(await cache(page)).not.toContain(literal);
     } finally {

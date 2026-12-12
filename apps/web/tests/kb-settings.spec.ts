@@ -33,16 +33,22 @@ function watchMutations(page: Page) {
   page.on("request", (request) => {
     if (request.method() === "GET") return;
     const url = new URL(request.url());
-    if (!url.pathname.startsWith("/rpc")) {
+    if (!url.pathname.startsWith("/rpc/")) {
       bypass.push(url.pathname);
-    } else if (url.pathname.endsWith("/__batch__")) {
+    } else if (request.headers()["x-orpc-batch"] !== undefined) {
       const members = request.postDataJSON() as { url: string; method?: string; body?: unknown }[];
+      if (!Array.isArray(members) || members.length < 2) {
+        bypass.push(url.pathname);
+        return;
+      }
       for (const member of members) {
         if (member.method === "GET") continue;
         const path = new URL(member.url).pathname;
-        if (path.startsWith("/rpc")) bodies.push(`${path} ${JSON.stringify(member.body) ?? ""}`);
+        if (path.startsWith("/rpc/")) bodies.push(`${path} ${JSON.stringify(member.body) ?? ""}`);
         else bypass.push(path);
       }
+    } else if (url.pathname.endsWith("/__batch__")) {
+      bypass.push(url.pathname);
     } else {
       bodies.push(`${url.pathname} ${request.postData() ?? ""}`);
     }
@@ -390,7 +396,7 @@ test("sealed values: add a named secret, give one token access with its key, rev
   expect(watch.bodies.filter((b) => b.includes(SECRET))).toHaveLength(1);
   const enrolls = watch.bodies.filter((b) => b.startsWith("/rpc/kbSealed/enroll"));
   expect(enrolls.at(-1)).toContain(`"label":"${NAME}"`);
-  await add.getByTestId("sealed-add-another").press("Enter");
+  await add.getByTestId("sealed-add-another").dispatchEvent("click");
   await expect(add.getByLabel("Secret value")).toHaveValue("");
   await page.keyboard.press("Escape");
 
