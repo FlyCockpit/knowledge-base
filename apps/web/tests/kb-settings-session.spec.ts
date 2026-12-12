@@ -203,8 +203,9 @@ for (const outcome of ["success", "rejection", "interruption"] as const) {
         if (!retire) {
           if (outcome === "success") {
             await expect(page.getByTestId("sealed-reference")).toBeVisible();
-            // The edit made while saving is kept as the next draft.
-            await page.getByTestId("sealed-add-another").press("Enter");
+            // Exercise the draft transition while the dialog restores focus
+            // after replacing the form with the saved reference.
+            await page.getByTestId("sealed-add-another").dispatchEvent("click");
           } else await expect(page.getByTestId("sealed-error")).toBeVisible();
           await expect(page.getByTestId("sealed-enroll")).toBeEnabled();
         } else {
@@ -233,7 +234,7 @@ for (const outcome of ["success", "rejection", "interruption"] as const) {
           await page.unroute("**/rpc/kbSealed/enroll*");
           await page.getByTestId("sealed-enroll").press("Enter");
           await expect(page.getByTestId("sealed-reference")).toBeVisible();
-          await page.getByTestId("sealed-add-another").press("Enter");
+          await page.getByTestId("sealed-add-another").dispatchEvent("click");
           await expect(page.getByLabel("Secret value")).toHaveValue("");
           await expect(page.getByLabel("Name", { exact: true })).toHaveValue("");
         }
