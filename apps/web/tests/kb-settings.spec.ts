@@ -36,13 +36,29 @@ function watchMutations(page: Page) {
     if (!url.pathname.startsWith("/rpc/")) {
       bypass.push(url.pathname);
     } else if (request.headers()["x-orpc-batch"] !== undefined) {
-      const members = request.postDataJSON() as { url: string; method?: string; body?: unknown }[];
-      if (!Array.isArray(members) || members.length < 2) {
+      if (request.method() !== "POST" || !url.pathname.endsWith("/__batch__")) {
+        bypass.push(url.pathname);
+        return;
+      }
+      let members: { url: string; method?: string; body?: unknown }[];
+      try {
+        members = request.postDataJSON();
+      } catch {
+        bypass.push(url.pathname);
+        return;
+      }
+      if (
+        !Array.isArray(members) ||
+        members.length < 2 ||
+        members.some(
+          (member) =>
+            typeof member?.url !== "string" || !URL.canParse(member.url) || member.method === "GET",
+        )
+      ) {
         bypass.push(url.pathname);
         return;
       }
       for (const member of members) {
-        if (member.method === "GET") continue;
         const path = new URL(member.url).pathname;
         if (path.startsWith("/rpc/")) bodies.push(`${path} ${JSON.stringify(member.body) ?? ""}`);
         else bypass.push(path);
