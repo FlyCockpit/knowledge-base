@@ -64,6 +64,7 @@ const ROLE_ENV: &str = "KB_LOCAL_LOCKS_TEST_ROLE";
 const ROOT_ENV: &str = "KB_LOCAL_LOCKS_TEST_ROOT";
 const PROBE_ENV: &str = "KB_LOCAL_LOCKS_TEST_PROBE";
 const RELEASE_ENV: &str = "KB_LOCAL_LOCKS_TEST_RELEASE";
+const HANDOFF_UNWIND: &str = "injected handoff unwind";
 
 fn temp_base(tag: &str) -> TestDir {
     let base = temp_dir::unique_path(&format!("kb-local-locks-{tag}"));
@@ -77,7 +78,17 @@ fn temp_base(tag: &str) -> TestDir {
 fn handoff_fixture(tag: &str, panics: bool, body: impl FnOnce(&Path)) {
     const FIXTURE: &str = "KB_TEST_HANDOFF_FIXTURE";
     if let Some(root) = std::env::var_os(FIXTURE) {
-        body(Path::new(&root));
+        if panics {
+            let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                body(Path::new(&root));
+            }))
+            .expect_err("handoff body must unwind");
+            if unwind.downcast_ref::<&str>() != Some(&HANDOFF_UNWIND) {
+                std::panic::resume_unwind(unwind);
+            }
+        } else {
+            body(Path::new(&root));
+        }
         return;
     }
     let mut base = temp_base(tag);
@@ -103,18 +114,11 @@ fn handoff_fixture(tag: &str, panics: bool, body: impl FnOnce(&Path)) {
         .expect("native handoff scope")
         .wait_with_output()
         .expect("handoff scope output");
-    assert_eq!(
+    assert!(
         output.status.success(),
-        !panics,
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    if panics {
-        assert!(
-            base.join("unwind-admitted").exists(),
-            "panic must follow actual handoff admission"
-        );
-    }
 }
 
 fn say(line: &str) {
@@ -894,8 +898,8 @@ fn handoff_unwind(role: &str) {
         if role == "fork-paused" {
             assert!(child.wait().expect("handoff unwind fixture").success());
         }
-        std::fs::write(base.join("unwind-admitted"), "admitted").expect("handoff unwind fixture");
-        panic!("injected handoff unwind");
+        // Exercise Drop without reporting the injected unwind as a panic in CI.
+        std::panic::resume_unwind(Box::new(HANDOFF_UNWIND));
     });
 }
 

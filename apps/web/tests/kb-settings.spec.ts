@@ -33,8 +33,19 @@ function watchMutations(page: Page) {
   page.on("request", (request) => {
     if (request.method() === "GET") return;
     const url = new URL(request.url());
-    if (url.pathname.startsWith("/rpc")) bodies.push(`${url.pathname} ${request.postData() ?? ""}`);
-    else bypass.push(url.pathname);
+    if (!url.pathname.startsWith("/rpc")) {
+      bypass.push(url.pathname);
+    } else if (url.pathname.endsWith("/__batch__")) {
+      const members = request.postDataJSON() as { url: string; method?: string; body?: unknown }[];
+      for (const member of members) {
+        if (member.method === "GET") continue;
+        const path = new URL(member.url).pathname;
+        if (path.startsWith("/rpc")) bodies.push(`${path} ${JSON.stringify(member.body) ?? ""}`);
+        else bypass.push(path);
+      }
+    } else {
+      bodies.push(`${url.pathname} ${request.postData() ?? ""}`);
+    }
   });
   return { bodies, bypass };
 }

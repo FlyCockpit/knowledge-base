@@ -93,8 +93,8 @@ impl ProcessChild {
 
 // A registry of held store locks. Git spawns reuse current identity-matched
 // ownership or acquire their own lease; ordinary WriteGuards never reuse it.
-// Weak entries cannot keep ownership alive. Nonblocking acquisition/register
-// and native spawn share this mutex; OS/child waits happen outside it.
+// Weak entries cannot keep ownership alive. The mutex covers lookup and
+// registration. The selected strong lease pins ownership through native spawn.
 static OWNERS: Mutex<Vec<Weak<LockOwner>>> = Mutex::new(Vec::new());
 
 /// Bound on every blocking store/KB lock admission, including the lease a
@@ -205,6 +205,7 @@ fn with_owner<T>(
                             .map_err(std::io::Error::other)?
                     {
                         check_deadline()?;
+                        drop(owners);
                         return spawn(Some(owner));
                     }
                 }
@@ -215,6 +216,7 @@ fn with_owner<T>(
                     lock.validate_path(paths).map_err(std::io::Error::other)?;
                     check_deadline()?;
                     owners.push(Arc::downgrade(&lock.owner));
+                    drop(owners);
                     return spawn(Some(lock.owner));
                 }
             }
@@ -1244,6 +1246,38 @@ mod tests {
         return spawn_git(command, Some(paths)).map(TestChild);
         #[cfg(windows)]
         spawn_git(command, Some(paths), crate::win::Input::Null).map(TestChild)
+    }
+
+    #[test]
+    fn managed_launch_does_not_block_admission_to_another_store() {
+        if in_isolated_process("managed_launch_does_not_block_admission_to_another_store") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "kb-launch-admission-{}",
+            crate::state::new_uuid_v4().expect("fixture")
+        ));
+        let first = crate::Store::open(&root.join("first")).expect("fixture");
+        let second = crate::Store::open(&root.join("second")).expect("fixture");
+        for reuse in [false, true] {
+            let predecessor = reuse.then(|| first.lock_write(&[]).expect("fixture"));
+            let (lease_pinned, other_admitted) = with_owner(Some(&first.paths), |owner| {
+                // Observe admission from inside the launch boundary, where
+                // a slow native spawn previously held the registry.
+                let probe =
+                    open_lock_file(&first.paths, &first.paths.store_lock_file()).expect("fixture");
+                let pinned =
+                    owner.is_some() && matches!(probe.try_lock(), Err(TryLockError::WouldBlock));
+                let admitted = second.try_lock_write(&[]).expect("fixture").is_some();
+                Ok((pinned, admitted))
+            })
+            .expect("launch admission");
+            drop(predecessor);
+            assert!(lease_pinned && other_admitted, "reuse={reuse}");
+        }
+        drop(second);
+        drop(first);
+        std::fs::remove_dir_all(root).expect("fixture cleanup");
     }
 
     #[test]
