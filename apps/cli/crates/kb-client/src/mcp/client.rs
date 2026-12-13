@@ -269,30 +269,6 @@ impl McpClient {
         .await
     }
 
-    /// Forwarding-internal typed call: validate the connection's schema,
-    /// remove only additional closed-object fields, then pinned typed decode.
-    pub async fn call_projected<T: Tool>(
-        &self,
-        input: &T::Input,
-        ctl: &CallControl,
-    ) -> Result<T::Output, ClientError> {
-        ctl.run(async {
-            let server = self.verified_output(T::NAME)?;
-            let input = input.clone();
-            let arguments = ctl
-                .cpu(move || Ok(crate::encode_input::<T>(&input)?))
-                .await?;
-            self.exchange(
-                Method::ToolsCall(T::NAME),
-                Some(arguments),
-                ctl,
-                move |result| protocol::decode_projected_result::<T>(result, &server),
-            )
-            .await
-        })
-        .await
-    }
-
     /// Like [`McpClient::call`], retrying retryable failures up to
     /// `max_attempts` total within the same deadline. Every attempt sends the
     /// identical arguments (same idempotency key); only the JSON-RPC id changes.
@@ -331,12 +307,16 @@ impl McpClient {
         arguments: Value,
         ctl: &CallControl,
     ) -> Result<T::Output, ClientError> {
+        let server = self
+            .verified
+            .get()
+            .and_then(|list| list.server_output(T::NAME))
+            .cloned();
         self.exchange(
             Method::ToolsCall(T::NAME),
             Some(arguments),
             ctl,
-            protocol::decode_tool_result::<T>
-                as fn(Map<String, Value>) -> Result<T::Output, ClientError>,
+            move |result| protocol::decode_tool_result::<T>(result, server.as_ref()),
         )
         .await
     }

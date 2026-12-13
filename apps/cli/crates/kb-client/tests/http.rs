@@ -501,7 +501,7 @@ async fn forwarding_mock(
 }
 
 #[tokio::test]
-async fn n7_forwarding_and_projection_fail_closed_without_verified_binding() {
+async fn forwarding_requires_a_verified_binding() {
     let server = mock(|_, _| Reply::Hang).await;
     let client = server.client(CANARY);
     assert_eq!(
@@ -515,18 +515,11 @@ async fn n7_forwarding_and_projection_fail_closed_without_verified_binding() {
             .unwrap_err(),
         ClientError::IncompatibleCatalog
     );
-    assert_eq!(
-        client
-            .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
-            .await
-            .unwrap_err(),
-        ClientError::IncompatibleCatalog
-    );
     assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
-async fn r1b_admitted_integer_bounds_reject_bad_forwarded_and_projected_results() {
+async fn admitted_integer_bounds_reject_bad_forwarded_results() {
     for (key, bound, outside) in [
         (
             "minimum",
@@ -562,25 +555,20 @@ async fn r1b_admitted_integer_bounds_reject_bad_forwarded_and_projected_results(
                     &fixture_control(),
                 )
                 .await;
-            let projected = client
-                .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
-                .await;
             if ok {
                 assert_eq!(
                     forward.unwrap()["structuredContent"]["data"]["extra"],
                     json!(bound)
                 );
-                assert!(projected.is_ok());
             } else {
                 assert_eq!(forward.unwrap_err(), ClientError::MalformedResponse);
-                assert_eq!(projected.unwrap_err(), ClientError::MalformedResponse);
             }
         }
     }
 }
 
 #[tokio::test]
-async fn n7_binding_is_per_client_and_plain_typed_calls_stay_exact() {
+async fn binding_is_per_client_and_base_list_stays_typed() {
     let mut tools = kb_client::mcp::catalog::catalog().unwrap();
     let at = row(&tools, "knowledge_bases_list");
     tools[at]["outputSchema"]["properties"]["data"]["properties"]["extra"] =
@@ -606,12 +594,6 @@ async fn n7_binding_is_per_client_and_plain_typed_calls_stay_exact() {
                 json!({}),
                 &fixture_control()
             )
-            .await
-            .is_ok()
-    );
-    assert!(
-        client
-            .call_projected::<BasesList>(&input::<BasesList>(), &fixture_control())
             .await
             .is_ok()
     );
@@ -1486,13 +1468,6 @@ async fn all_public_entries_reject_abandoned_calls_before_dispatch() {
         assert_eq!(
             client
                 .call::<DocumentsGet>(&input::<DocumentsGet>(), &control)
-                .await
-                .unwrap_err(),
-            expected
-        );
-        assert_eq!(
-            client
-                .call_projected::<DocumentsGet>(&input::<DocumentsGet>(), &control)
                 .await
                 .unwrap_err(),
             expected

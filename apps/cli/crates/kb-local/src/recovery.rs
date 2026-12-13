@@ -484,13 +484,13 @@ impl Store {
         self.read_kb_sampled(kb, || Ok(()))
     }
 
+    /// Read under a write guard whose publication recovery has already run.
     pub(crate) fn read_kb_locked(
         &self,
         guard: &WriteGuard,
         kb: &KbId,
     ) -> Result<KbRecord, StoreError> {
         self.check_guard(guard)?;
-        self.recover_pending(guard, Some(kb))?;
         let record = self.kb(kb)?.ok_or(StoreError::NotFound)?;
         match record.state {
             KbState::RepairRequired => {

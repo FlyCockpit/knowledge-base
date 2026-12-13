@@ -640,7 +640,7 @@ pub struct IndexStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RebuildPendingNotice {
     pub kb_id: KbId,
     pub code: RebuildPendingCode,
@@ -648,7 +648,7 @@ pub struct RebuildPendingNotice {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct LexicalOnlyNotice {
     pub kb_id: KbId,
     pub code: LexicalOnlyCode,
@@ -679,14 +679,14 @@ pub struct ProviderSummary {
 
 /// Untrusted citation text; render clickable only for safe schemes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct DocCitation {
     pub label: String,
     pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetRef {
     pub path: KbPath,
     pub hash: ContentHash,
@@ -724,7 +724,7 @@ pub struct DocumentListItem {
 /// Token ordinals are source-body whitespace-word ordinals; bytes are UTF-8
 /// body bytes after front matter. Ends are exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CitationSpan {
     pub start_token: u64,
     pub end_token: u64,
@@ -733,7 +733,7 @@ pub struct CitationSpan {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CitationHit {
     pub knowledge_base_id: KbId,
     pub knowledge_base_name: String,
@@ -799,6 +799,36 @@ impl SearchAllStatus {
     pub fn searched(self) -> bool {
         matches!(self, SearchAllStatus::Ok | SearchAllStatus::LexicalOnly)
     }
+}
+
+/// One `knowledge_search_all` row. Searched rows carry the base's index fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAllBase {
+    pub kb_id: KbId,
+    pub status: SearchAllStatus,
+    pub hit_count: u64,
+    #[serde(deserialize_with = "nullable")]
+    pub generation_id: Option<KbId>,
+    #[serde(deserialize_with = "nullable")]
+    pub freshness: Option<Freshness>,
+    #[serde(deserialize_with = "nullable")]
+    pub indexed_commit_sha: Option<Sha>,
+    #[serde(deserialize_with = "nullable")]
+    pub head_sha: Option<Sha>,
+    pub index_notices: Vec<IndexNotice>,
+    #[serde(deserialize_with = "nullable")]
+    pub retry_after_seconds: Option<u64>,
+}
+
+/// Search results can carry additive fields from a verified remote schema.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAllOutput {
+    pub results: Vec<SearchAllHit>,
+    pub order: RankInterleaved,
+    pub limit_per_base: u64,
+    pub knowledge_bases: Vec<SearchAllBase>,
 }
 
 /// One merged hit: a `knowledge_search` hit plus its 1-based rank inside its
@@ -1089,17 +1119,6 @@ tool_structs! {
         indexed_commit_sha: null Sha, head_sha: req Sha, index_notices: req Vec<IndexNotice>,
     }
     SearchAllInput { query: req String, kb_ids: opt Vec<KbId>, limit_per_base: opt u64 }
-    /// One `knowledge_search_all` row: searched rows carry the base's index
-    /// fields, every other row has them `null` (and no notices).
-    SearchAllBase {
-        kb_id: req KbId, status: req SearchAllStatus, hit_count: req u64,
-        generation_id: null KbId, freshness: null Freshness, indexed_commit_sha: null Sha,
-        head_sha: null Sha, index_notices: req Vec<IndexNotice>, retry_after_seconds: null u64,
-    }
-    SearchAllOutput {
-        results: req Vec<SearchAllHit>, order: req RankInterleaved, limit_per_base: req u64,
-        knowledge_bases: req Vec<SearchAllBase>,
-    }
     StructuredSearchInput {
         kb_id: req KbId, limit: opt u64, cursor: cursor String, query: opt String,
         r#type: opt String, title: opt String, tags: opt Vec<String>,
@@ -1280,7 +1299,6 @@ mod tests {
         for mixed in [
             serde_json::json!({"kbId":kb,"code":"LEXICAL_ONLY","detail":"EMBEDDING_MODEL_CHANGED"}),
             serde_json::json!({"kbId":kb,"code":"EMBEDDING_REBUILD_PENDING","detail":"NO_EMBEDDING_PROFILE"}),
-            serde_json::json!({"kbId":kb,"code":"LEXICAL_ONLY","detail":"NO_EMBEDDING_PROFILE","extra":1}),
         ] {
             assert!(serde_json::from_value::<IndexNotice>(mixed).is_err());
         }

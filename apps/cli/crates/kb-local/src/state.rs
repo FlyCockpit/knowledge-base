@@ -352,23 +352,12 @@ pub fn apply_migrations(
     conn: &mut Connection,
     migrations: &[Migration],
 ) -> Result<i64, StoreError> {
-    if migrations.is_empty() {
-        return Err(StoreError::RecoveryRequired(
-            "state.sqlite migration table is empty".into(),
-        ));
-    }
-    for (idx, migration) in migrations.iter().enumerate() {
-        let expected = i64::try_from(idx + 1).map_err(|_| {
-            StoreError::RecoveryRequired("state.sqlite migration version overflow".into())
-        })?;
-        if migration.version != expected {
-            return Err(StoreError::RecoveryRequired(format!(
-                "state.sqlite migration `{}` has version {}, expected {expected}",
-                migration.name, migration.version
-            )));
-        }
-    }
-    let target = migrations[migrations.len() - 1].version;
+    let target = migrations
+        .last()
+        .ok_or_else(|| {
+            StoreError::RecoveryRequired("state.sqlite migration table is empty".into())
+        })?
+        .version;
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(recovery_on_corrupt)?;
@@ -522,5 +511,20 @@ fn recovery_on_corrupt_store(error: StoreError) -> StoreError {
     match error {
         StoreError::Sqlite(inner) => recovery_on_corrupt(inner),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_consecutive_from_version_one() {
+        assert!(
+            MIGRATIONS
+                .iter()
+                .map(|migration| migration.version)
+                .eq(1..=SCHEMA_VERSION)
+        );
     }
 }

@@ -372,6 +372,12 @@ pub fn conforms(schema: &Value, value: &Value) -> bool {
     check(schema, value, &mut String::new()).is_ok()
 }
 
+/// Bound actual work when evaluating a schema advertised by a remote server.
+pub(crate) fn conforms_remote(schema: &Value, value: &Value) -> bool {
+    let mut work = 16 * 1024 * 1024;
+    evaluate(schema, value, &mut String::new(), &mut work).is_ok() && work > 0
+}
+
 /// Canonical tool description for transport advertisement.
 pub fn tool_description(tool: &str) -> Result<&'static str, SchemaViolation> {
     artifact()?
@@ -510,6 +516,30 @@ pub(crate) fn audit_schema(schema: &Value) -> Result<(), SchemaViolation> {
                 for child in value.as_array().ok_or(artifact_error("combinator"))? {
                     audit_schema(child)?;
                 }
+            }
+            "minLength"
+            | "maxLength"
+            | "minItems"
+            | "maxItems"
+            | "x-kb-utf8-max-bytes"
+            | "x-kb-json-encoded-max-bytes"
+            | "x-kb-json-depth-max"
+                if as_usize(value).is_none() =>
+            {
+                return Err(artifact_error("invalid-length-bound"));
+            }
+            "minimum" | "maximum"
+                if value
+                    .as_f64()
+                    .is_none_or(|bound| bound.abs() > crate::format::MAX_SAFE_INTEGER as f64) =>
+            {
+                return Err(artifact_error("invalid-numeric-bound"));
+            }
+            "x-kb-base64-canonical"
+                if value.get("minBytes").and_then(as_usize).is_none()
+                    || value.get("maxBytes").and_then(as_usize).is_none() =>
+            {
+                return Err(artifact_error("invalid-base64-bound"));
             }
             "pattern" => {
                 let pattern = value.as_str().ok_or(artifact_error("pattern"))?;
@@ -1008,13 +1038,149 @@ fn check_portable(
     Ok(())
 }
 
+fn charge(work: &mut usize, cost: usize) -> bool {
+    *work = work.saturating_sub(cost);
+    *work > 0
+}
+
+/// Some refinements and equality checks visit an entire subtree. Charge that
+/// work before invoking them, including repeated visits by schema branches.
+fn charge_subtree(work: &mut usize, value: &Value, visits: usize) -> bool {
+    if visits == 0 {
+        return true;
+    }
+    match value {
+        Value::Array(items) => {
+            charge(work, visits) && items.iter().all(|item| charge_subtree(work, item, visits))
+        }
+        Value::Object(fields) => {
+            charge(work, visits)
+                && fields.iter().all(|(key, child)| {
+                    charge(work, visits.saturating_mul(key.len()))
+                        && charge_subtree(work, child, visits)
+                })
+        }
+        Value::String(text) => charge(work, visits.saturating_mul(text.len().saturating_add(1))),
+        _ => charge(work, visits),
+    }
+}
+
+fn check_choices(
+    schema: &Map<String, Value>,
+    options: &[Value],
+    value: &Value,
+    pointer: &str,
+    keyword: &'static str,
+    work: &mut usize,
+) -> Result<(), SchemaViolation> {
+    let mut matched = false;
+    let mut discriminated = None;
+    let mut best: Option<SchemaViolation> = None;
+    for option in options {
+        match evaluate(option, value, &mut pointer.to_owned(), work) {
+            Err(violation) if *work == 0 => return Err(violation),
+            Ok(()) if keyword == "anyOf" => return Ok(()),
+            Ok(()) if matched => return fail(pointer, keyword),
+            Ok(()) => matched = true,
+            Err(violation) => {
+                // A matching `const` discriminator owns the diagnostic. Otherwise
+                // report the deepest member error. Each branch is checked once.
+                if discriminated.is_none()
+                    && option
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|properties| {
+                            let mut consts = properties
+                                .iter()
+                                .filter_map(|(key, sub)| {
+                                    sub.get("const").map(|constant| (key, constant))
+                                })
+                                .peekable();
+                            consts.peek().is_some()
+                                && consts.all(|(key, expected)| value.get(key) == Some(expected))
+                        })
+                {
+                    discriminated = Some(violation);
+                } else if violation.pointer.len() > pointer.len()
+                    && best
+                        .as_ref()
+                        .is_none_or(|b| violation.pointer.len() > b.pointer.len())
+                {
+                    best = Some(violation);
+                }
+            }
+        }
+    }
+    if matched {
+        return Ok(());
+    }
+    if let Some(violation) = discriminated {
+        return Err(violation);
+    }
+    if let Some(violation) = best {
+        return Err(owned_bounds(schema, pointer, violation));
+    }
+    fail(pointer, keyword)
+}
+
 fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), SchemaViolation> {
+    let mut unlimited = usize::MAX;
+    evaluate(schema, value, pointer, &mut unlimited)
+}
+
+fn evaluate(
+    schema: &Value,
+    value: &Value,
+    pointer: &mut String,
+    work: &mut usize,
+) -> Result<(), SchemaViolation> {
+    if *work != usize::MAX && !charge(work, 1) {
+        return fail(pointer, "validation-budget");
+    }
     let schema = match schema {
         Value::Bool(true) => return Ok(()),
         Value::Bool(false) => return fail(pointer, "false"),
         Value::Object(object) => object,
         _ => return fail(pointer, "schema-node"),
     };
+
+    if *work != usize::MAX {
+        let options = |key| {
+            schema
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        };
+        let properties = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .map_or(0, Map::len);
+        let shallow = match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.len(),
+            Value::Object(fields) => fields.len(),
+            _ => 0,
+        };
+        let visits = options("enum")
+            + options("x-kb-unique-items")
+            + options("x-kb-change-paths")
+            + [
+                "const",
+                "x-kb-json-encoded-max-bytes",
+                "x-kb-json-depth-max",
+                "x-kb-iso-range",
+            ]
+            .iter()
+            .filter(|key| schema.contains_key(**key))
+            .count();
+        if !charge(
+            work,
+            shallow + pointer.len() + properties + options("type") + options("required"),
+        ) || !charge_subtree(work, value, visits)
+        {
+            return fail(pointer, "validation-budget");
+        }
+    }
 
     match schema.get("type") {
         Some(Value::String(ty)) if !type_matches(ty, value) => return fail(pointer, "type"),
@@ -1106,7 +1272,7 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Sche
                 for (index, item) in items.iter().enumerate() {
                     let len = pointer.len();
                     pointer.push_str(&format!("/{index}"));
-                    check(item_schema, item, pointer)?;
+                    evaluate(item_schema, item, pointer, work)?;
                     pointer.truncate(len);
                 }
             }
@@ -1122,7 +1288,7 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Sche
                     let len = pointer.len();
                     pointer.push('/');
                     pointer.push_str(key);
-                    check(property_schema, child, pointer)?;
+                    evaluate(property_schema, child, pointer, work)?;
                     pointer.truncate(len);
                 }
             }
@@ -1148,14 +1314,21 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Sche
                         // Caller-chosen keys never enter the pointer.
                         let len = pointer.len();
                         pointer.push_str("/*");
-                        check(additional_schema, child, pointer)?;
+                        evaluate(additional_schema, child, pointer, work)?;
                         pointer.truncate(len);
                     }
                 }
             }
             if let Some(names) = schema.get("propertyNames") {
                 for key in record.keys() {
-                    if check(names, &Value::String(key.clone()), &mut pointer.clone()).is_err() {
+                    if evaluate(
+                        names,
+                        &Value::String(key.clone()),
+                        &mut pointer.clone(),
+                        work,
+                    )
+                    .is_err()
+                    {
                         return fail(pointer, "propertyNames");
                     }
                 }
@@ -1165,78 +1338,36 @@ fn check(schema: &Value, value: &Value, pointer: &mut String) -> Result<(), Sche
     }
 
     let base = pointer.clone();
-    let passes = |sub: &Value| check(sub, value, &mut base.clone()).is_ok();
-    // When no branch matches, report the most specific branch violation (a
-    // deeper pointer) so a caller learns which member was wrong; otherwise
-    // the combinator itself.
-    let deepest = |options: &[Value], keyword: &'static str| {
-        // A discriminated variant (every `const` member it declares matches
-        // the value, as an `op` does) owns the diagnostic, as on the server.
-        let discriminated = options.iter().find(|option| {
-            let Some(properties) = option.get("properties").and_then(Value::as_object) else {
-                return false;
-            };
-            let mut consts = properties
-                .iter()
-                .filter_map(|(key, sub)| sub.get("const").map(|c| (key, c)))
-                .peekable();
-            consts.peek().is_some()
-                && consts.all(|(key, expected)| value.get(key) == Some(expected))
-        });
-        if let Some(option) = discriminated
-            && let Err(violation) = check(option, value, &mut base.clone())
-        {
-            return Err(violation);
-        }
-        let mut best: Option<SchemaViolation> = None;
-        for option in options {
-            if let Err(violation) = check(option, value, &mut base.clone())
-                && violation.pointer.len() > base.len()
-                && best
-                    .as_ref()
-                    .is_none_or(|b| violation.pointer.len() > b.pointer.len())
-            {
-                best = Some(violation);
-            }
-        }
-        match best {
-            Some(violation) => Err(owned_bounds(schema, &base, violation)),
-            None => fail(&base, keyword),
-        }
-    };
-    if let Some(options) = schema.get("anyOf").and_then(Value::as_array)
-        && !options.iter().any(passes)
-    {
-        return deepest(options, "anyOf");
+    if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+        check_choices(schema, options, value, &base, "anyOf", work)?;
     }
     let own =
         |result: Result<(), SchemaViolation>| result.map_err(|v| owned_bounds(schema, &base, v));
     if let Some(options) = schema.get("allOf").and_then(Value::as_array) {
         for option in options {
-            own(check(option, value, pointer))?;
+            own(evaluate(option, value, pointer, work))?;
         }
     }
     if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
-        match options.iter().filter(|option| passes(option)).count() {
-            1 => {}
-            0 => return deepest(options, "oneOf"),
-            _ => return fail(pointer, "oneOf"),
-        }
+        check_choices(schema, options, value, &base, "oneOf", work)?;
     }
     if let Some(negated) = schema.get("not")
-        && passes(negated)
+        && evaluate(negated, value, &mut base.clone(), work).is_ok()
     {
         return fail(pointer, "not");
     }
     if let Some(condition) = schema.get("if") {
-        let branch = if passes(condition) {
+        let branch = if evaluate(condition, value, &mut base.clone(), work).is_ok() {
             schema.get("then")
         } else {
             schema.get("else")
         };
         if let Some(branch) = branch {
-            own(check(branch, value, pointer))?;
+            own(evaluate(branch, value, pointer, work))?;
         }
+    }
+    if *work == 0 {
+        return fail(pointer, "validation-budget");
     }
     // All selected arrays/items have passed their bounds before distinctness.
     if value.is_object() || value.is_array() {
@@ -1370,6 +1501,15 @@ mod tests {
         assert!(audit_schema(&json!({ "pattern": "^.*$" })).is_err());
         assert!(audit_schema(&json!({ "properties": { "a": { "x-kb-new": true } } })).is_err());
         assert!(audit_schema(&json!({ "pattern": PATTERN_SHA })).is_ok());
+    }
+
+    #[test]
+    fn exhausted_work_is_a_failure_even_when_a_nested_check_is_negated() {
+        let schema = json!({"not": {"type": "string"}});
+        let mut work = 2;
+        let error = evaluate(&schema, &json!(1), &mut String::new(), &mut work).unwrap_err();
+        assert_eq!(error.keyword, "validation-budget");
+        assert!(conforms_remote(&schema, &json!(1)));
     }
 
     #[test]

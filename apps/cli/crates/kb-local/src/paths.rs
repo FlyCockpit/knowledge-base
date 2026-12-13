@@ -33,7 +33,7 @@ pub enum OpenStage {
 
 /// The effective user ID, read from a file this process just created (no FFI).
 #[cfg(unix)]
-pub(crate) fn own_uid() -> Result<u32, StoreError> {
+pub fn own_uid() -> Result<u32, StoreError> {
     use std::os::unix::fs::MetadataExt;
     static UID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     if let Some(uid) = UID.get() {

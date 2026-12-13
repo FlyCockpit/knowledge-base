@@ -287,7 +287,7 @@ fn write_modes_intersect_per_server_and_refuse_with_details() {
 }
 
 #[test]
-fn n6_raw_write_conflicts_are_ignored_after_read_only_or_dream_narrowing() {
+fn additive_catalogs_respect_read_only_and_dream_narrowing() {
     for settings in [vec!["--read-only"], vec!["--write-mode", "dream"]] {
         let tool = "knowledge_documents_create";
         let a = Fake::full(&[KB_A]).with_addition(tool, "boolean");
@@ -326,14 +326,13 @@ fn n6_raw_write_conflicts_are_ignored_after_read_only_or_dream_narrowing() {
             json!(["a", "b"])
         );
         peer.ok("knowledge_bases_list", json!({"server":"b"}));
-        let stderr = peer.close();
-        assert!(!stderr.contains("conflicting output additions"), "{stderr}");
+        peer.close();
         assert_eq!(calls(&b).len(), 1);
     }
 }
 
 #[test]
-fn n6_empty_mode_intersection_still_fails_with_a_conflicting_catalog() {
+fn empty_mode_intersection_still_fails_with_additive_catalogs() {
     use kb_client::authoring::AuthoringMode;
     let tool = "knowledge_search_all";
     let (a, b, dir) = pair(

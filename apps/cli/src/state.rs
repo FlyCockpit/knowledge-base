@@ -302,12 +302,7 @@ pub fn check_private_path(path: &Path, directory: bool) -> Result<()> {
 #[cfg(unix)]
 fn check_mode(meta: &fs::Metadata, directory: bool) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
-    // A newly-created temporary file identifies the effective uid without FFI
-    // or trusting an environment variable. Never change another owner's ACL.
-    let uid = tempfile::tempfile()
-        .context("determining credential file owner")?
-        .metadata()?
-        .uid();
+    let uid = kb_local::paths::own_uid().context("determining credential file owner")?;
     let mode = if directory { 0o700 } else { 0o600 };
     if meta.uid() != uid || meta.mode() & 0o777 != mode {
         bail!("credential path must be current-user-only (0700 directory / 0600 file)");

@@ -19,8 +19,8 @@ use crate::{
     state::CredentialStore,
 };
 use kb_client::{
-    CallControl, CancellationToken, ClientError, ClientOptions, Credential, Deadline, ErrorCode,
-    KbError, McpClient, McpResource, ToolName,
+    CallControl, ClientError, ClientOptions, Credential, Deadline, ErrorCode, KbError, McpClient,
+    McpResource, ToolName,
     authoring::AuthoringMode,
     error::tool_error,
     mcp::{
@@ -456,30 +456,6 @@ fn left_out_reason(error: &anyhow::Error) -> &'static str {
 /// after startup.
 type Verified = (Arc<McpClient>, Advertised, Option<AuthoringMode>);
 
-/// Discovery expiry only settles availability. Pure, bounded assembly has no
-/// discovery deadline; cancellation still wins before work and publication.
-/// Abandoned work owns schemas/text only, never clients or credentials.
-async fn startup_cpu<R: Send + 'static>(
-    cancel: CancellationToken,
-    work: impl FnOnce() -> anyhow::Result<R> + Send + 'static,
-) -> anyhow::Result<R> {
-    cancel.check()?;
-    let worker_cancel = cancel.clone();
-    let joining = tokio::task::spawn_blocking(move || {
-        worker_cancel.check()?;
-        let result = work();
-        worker_cancel.check()?;
-        result
-    });
-    let result = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(KbError::Cancelled.into()),
-        joined = joining => joined.map_err(|_| anyhow::anyhow!("server startup failed"))?,
-    };
-    cancel.check()?;
-    result
-}
-
 fn run_many(
     selected: Vec<Selected>,
     config: &Config,
@@ -623,41 +599,25 @@ fn run_many(
             if upstreams.is_empty() {
                 return Err(first_error.unwrap_or_else(|| anyhow::anyhow!("no server lists a usable tool")));
             }
-            let parts: Vec<(String, Advertised)> = upstreams
-                .iter()
-                .map(|up| (up.label.clone(), up.advertised.clone()))
-                .collect();
-            let searchable = scope
-                .as_ref()
-                .is_none_or(|scope| scope.permits(ToolName::KnowledgeSearchAll));
-            let (advertised, conflicts) = startup_cpu(startup.cancel.clone(), move || {
-                let catalog = |_| anyhow::anyhow!("the pinned tool catalog is unavailable");
-                let parts: Vec<_> = parts.iter().map(|(label, list)| (label.as_str(), list)).collect();
-                // R2-a: exactly one join after discovery and narrowing, independent
-                // of discovery expiry. Its bounded owned work cannot re-enter startup.
-                let (union, conflicts) = Advertised::union_with_conflicts(&parts).map_err(catalog)?;
-                notices.extend(conflict_notices(&labels, &selected, &conflicts));
-                let advertised = if searchable {
-                    union.federate(
-                        ToolName::KnowledgeSearchAll,
-                        crate::federated::DESCRIPTION,
-                        crate::federated::output_schema(&labels).map_err(catalog)?,
-                    ).map_err(catalog)?
-                } else {
-                    union
-                };
-                let federated = advertised.federated().is_some();
-                let advertised = advertised.with_instructions(Some(combined_instructions(
-                    &labels, &selected, &notices, &instructions, federated,
-                )));
-                Ok((advertised, conflicts))
-            }).await?;
-            for (label, tool) in &conflicts {
-                stderr_line(&format!("kb mcp: Server `{label}` tool `{}` has conflicting output additions and is left out for that tool.", tool.as_str()));
-            }
-            Ok::<_, anyhow::Error>(((advertised, conflicts.into_iter().collect::<HashSet<_>>()), upstreams, members))
+            let parts: Vec<_> = upstreams.iter().map(|up| (up.label.as_str(), &up.advertised)).collect();
+            let catalog = |_| anyhow::anyhow!("the pinned tool catalog is unavailable");
+            let union = Advertised::union(&parts).map_err(catalog)?;
+            let advertised = if scope.as_ref().is_none_or(|scope| scope.permits(ToolName::KnowledgeSearchAll)) {
+                union.federate(
+                    ToolName::KnowledgeSearchAll,
+                    crate::federated::DESCRIPTION,
+                    crate::federated::output_schema(&labels).map_err(catalog)?,
+                ).map_err(catalog)?
+            } else {
+                union
+            };
+            let federated = advertised.federated().is_some();
+            let advertised = advertised.with_instructions(Some(combined_instructions(
+                &labels, &selected, &notices, &instructions, federated,
+            )));
+            Ok::<_, anyhow::Error>((advertised, upstreams, members))
         };
-        let ((advertised, conflicts), upstreams, members) = tokio::select! {
+        let (advertised, upstreams, members) = tokio::select! {
             biased;
             () = &mut stopping => {
                 startup.cancel.cancel();
@@ -670,7 +630,7 @@ fn run_many(
         let members = Arc::new(members);
         serve_routed_until(tokio::io::stdin(), tokio::io::stdout(), advertised, move |name, label, input, control| match label {
             Some(label) => route(&upstreams, &handle, name, label, input, control),
-            None => search_everywhere(&members, &conflicts, &handle, &input, &control),
+            None => search_everywhere(&members, &handle, &input, &control),
         }, stopping).await?;
         Ok::<_, anyhow::Error>(())
     })
@@ -768,7 +728,6 @@ fn route(
 /// Every call is joined before the reply, so nothing outlives it.
 fn search_everywhere(
     members: &[Member],
-    conflicts: &HashSet<(String, ToolName)>,
     handle: &tokio::runtime::Handle,
     input: &Value,
     control: &kb_client::mcp::stdio::CallControl,
@@ -783,10 +742,7 @@ fn search_everywhere(
             Member::Out { search_all, .. } => *search_all,
         })
         .collect();
-    let lists = |up: &Upstream| {
-        up.advertised.advertises(ToolName::KnowledgeSearchAll)
-            && !conflicts.contains(&(up.label.clone(), ToolName::KnowledgeSearchAll))
-    };
+    let lists = |up: &Upstream| up.advertised.advertises(ToolName::KnowledgeSearchAll);
     // Each requested ID goes only to the searching servers that have shown
     // it; one none of them has shown goes nowhere.
     let sends: Vec<Option<Vec<String>>> = taking
@@ -890,7 +846,7 @@ fn search_everywhere(
                 let reply = slot
                     .0
                     .client
-                    .call_projected::<kb_client::tools::SearchAll>(&input, &call)
+                    .call::<kb_client::tools::SearchAll>(&input, &call)
                     .await;
                 // The slot is given back as the call settles.
                 drop(slot);
@@ -1022,25 +978,6 @@ fn learned_kb_ids(name: ToolName, data: &Value) -> Vec<&str> {
 
 fn stderr_line(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
-}
-
-/// One quoted conflict summary per server, in configuration order. The route
-/// enums and stderr retain exact pairs even if the renderer omits a summary.
-fn conflict_notices(
-    labels: &[String],
-    selected: &[Selected],
-    conflicts: &[(String, ToolName)],
-) -> Vec<String> {
-    let mut counts = std::collections::HashMap::new();
-    for (label, _) in conflicts {
-        *counts.entry(label.as_str()).or_insert(0usize) += 1;
-    }
-    labels.iter().zip(selected).filter_map(|(label, one)| {
-        counts.get(label.as_str()).map(|count| format!(
-            "> Server `{label}` ({}) does not serve {count} tools here because of conflicting output additions; see each tool's `server` enum and the kb mcp log on stderr.",
-            shown_origin(one.resource.origin())
-        ))
-    }).collect()
 }
 
 /// All instruction bytes (preamble, notices, omission markers and upstream
@@ -1180,70 +1117,6 @@ fn error_code(error: &ClientError) -> ErrorCode {
 mod tests {
     use super::*;
     use kb_client::TransportPolicy;
-
-    #[tokio::test]
-    async fn r2a_assembly_after_discovery_expiry_succeeds() {
-        let discovery = CallControl::new(
-            Deadline::at(std::time::Instant::now() - Duration::from_secs(1)),
-            CancellationToken::new(),
-        );
-        assert!(discovery.deadline.check().is_err());
-        let list = Advertised::local().unwrap();
-        let (union, conflicts) = startup_cpu(discovery.cancel, move || {
-            Ok(Advertised::union_with_conflicts(&[("a", &list), ("b", &list)]).unwrap())
-        })
-        .await
-        .unwrap();
-        assert!(conflicts.is_empty());
-        assert_eq!(union.tools().as_array().unwrap().len(), ToolName::ALL.len());
-    }
-
-    #[tokio::test]
-    async fn r2a_cancelled_assembly_discards_late_work_and_cannot_reenter() {
-        let cancel = CancellationToken::new();
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel();
-        let (finished, done) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(startup_cpu(cancel.clone(), move || {
-            started.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
-            finished.send(()).unwrap();
-            Ok(Advertised::local().unwrap())
-        }));
-        ready.await.unwrap();
-        cancel.cancel();
-        let result = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(result.unwrap_err().is::<KbError>());
-        release.send(()).unwrap();
-        done.await.unwrap();
-        // Cancellation is terminal; a second assembly must not run its work.
-        let ran = Arc::new(AtomicUsize::new(0));
-        let observed = ran.clone();
-        assert!(
-            startup_cpu(cancel, move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-            .await
-            .is_err()
-        );
-        assert_eq!(ran.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn r2a_cancellation_at_assembly_publication_wins() {
-        let cancel = CancellationToken::new();
-        let worker = cancel.clone();
-        let result = startup_cpu(cancel, move || {
-            worker.cancel();
-            Ok("late catalog")
-        })
-        .await;
-        assert!(result.is_err());
-    }
 
     #[test]
     fn a_servers_slots_are_bounded_and_given_back_when_a_call_is_dropped() {
@@ -1554,71 +1427,6 @@ mod tests {
         )];
         let text = combined_instructions(&names, &servers, &notices, &own, true);
         assert!(text.len() <= INSTRUCTIONS_MAX_BYTES, "{}", text.len());
-        assert!(text.ends_with("\n> [truncated]"));
-    }
-
-    #[test]
-    fn r2b_maximum_conflicts_longest_labels_origins_and_failure_notices_are_budgeted() {
-        let names: Vec<_> = (0..MAX_SERVERS)
-            .map(|n| format!("{}{:02}", "s".repeat(30), n))
-            .collect();
-        let servers: Vec<_> = names
-            .iter()
-            .map(|name| {
-                selected(
-                    name,
-                    &format!("https://{}.{}.example", "h".repeat(200), name),
-                )
-            })
-            .collect();
-        assert!(
-            names
-                .iter()
-                .all(|n| crate::config::is_server_name(n) && n.len() == 32)
-        );
-        let conflicts: Vec<_> = ToolName::ALL
-            .iter()
-            .flat_map(|tool| names[1..].iter().map(move |label| (label.clone(), *tool)))
-            .collect();
-        assert_eq!(conflicts.len(), 15 * 34);
-        let summaries = conflict_notices(&names, &servers, &conflicts);
-        assert_eq!(summaries.len(), 15);
-        for (notice, name) in summaries.iter().zip(&names[1..]) {
-            assert!(notice.starts_with(&format!("> Server `{name}` (")));
-            assert!(notice.contains("does not serve 34 tools here"));
-        }
-        // Also include failures (one per selection) and multi-byte upstream text.
-        let mut notices: Vec<_> = names.iter().zip(&servers).map(|(name, one)| format!(
-            "Server `{name}` ({}) is not available in this session: no stored credential for it (run `kb login --server {name}`).", shown_origin(one.resource.origin())
-        )).collect();
-        notices.extend(summaries);
-        let own: Vec<_> = names
-            .iter()
-            .zip(&servers)
-            .map(|(name, one)| {
-                (
-                    name.clone(),
-                    one.resource.origin().to_owned(),
-                    Some("é界\r\n".repeat(4000)),
-                )
-            })
-            .collect();
-        let text = combined_instructions(&names, &servers, &notices, &own, true);
-        assert!(text.len() <= INSTRUCTIONS_MAX_BYTES);
-        assert_eq!(
-            text,
-            combined_instructions(&names, &servers, &notices, &own, true)
-        );
-        let mut previous = 0;
-        for notice in &notices {
-            let at = text.find(notice).unwrap();
-            assert!(at > previous);
-            previous = at;
-        }
-        assert!(
-            text.contains("Instructions from server"),
-            "remaining bytes go to upstream"
-        );
         assert!(text.ends_with("\n> [truncated]"));
     }
 

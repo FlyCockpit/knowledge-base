@@ -168,11 +168,10 @@ rejected as appropriate. Opt into a proxy only via config `proxy`, without URL
 credentials. Remote startup verifies the server's tool list before advertising
 it: a non-empty subset of the pinned catalog, in catalog order, with the pinned
 advertised inputs except an optional `kbId` enum, and unchanged tool behaviour.
-Response schemas may add bounded optional fields and enum values, or lack those
-additions on an older server; existing field types and bounds stay exact.
-`kb mcp --server` therefore works across these additive server releases without
-upgrading both together. Input or behaviour changes are still refused. The agent sees exactly that list and the
-server's instructions; other tools are refused locally. `--read-only` lists
+Response schemas may add optional fields and string enum values. Existing
+fields, types, and bounds stay exact. An older `kb mcp --server` can accept these
+additions and forward the validated response. In single-server mode the agent
+sees the verified list and the server's instructions. Unlisted tools are refused locally. `--read-only` lists
 only read tools (write tools are neither advertised nor callable). `--tools <group|preset,...>` narrows the
 server's list the same way, on top of the server grant, and checks each call's
 own group (asset changes inside `knowledge_changes_apply`, an upload's kind). An
@@ -300,11 +299,9 @@ servers.
   servers left out, then each server's own instructions quoted line by line
   (`> `; every CR, CRLF and Unicode line separator becomes a quoted line break),
   at most 4 KiB per server and 16 KiB in all, including the preamble and every
-  local notice. Conflict exclusions have one quoted summary per server naming
-  its label, shown origin and excluded tool count; each tool's `server` enum
-  and stderr name the exact exclusions. Notices that do not fit collapse into
-  one final “… N more notices omitted (see the kb mcp log on stderr)” line;
-  upstream blocks receive the remaining budget.
+  local notice. Notices that do not fit collapse into one final
+  “… N more notices omitted (see the kb mcp log on stderr)” line. Upstream
+  blocks receive the remaining budget.
 - **Startup.** All servers are verified at once under a 10 s discovery cutoff,
   including reading each stored credential. A server with no stored credential,
   unreachable, or with an incompatible catalog is reported on
@@ -313,15 +310,10 @@ servers.
   this holds for the search across servers too: a server left out at startup
   is not retried during the session, so a session with no usable server would
   have nothing to search. A stalled discovery, tool listing or credential
-  load is left out at that cutoff. Verified survivors proceed to bounded pure
-  catalog assembly on a blocking thread, independently of the expired discovery
-  deadline; cancellation still stops startup and late work cannot publish.
-  After read-only, tool and write-mode narrowing, output schemas are joined once
-  per tool in configured server order. A
-  conflicting addition excludes only the later server's route for that tool
-  (and its fan-out for `knowledge_search_all`); its other tools remain usable.
-  Stderr names every excluded server/tool pair; instructions summarize each
-  affected server. An empty write-mode intersection remains a startup error.
+  load is left out at that cutoff. The CLI builds the shared catalog from
+  verified servers after read-only, tool, and write-mode narrowing. It advertises
+  pinned output schemas and forwards named calls using each server's verified
+  response schema. An empty write-mode intersection remains a startup error.
 - **Failures.** A server that drops fails only its own calls
   (`STORAGE_UNAVAILABLE`); a lost mutation reply is an unknown outcome on that
   server only (retry there with the same idempotency key). Each server has at

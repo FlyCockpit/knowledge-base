@@ -494,9 +494,6 @@ impl ModelCache {
     pub fn private_copy(&self, m: &ModelDescriptor) -> Result<PathBuf, StoreError> {
         Ok(self.copies_dir().join(m.checked_file_name()?))
     }
-    fn private_file(&self, m: &ModelDescriptor) -> Result<Option<PathBuf>, StoreError> {
-        self.private_copy(m).map(Some)
-    }
     /// The download directory exists and is trusted; `Ok(false)` when it is
     /// absent. A configured path may itself be a symlink the user chose.
     pub fn check_dir(&self) -> Result<bool, StoreError> {
@@ -542,7 +539,7 @@ impl ModelCache {
         if self.was_removed(m)? {
             return Ok(status);
         }
-        for path in self.private_file(m)?.into_iter().chain([self.file(m)?]) {
+        for path in [self.private_copy(m)?, self.file(m)?] {
             match fs::symlink_metadata(&path) {
                 Ok(meta) if !is_link(&meta) && meta.is_file() && meta.len() == m.size_bytes => {
                     return Ok((CachedFile::Present, path));
@@ -560,7 +557,7 @@ impl ModelCache {
     pub fn resolve(&self, m: &ModelDescriptor) -> Result<Artifact, StoreError> {
         self.require_not_removed(m)?;
         let mut mismatch = None;
-        for path in self.private_file(m)?.into_iter().chain([self.file(m)?]) {
+        for path in [self.private_copy(m)?, self.file(m)?] {
             // Resolve directory aliases once and KEEP that spelling. A symlink
             // in a writable directory must never redirect the later native open.
             let parent = path.parent().ok_or_else(unavailable)?;
