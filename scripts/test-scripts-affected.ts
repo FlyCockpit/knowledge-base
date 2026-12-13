@@ -217,6 +217,7 @@ export const RULES: readonly Rule[] = [
       "scripts/lib/asset-storage-control.test.mjs",
       "scripts/lib/asset-storage-domain.mjs",
       "scripts/lib/asset-storage-migration.mjs",
+      "scripts/lib/backup-identity.d.mts",
       "scripts/lib/backup-identity.mjs",
       "scripts/lib/backup-s3-env.d.mts",
       "scripts/lib/backup-s3-env.mjs",

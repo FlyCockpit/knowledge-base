@@ -24,13 +24,14 @@ import { assetStorageDomain, operatorAssetConfig } from "./asset-storage-domain.
 import { boundedChild } from "./bounded-child.mjs";
 import {
   assertOfflineFence,
-  bundleVersion,
+  BUNDLE_MAGIC,
   digest,
   forAssetInventory,
   openPath,
   pathCheck,
   pgEnv,
   syncDir,
+  validateBundleStorage,
   verifyAssetInventory,
   verifyEncryptedBundle,
 } from "./kb-backup.mjs";
@@ -469,19 +470,14 @@ export async function extractBundle(file, identity, stage, { maxBytes = 2 ** 40,
     return text;
   };
   try {
-    const magic = await line(32);
-    if (magic !== "kb/backup/1") fail("INVALID_RESTORE_BUNDLE");
+    if ((await line(32)) !== BUNDLE_MAGIC) fail("INVALID_RESTORE_BUNDLE");
     const { metadata, inventory } = JSON.parse(await line());
     if (!Array.isArray(inventory) || inventory.length > 1000000) fail("INVALID_RESTORE_INVENTORY");
     metadataCheck(metadata, inventory);
-    if (
-      magic !==
-      `kb/backup/${await bundleVersion(
-        metadata,
-        inventory.map((e) => e.path),
-      )}`
-    )
-      fail("INVALID_RESTORE_BUNDLE");
+    await validateBundleStorage(
+      metadata,
+      inventory.map((entry) => entry.path),
+    );
     for (const entry of inventory) {
       const frame = JSON.parse(await line(1024));
       if (frame.path !== entry.path || frame.size !== entry.size) fail("INVALID_RESTORE_FRAME");

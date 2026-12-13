@@ -44,8 +44,8 @@ export const kbEmailDesiredSchema = z.discriminatedUnion("template", [
     requestId: z.uuid(),
     origin,
     locale: z.enum(SUPPORTED_LOCALES),
-    // Server sign-up mode when queued (absent on older jobs: sign-up shown, as before).
-    signupOpen: z.boolean().optional(),
+    // Server sign-up mode when queued.
+    signupOpen: z.boolean(),
   }),
   z.strictObject({
     template: z.literal("transfer_offer"),
@@ -96,10 +96,9 @@ export function kbEmailLinks(
     const path = `/${lang}/kbs/${encodeURIComponent(desired.kbId)}/settings?accept=${encodeURIComponent(desired.requestId)}`;
     return {
       acceptUrl: `${base}${path}`,
-      signupUrl:
-        desired.signupOpen === false
-          ? null
-          : `${base}/${lang}/signup?redirectTo=${encodeURIComponent(path)}`,
+      signupUrl: !desired.signupOpen
+        ? null
+        : `${base}/${lang}/signup?redirectTo=${encodeURIComponent(path)}`,
     };
   }
   const lang = encodeURIComponent(

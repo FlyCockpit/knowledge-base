@@ -12,44 +12,12 @@
 import enBundle from "../locales/en-US/two-factor-otp.json" with { type: "json" };
 import esBundle from "../locales/es-MX/two-factor-otp.json" with { type: "json" };
 import { type MailerLocale, resolveMailerLocale } from "../locales/index.js";
+import { escapeHtml } from "./html.js";
 
-interface TwoFactorOtpBundle {
-  subject: string;
-  heading: string;
-  body: string;
-  ignoreFooter: string;
-}
-
-const BUNDLES: Record<MailerLocale, TwoFactorOtpBundle> = {
-  "en-US": enBundle as TwoFactorOtpBundle,
-  "es-MX": esBundle as TwoFactorOtpBundle,
-};
-
-function pickBundle(locale: MailerLocale): TwoFactorOtpBundle {
-  // Defensive fallback: if a locale was added to MAILER_LOCALES but its JSON
-  // bundle hasn't been dropped in yet, render with en-US copy rather than
-  // crashing. Strings being missing entirely is also handled per-key below.
-  const candidate = BUNDLES[locale];
-  return candidate ?? BUNDLES["en-US"];
-}
-
-function fallbackString(value: string | undefined, fallback: string): string {
-  return value && value.length > 0 ? value : fallback;
-}
-
-/**
- * Escape the OTP for safe interpolation into the HTML body. The code comes from
- * Better-Auth (digits only), but escaping keeps the renderer robust if the
- * digit set ever changes and follows defense-in-depth for templated email.
- */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+const BUNDLES = {
+  "en-US": enBundle,
+  "es-MX": esBundle,
+} satisfies Record<MailerLocale, typeof enBundle>;
 
 export interface RenderTwoFactorOtpArgs {
   otp: string;
@@ -63,15 +31,14 @@ export interface RenderTwoFactorOtpResult {
 
 export function renderTwoFactorOtp(args: RenderTwoFactorOtpArgs): RenderTwoFactorOtpResult {
   const locale = resolveMailerLocale(args.locale);
-  const bundle = pickBundle(locale);
-  const en = BUNDLES["en-US"];
+  const bundle = BUNDLES[locale];
 
   // Per-key fallback to en-US so a partially-translated bundle never ships an
   // empty subject line or a blank heading.
-  const subject = fallbackString(bundle.subject, en.subject);
-  const heading = fallbackString(bundle.heading, en.heading);
-  const body = fallbackString(bundle.body, en.body);
-  const ignoreFooter = fallbackString(bundle.ignoreFooter, en.ignoreFooter);
+  const subject = bundle.subject || enBundle.subject;
+  const heading = bundle.heading || enBundle.heading;
+  const body = bundle.body || enBundle.body;
+  const ignoreFooter = bundle.ignoreFooter || enBundle.ignoreFooter;
   const otp = escapeHtml(args.otp);
 
   const html = `<!DOCTYPE html>

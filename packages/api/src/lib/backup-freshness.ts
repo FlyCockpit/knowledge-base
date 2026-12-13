@@ -3,18 +3,7 @@ import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { backupMonitorConfigWarnings } from "@knowledge-base/env/backup-config";
 import { logEvent } from "@knowledge-base/env/log";
 import { env } from "@knowledge-base/env/shared";
-
-/** Mirrors scripts/lib/backup-identity.mjs for the worker's read-only listing. */
-export function backupNamespace(prefix: string, databaseUrl: string): string {
-  const url = new URL(databaseUrl);
-  const database = decodeURIComponent(url.pathname.replace(/^\/+/, "").split("?")[0] ?? "");
-  if (!database) throw new Error("DATABASE_URL does not name a database.");
-  const canonical = `${url.protocol.toLowerCase()}//${url.hostname.toLowerCase()}:${url.port || "5432"}/${database}`;
-  const targetId = createHash("sha256").update(canonical).digest("hex").slice(0, 24);
-  const normalized = prefix.replace(/^\/+|\/+$/g, "");
-  if (!normalized) throw new Error("BACKUP_S3_PREFIX must not be empty.");
-  return `${normalized}/${targetId}`;
-}
+import { backupNamespace } from "../../../../scripts/lib/backup-identity.mjs";
 
 /** The two Redis commands this module needs; satisfied by `redisConnection`. */
 export type FreshnessStore = {

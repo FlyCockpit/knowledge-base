@@ -138,6 +138,7 @@ describe("shareInvite idempotency", () => {
       runtime,
       "owner-1",
       {
+        signupOpen: true,
         kbId: "kb1",
         email: "any@example.com",
         permissions: ["read"],
@@ -149,6 +150,7 @@ describe("shareInvite idempotency", () => {
       runtime,
       "owner-1",
       {
+        signupOpen: true,
         kbId: "kb1",
         email: "any@example.com",
         permissions: ["read"],
@@ -187,6 +189,7 @@ describe("shareInvite idempotency", () => {
         runtime,
         "owner-1",
         {
+          signupOpen: true,
           kbId: "kb1",
           email: "any@example.com",
           permissions: ["read"],
@@ -242,6 +245,7 @@ describe("shareInvite idempotency", () => {
       runtime,
       "owner-1",
       {
+        signupOpen: true,
         kbId: "kb1",
         email: "member@example.com",
         permissions: ["read", "propose"],
@@ -261,6 +265,7 @@ describe("shareInvite idempotency", () => {
       requestId: "11111111-1111-4111-8111-111111111111",
       origin: "https://kb.example.com",
       locale: "en-US",
+      signupOpen: true,
     });
     // No invitation mutation: only the receipt insert runs.
     const updates = query.mock.calls
@@ -318,6 +323,7 @@ describe("shareInvite idempotency", () => {
       runtime,
       "owner-1",
       {
+        signupOpen: true,
         kbId: "kb1",
         email: "member@example.com",
         permissions: ["manage"],
@@ -774,6 +780,7 @@ describe("shareInviteResend", () => {
     runWith(query);
     await expect(
       shareInviteResend(runtime, "manager", {
+        signupOpen: true,
         kbId: "kb1",
         invitationId: "gone",
         sentAt: "2026-11-20T10:00:00.000Z",
@@ -791,6 +798,7 @@ describe("shareInviteResend", () => {
     runWith(query);
     await expect(
       shareInviteResend(runtime, "manager", {
+        signupOpen: true,
         kbId: "kb1",
         invitationId: "inv1",
         sentAt: "2026-11-20T10:00:00.000Z",

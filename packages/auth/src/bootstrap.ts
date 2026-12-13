@@ -263,30 +263,6 @@ export async function isBootstrapComplete(prisma: {
   return existing != null;
 }
 
-const bootstrapCompletionListeners = new Set<() => void>();
-
-/**
- * Subscribe to immediate in-process notification when bootstrap completes or
- * adopts pre-existing users (e.g., to clear any unclaimed `[bootstrap]` notice
- * reminder right away rather than waiting for its next tick).
- */
-export function registerBootstrapCompletionListener(listener: () => void): () => void {
-  bootstrapCompletionListeners.add(listener);
-  return () => {
-    bootstrapCompletionListeners.delete(listener);
-  };
-}
-
-export function notifyBootstrapCompleted(): void {
-  for (const listener of bootstrapCompletionListeners) {
-    try {
-      listener();
-    } catch {
-      // Never let a notification listener disrupt user creation.
-    }
-  }
-}
-
 export async function adoptExistingUsers(
   tx: BootstrapPrismaTx,
   policy: BootstrapPolicy,
@@ -323,14 +299,12 @@ export async function adoptExistingUsers(
  * collision; this write has already committed so completion stays sticky.
  */
 export async function persistBootstrapAdoption(prisma: BootstrapPrisma): Promise<void> {
-  const adopted = await withLockSlot(() =>
+  await withLockSlot(() =>
     prisma.$transaction(async (tx) => {
       const state = await lockBootstrapState(tx);
-      if (state.completedAt != null) return false;
-      return (await adoptExistingUsers(tx, currentPolicy())) != null;
+      if (state.completedAt == null) await adoptExistingUsers(tx, currentPolicy());
     }),
   );
-  if (adopted) notifyBootstrapCompleted();
 }
 
 export async function lockBootstrapState(tx: BootstrapPrismaTx): Promise<BootstrapStateSnapshot> {
@@ -419,7 +393,6 @@ async function runUserCreateOnClient(
   tx: BootstrapPrismaTx,
   insertAdapter: AdapterLike,
   adminChecks?: Array<() => void>,
-  onBootstrapCompleted?: () => void,
 ): Promise<{ id?: unknown }> {
   if (getAllowedUserCreationMode() === "admin-invite" && !getAdminMutationActor()) {
     throw new APIError("FORBIDDEN");
@@ -443,11 +416,7 @@ async function runUserCreateOnClient(
       return created;
     },
     lockState: () => lockBootstrapState(tx),
-    adoptExistingUsers: async () => {
-      const adopted = await adoptExistingUsers(tx, currentPolicy());
-      if (adopted != null) onBootstrapCompleted?.();
-      return adopted;
-    },
+    adoptExistingUsers: () => adoptExistingUsers(tx, currentPolicy()),
     complete: async (userId, at) => {
       await tx.bootstrapState.update({
         where: { id: BOOTSTRAP_STATE_ID },
@@ -464,7 +433,6 @@ async function runUserCreateOnClient(
           where: { identifier: { startsWith: SETUP_TOKEN_PREFIX } },
         });
       }
-      onBootstrapCompleted?.();
     },
     policy: currentPolicy(),
     creationMode: getAllowedUserCreationMode(),
@@ -556,8 +524,7 @@ function extractUserId(where: unknown): string | undefined {
  * account-by-userId `deleteMany` is the cascade's irreversible step, and in
  * this configuration it has no other caller, so a removal the policy would
  * block stops here instead of destroying login credentials it cannot
- * restore. The HTTP surface is served by `apps/server/src/admin-remove-user.ts`;
- * this guard is defense in depth for programmatic callers.
+ * restore. The HTTP admin plugin endpoints are blocked by `betterAuthAdminGate`.
  */
 function extractAccountCascadeUserId(args: AdapterDeleteManyArgs): string | undefined {
   if (args.model !== "account" || !Array.isArray(args.where)) return undefined;
@@ -587,7 +554,6 @@ type TransactionState = {
   admittedResetTokens: Set<string>;
   createdUsers: Set<string>;
   pendingActivations: Set<string>;
-  bootstrapCompleted: boolean;
 };
 
 function transactionState(): TransactionState {
@@ -598,7 +564,6 @@ function transactionState(): TransactionState {
     admittedResetTokens: new Set(),
     createdUsers: new Set(),
     pendingActivations: new Set(),
-    bootstrapCompleted: false,
   };
 }
 
@@ -854,22 +819,14 @@ function bindBootstrapPolicy<T extends AdapterLike>(
           txClient,
           inner,
           outgoingState?.adminChecks,
-          () => {
-            if (outgoingState) outgoingState.bootstrapCompleted = true;
-          },
         );
         if (typeof result.id === "string") outgoingState?.createdUsers.add(result.id);
         return result;
       }
       await persistBootstrapAdoption(root);
-      let bootstrapCompleted = false;
-      const result = await startTransaction((tx) =>
-        runUserCreateOnClient(args, tx, createPrismaAdapter(tx, options), undefined, () => {
-          bootstrapCompleted = true;
-        }),
+      return startTransaction((tx) =>
+        runUserCreateOnClient(args, tx, createPrismaAdapter(tx, options)),
       );
-      if (bootstrapCompleted) notifyBootstrapCompleted();
-      return result;
     },
     delete: async (args: AdapterDeleteArgs) => {
       if (args.model === "session" || args.model === "Session")
@@ -975,7 +932,6 @@ function bindBootstrapPolicy<T extends AdapterLike>(
         }
         throw error;
       }
-      if (outgoingState.bootstrapCompleted) notifyBootstrapCompleted();
       await sweepPendingActivations(outgoingState);
       return result;
     },

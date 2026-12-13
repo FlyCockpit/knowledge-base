@@ -300,9 +300,7 @@ export function buildDiscovery(input: DiscoveryInputs): Discovery {
  *
  * Call it on the authority-locked transaction that also builds the response
  * (the endpoint's discovery boundary): real grant, ACL, elevation, share and
- * KB-state changes commit under that lock. The grant row and the ceiling and
- * share rows behind the mapping are also share-locked until the response is
- * decided.
+ * KB-state changes commit under that lock.
  */
 export async function loadDiscoveryInputs(
   query: LockQuery,
@@ -341,8 +339,7 @@ export async function loadDiscoveryInputs(
                      AND e."revokedAt" IS NULL)
               AS "elevatedKbBits"
        FROM "mcp_grant" g
-      WHERE g.id = $1::uuid AND g."userId" = $2 AND g."revokedAt" IS NULL
-        FOR SHARE OF g`,
+      WHERE g.id = $1::uuid AND g."userId" = $2 AND g."revokedAt" IS NULL`,
     [principal.grantId, principal.userId, elevationIds],
   );
   const row = grant.rows[0];
@@ -366,41 +363,17 @@ export async function loadDiscoveryInputs(
          ) x
         GROUP BY x."kbId"
      )
-     SELECT kb.id, kb.name, kb."ownerId", eff.bits AS "grantBits", s.bits AS "shareBits"
+     SELECT kb.id, kb.name, kb."ownerId", eff.bits AS "grantBits", es.bits AS "shareBits"
        FROM effective eff
        JOIN "knowledge_base" kb ON kb.id = eff."kbId"
-       LEFT JOIN LATERAL (
-         SELECT es.bits FROM "kb_share" es
-          WHERE es."kbId" = kb.id AND es."userId" = $2 AND es."revokedAt" IS NULL
-          FOR SHARE
-       ) s ON true
+       LEFT JOIN "kb_share" es
+         ON es."kbId" = kb.id AND es."userId" = $2 AND es."revokedAt" IS NULL
       WHERE kb.state = 'ACTIVE'::"KnowledgeBaseState"
-        AND (kb."ownerId" = $2 OR s.bits IS NOT NULL)
+        AND (kb."ownerId" = $2 OR es.bits IS NOT NULL)
       ORDER BY kb.id COLLATE "C"
       LIMIT $3`,
     [principal.grantId, principal.userId, DISCOVERY_ENUM_MAX_KBS + 1, elevationIds],
   );
-  // Share-lock only the ceiling rows behind the mapping (at most
-  // DISCOVERY_ENUM_MAX_KBS + 1 KBs; the base ACL itself is unbounded, since
-  // creator appends grow it). Every grant, ACL, share and elevation change
-  // commits under the authority lock this transaction holds, so the decision
-  // stays consistent without locking the rest.
-  const mapped = live.rows.map((kb) => kb.id);
-  if (mapped.length > 0) {
-    await query(
-      `SELECT 1 FROM "grant_kb_acl" a
-        WHERE a."grantId" = $1::uuid AND a."kbId" = ANY($2::text[])
-          FOR SHARE OF a`,
-      [principal.grantId, mapped],
-    );
-    await query(
-      `SELECT 1 FROM "mcp_grant_elevation" e
-         JOIN "grant_elevation_kb_acl" ea ON ea."elevationId" = e.id
-        WHERE e."grantId" = $1::uuid AND ea."kbId" = ANY($2::text[]) AND e.id = ANY($3::uuid[])
-          FOR SHARE OF e, ea`,
-      [principal.grantId, mapped, elevationIds],
-    );
-  }
   let kbs: DiscoveryKb[] | null = null;
   if (live.rows.length <= DISCOVERY_ENUM_MAX_KBS) {
     kbs = [];

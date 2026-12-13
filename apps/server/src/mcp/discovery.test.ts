@@ -430,10 +430,7 @@ describe("live discovery inputs", () => {
     expect(mapping?.sql).toContain("e.id = ANY($4::uuid[])");
     expect(calls[0]?.sql).toContain("e.id = ANY($3::uuid[])");
     expect(calls[0]?.values).toEqual(["grant", "user", []]);
-    // The rows behind the decision stay share-locked until the response is built.
-    expect(calls[0]?.sql).toContain("FOR SHARE OF g");
-    expect(calls.some((call) => call.sql.includes("FOR SHARE OF a"))).toBe(true);
-    expect(calls.some((call) => call.sql.includes("FOR SHARE OF e, ea"))).toBe(true);
+    expect(calls).toHaveLength(2);
   });
 
   it("unites creation from an active elevation with the base grant", async () => {

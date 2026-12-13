@@ -166,7 +166,7 @@ type ShareInviteInput = {
    * SIGNUP_ENABLED). The email links to sign-up only when it is; otherwise it
    * says the server is invite-only. Same for every address; not hashed.
    */
-  signupOpen?: boolean;
+  signupOpen: boolean;
 };
 
 /**
@@ -272,7 +272,7 @@ function shareInviteBarrier(options: {
         requestId,
         origin: options.origin,
         locale: options.locale,
-        ...(input.signupOpen === undefined ? {} : { signupOpen: input.signupOpen }),
+        signupOpen: input.signupOpen,
       },
       input.idempotencyKey,
     );
@@ -1005,7 +1005,7 @@ export async function shareInviteResend(
   input: InvitationTarget & {
     idempotencyKey: string;
     locale?: string;
-    signupOpen?: boolean;
+    signupOpen: boolean;
   },
 ): Promise<{ resent: true }> {
   const locale = isSupportedLocale(input.locale) ? input.locale : DEFAULT_LOCALE;
@@ -1029,7 +1029,7 @@ export async function shareInviteResend(
             requestId: row.requestId,
             origin: runtime.canonicalOrigin,
             locale,
-            ...(input.signupOpen === undefined ? {} : { signupOpen: input.signupOpen }),
+            signupOpen: input.signupOpen,
           },
           // A fresh key per resend; a retry of the same key dedups to one job.
           `resend-${input.idempotencyKey}`,

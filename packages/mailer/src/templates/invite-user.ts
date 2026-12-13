@@ -11,29 +11,10 @@ import esBundle from "../locales/es-MX/invite-user.json" with { type: "json" };
 import { type MailerLocale, resolveMailerLocale } from "../locales/index.js";
 import { escapeHtml, safeHref } from "./html.js";
 
-interface InviteUserBundle {
-  subject: string;
-  heading: string;
-  body: string; // contains {{name}} placeholder
-  emailLabel: string;
-  cta: string;
-  expiry: string; // contains {{hours}} placeholder
-  ignoreFooter: string;
-}
-
-const BUNDLES: Record<MailerLocale, InviteUserBundle> = {
-  "en-US": enBundle as InviteUserBundle,
-  "es-MX": esBundle as InviteUserBundle,
-};
-
-function pickBundle(locale: MailerLocale): InviteUserBundle {
-  const candidate = BUNDLES[locale];
-  return candidate ?? BUNDLES["en-US"];
-}
-
-function fallbackString(value: string | undefined, fallback: string): string {
-  return value && value.length > 0 ? value : fallback;
-}
+const BUNDLES = {
+  "en-US": enBundle,
+  "es-MX": esBundle,
+} satisfies Record<MailerLocale, typeof enBundle>;
 
 function interpolate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
@@ -65,18 +46,17 @@ export interface RenderInviteUserResult {
 
 export function renderInviteUser(args: RenderInviteUserArgs): RenderInviteUserResult {
   const locale = resolveMailerLocale(args.locale);
-  const bundle = pickBundle(locale);
-  const en = BUNDLES["en-US"];
+  const bundle = BUNDLES[locale];
 
-  const subject = fallbackString(bundle.subject, en.subject);
-  const heading = fallbackString(bundle.heading, en.heading);
-  const bodyTemplate = fallbackString(bundle.body, en.body);
-  const emailLabel = fallbackString(bundle.emailLabel, en.emailLabel);
-  const cta = fallbackString(bundle.cta, en.cta);
-  const expiry = interpolate(fallbackString(bundle.expiry, en.expiry), {
+  const subject = bundle.subject || enBundle.subject;
+  const heading = bundle.heading || enBundle.heading;
+  const bodyTemplate = bundle.body || enBundle.body;
+  const emailLabel = bundle.emailLabel || enBundle.emailLabel;
+  const cta = bundle.cta || enBundle.cta;
+  const expiry = interpolate(bundle.expiry || enBundle.expiry, {
     hours: String(Math.max(1, Math.floor(args.expiresInHours))),
   });
-  const ignoreFooter = fallbackString(bundle.ignoreFooter, en.ignoreFooter);
+  const ignoreFooter = bundle.ignoreFooter || enBundle.ignoreFooter;
 
   const safeName = escapeHtml(args.name);
   const safeEmail = escapeHtml(args.email);

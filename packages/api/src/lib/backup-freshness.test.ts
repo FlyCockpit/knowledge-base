@@ -40,7 +40,6 @@ vi.mock("@aws-sdk/client-s3", () => ({
 
 const {
   BACKUP_CHECKER_INTERVAL_HOURS,
-  backupNamespace,
   backupFreshnessRedisKey,
   backupFreshnessEnabled,
   backupFreshnessNeedsAttention,
@@ -53,38 +52,9 @@ const {
   writeBackupFreshness,
 } = await import("./backup-freshness");
 const { backupMonitorConfigWarnings } = await import("@knowledge-base/env/backup-config");
-const writerIdentity = await import(
-  new URL("../../../../scripts/lib/backup-identity.mjs", import.meta.url).href
-);
-
 const NOW = new Date("2026-09-08T12:00:00.000Z");
 
 describe("evaluateBackupFreshness", () => {
-  it("keeps the writer and monitor namespace executable-conformant across URL aliases", () => {
-    const cases = [
-      ["database", "postgresql://writer:one@DB.EXAMPLE.com/knowledge_base"],
-      ["/database/", "postgresql://rotated:two@db.example.com:5432/knowledge_base?sslmode=require"],
-      ["team/backups", "postgresql://reader:three@db.example.com:6543/knowledge_base"],
-      ["team/backups/", "postgresql://reader:four@db.example.com:6543/%6Bnowledge_base"],
-    ] as const;
-    for (const [prefix, databaseUrl] of cases) {
-      expect(backupNamespace(prefix, databaseUrl)).toBe(
-        writerIdentity.backupNamespace(prefix, databaseUrl),
-      );
-    }
-    // Credential rotation, casing/default-port aliases, and prefix slashes are
-    // deliberately equal; a port change is deliberately a new provenance key.
-    expect(backupNamespace("database", cases[0][1])).toBe(
-      backupNamespace("/database/", cases[1][1]),
-    );
-    expect(backupNamespace("team/backups", cases[2][1])).toBe(
-      backupNamespace("team/backups/", cases[3][1]),
-    );
-    expect(backupNamespace("database", cases[0][1])).not.toBe(
-      backupNamespace("team/backups", cases[2][1]),
-    );
-  });
-
   it("keeps the inert monitor URL equivalent after source fragmentation", () => {
     const parsed = new URL(envState.DATABASE_URL.reveal());
     expect(parsed).toMatchObject({

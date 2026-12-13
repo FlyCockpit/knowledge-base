@@ -30,8 +30,9 @@ vi.mock("@knowledge-base/api/lib/kb/authorized-stream", async (original) => ({
   authorizedAssetStream: vi.fn(),
 }));
 
+import type { SlidingWindowLimiter, SlidingWindowReservation } from "./kb-asset-rate-limit";
+
 const {
-  createSlidingWindowMemoryLimiter,
   createSlidingWindowRedisLimiter,
   SLIDING_WINDOW_BLOCK_LUA,
   SLIDING_WINDOW_LUA,
@@ -40,6 +41,141 @@ const {
 const { resolveClientIp } = await import("./client-ip");
 const { createKbAssetRoutes } = await import("./kb-asset-routes");
 const { createRateLimiterMiddleware } = await import("./rate-limit");
+
+function normalizeCost(pointsToConsume: number | undefined): number {
+  if (pointsToConsume === undefined || !Number.isFinite(pointsToConsume)) return 1;
+  return Math.max(1, Math.trunc(pointsToConsume));
+}
+
+function clampBlockMs(durationMs: number, windowSeconds: number): number {
+  const maxMs = Math.max(1000, windowSeconds * 1000);
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return 1000;
+  return Math.min(maxMs, Math.max(1000, Math.ceil(durationMs)));
+}
+
+/**
+ * Exact in-memory counterpart of `SLIDING_WINDOW_LUA` for deterministic unit
+ * tests with controllable clocks (no Redis process required).
+ */
+function createSlidingWindowMemoryLimiter(options: {
+  points: number;
+  durationSeconds: number;
+  now?: () => number;
+}): SlidingWindowLimiter {
+  const { points, durationSeconds } = options;
+  const now = options.now ?? Date.now;
+  const bucketsByKey = new Map<string, Map<number, number>>();
+  const blockUntilByKey = new Map<string, number>();
+
+  const run = (key: string, pointsToConsume: number | undefined) => {
+    const cost = normalizeCost(pointsToConsume);
+    const nowMs = Math.trunc(now());
+    const nowSec = Math.floor(nowMs / 1000);
+    const cutoffSec = nowSec - durationSeconds;
+
+    const blockUntil = blockUntilByKey.get(key);
+    if (blockUntil !== undefined && blockUntil > nowMs) {
+      const waitMs = Math.min(durationSeconds * 1000, Math.max(1000, blockUntil - nowMs));
+      return {
+        allowed: false,
+        res: new RateLimiterRes(0, waitMs, points, false),
+        bucketSec: nowSec,
+      };
+    }
+
+    const buckets = bucketsByKey.get(key);
+    const live: Array<[number, number]> = [];
+    const expired: number[] = [];
+    let used = 0;
+    let oldestSec: number | null = null;
+    let newestSec: number | null = null;
+    if (buckets) {
+      for (const [sec, cnt] of buckets) {
+        if (sec <= cutoffSec || cnt <= 0) {
+          expired.push(sec);
+        } else {
+          used += cnt;
+          const clampedSec = Math.min(sec, nowSec);
+          live.push([clampedSec, cnt]);
+          if (oldestSec === null || clampedSec < oldestSec) oldestSec = clampedSec;
+          if (newestSec === null || clampedSec > newestSec) newestSec = clampedSec;
+        }
+      }
+    }
+    if (used + cost <= points) {
+      if (blockUntil !== undefined) blockUntilByKey.delete(key);
+      let target = buckets;
+      if (!target) {
+        target = new Map();
+        bucketsByKey.set(key, target);
+      }
+      for (const sec of expired) target.delete(sec);
+      target.set(nowSec, (target.get(nowSec) ?? 0) + cost);
+      const firstSec = oldestSec === null || nowSec < oldestSec ? nowSec : oldestSec;
+      const msBeforeNext = Math.max(1000, (firstSec + durationSeconds) * 1000 - nowMs);
+      return {
+        allowed: true,
+        res: new RateLimiterRes(points - (used + cost), msBeforeNext, used + cost, used === 0),
+        bucketSec: nowSec,
+      };
+    }
+    live.sort((a, b) => a[0] - b[0]);
+    let unlockSec = nowSec + durationSeconds;
+    if (cost > points) {
+      unlockSec = (newestSec ?? nowSec) + durationSeconds;
+    } else {
+      let freed = 0;
+      for (const [sec, cnt] of live) {
+        freed += cnt;
+        if (used - freed + cost <= points) {
+          unlockSec = sec + durationSeconds;
+          break;
+        }
+      }
+    }
+    if (unlockSec > nowSec + durationSeconds) unlockSec = nowSec + durationSeconds;
+    const msBeforeNext = Math.max(1000, unlockSec * 1000 - nowMs);
+    return {
+      allowed: false,
+      res: new RateLimiterRes(Math.max(0, points - used), msBeforeNext, used, false),
+      bucketSec: nowSec,
+    };
+  };
+
+  return {
+    points,
+    durationSeconds,
+    async consume(key: string, pointsToConsume = 1): Promise<RateLimiterRes> {
+      const { allowed, res } = run(key, pointsToConsume);
+      if (!allowed) throw res;
+      return res;
+    },
+    async reserve(key: string, pointsToConsume = 1): Promise<SlidingWindowReservation> {
+      const { allowed, res, bucketSec } = run(key, pointsToConsume);
+      if (!allowed) throw res;
+      return { res, bucketSec };
+    },
+    async refund(key: string, bucketSec: number, pointsToRefund = 1): Promise<void> {
+      const cost = normalizeCost(pointsToRefund);
+      const buckets = bucketsByKey.get(key);
+      if (!buckets) return;
+      const sec = Math.trunc(bucketSec);
+      const cur = buckets.get(sec);
+      if (cur === undefined) return;
+      const nextVal = cur - cost;
+      if (nextVal <= 0) buckets.delete(sec);
+      else buckets.set(sec, nextVal);
+    },
+    async blockFor(key: string, durationMs: number): Promise<void> {
+      const nowMs = Math.trunc(now());
+      const target = nowMs + clampBlockMs(durationMs, durationSeconds);
+      const existing = blockUntilByKey.get(key);
+      if (existing === undefined || target > existing) {
+        blockUntilByKey.set(key, target);
+      }
+    },
+  };
+}
 
 const ASSET_PATH = `/kb-assets/${"a".repeat(24)}/sha256:${"b".repeat(64)}?rev=${"c".repeat(40)}`;
 const ALICE_COOKIE = "__Host-better-auth.session_token=alice-session-token";

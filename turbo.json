@@ -23,7 +23,8 @@
         "$TURBO_DEFAULT$",
         ".env*",
         "$TURBO_ROOT$/.env",
-        "$TURBO_ROOT$/scripts/lib/protocol-only-bundle.mjs"
+        "$TURBO_ROOT$/scripts/lib/protocol-only-bundle.mjs",
+        "$TURBO_ROOT$/scripts/lib/backup-identity.mjs"
       ],
       "outputs": ["dist/**"]
     },
@@ -51,12 +52,14 @@
         "$TURBO_ROOT$/scripts/vitest-test-io-guard-fixture.config.ts",
         "$TURBO_ROOT$/scripts/generate-dokploy-config.ts",
         "$TURBO_ROOT$/scripts/db/**",
+        "$TURBO_ROOT$/scripts/lib/backup-identity.mjs",
         "prisma/migrations/**",
         "prisma/fixtures/**"
       ]
     },
     "check-types": {
-      "dependsOn": ["^check-types"]
+      "dependsOn": ["^check-types"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/lib/backup-identity.d.mts"]
     },
     "dev": {
       "cache": false,

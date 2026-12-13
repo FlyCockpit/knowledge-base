@@ -6,13 +6,14 @@ const requestId = "550e8400-e29b-41d4-a716-446655440000";
 const kbId = "abcdefghijklmnopqrstuvwx";
 
 describe("kb email desired payload", () => {
-  it("carries ids, origin and locale only — never an address", () => {
+  it("carries invitation details without the recipient address", () => {
     const parsed = kbEmailDesiredSchema.parse({
       template: "share_invite",
       kbId,
       requestId,
       origin: "https://kb.example.com",
       locale: "es-MX",
+      signupOpen: true,
     });
     expect(parsed).toEqual({
       template: "share_invite",
@@ -20,6 +21,7 @@ describe("kb email desired payload", () => {
       requestId,
       origin: "https://kb.example.com",
       locale: "es-MX",
+      signupOpen: true,
     });
     expect(() => kbEmailDesiredSchema.parse({ ...parsed, email: "someone@example.com" })).toThrow();
     expect(() => kbEmailDesiredSchema.parse({ ...parsed, locale: "fr-FR" })).toThrow();
@@ -34,6 +36,7 @@ describe("kb email desired payload", () => {
         requestId,
         origin: "https://kb.example.com/",
         locale: "en-US",
+        signupOpen: true,
       }),
     ).toEqual({
       acceptUrl: `https://kb.example.com/en-US/kbs/${kbId}/settings?accept=${requestId}`,
@@ -51,6 +54,7 @@ describe("kb email desired payload", () => {
       origin: "https://kb.example.com",
       locale: "en-US" as const,
     };
+    expect(() => kbEmailDesiredSchema.parse(desired)).toThrow();
     expect(kbEmailDesiredSchema.parse({ ...desired, signupOpen: false })).toEqual({
       ...desired,
       signupOpen: false,

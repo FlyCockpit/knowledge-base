@@ -512,6 +512,7 @@ describe("kb members integration", () => {
     });
     const kbId = created.kb.id;
     const inviteInput = {
+      signupOpen: true,
       kbId,
       email: member.email,
       permissions: ["read"],
@@ -535,7 +536,7 @@ describe("kb members integration", () => {
         shareInvite(
           denied,
           owner.id,
-          { ...inviteInput, idempotencyKey: `new-${code}` },
+          { signupOpen: true, ...inviteInput, idempotencyKey: `new-${code}` },
           MEMBERS_MASTER_KEY,
         ),
       ).rejects.toMatchObject({ code });
@@ -620,6 +621,7 @@ describe("kb members integration", () => {
         runtime,
         owner.id,
         {
+          signupOpen: true,
           ...inviteInput,
           email: `budget-${i}@example.invalid`,
           idempotencyKey: `fill-${i}`,
@@ -632,7 +634,7 @@ describe("kb members integration", () => {
       shareInvite(
         runtime,
         owner.id,
-        { ...inviteInput, idempotencyKey: "over-budget" },
+        { signupOpen: true, ...inviteInput, idempotencyKey: "over-budget" },
         MEMBERS_MASTER_KEY,
       ),
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
@@ -663,6 +665,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: member.email,
         permissions: ["read", "propose"],
@@ -674,6 +677,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: `missing-${crypto.randomUUID()}@example.invalid`,
         permissions: ["read"],
@@ -715,7 +719,7 @@ describe("kb members integration", () => {
       shareInvite(
         runtime,
         inviter,
-        { kbId, email, permissions, idempotencyKey: key },
+        { signupOpen: true, kbId, email, permissions, idempotencyKey: key },
         MEMBERS_MASTER_KEY,
       );
     const managerInvite = await invite(owner.id, manager.email, ["manage"], "names-1");
@@ -808,6 +812,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: recipient.email,
         permissions: ["read"],
@@ -874,7 +879,13 @@ describe("kb members integration", () => {
     await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: recipient.email, permissions: ["read"], idempotencyKey: "d265-share" },
+      {
+        signupOpen: true,
+        kbId,
+        email: recipient.email,
+        permissions: ["read"],
+        idempotencyKey: "d265-share",
+      },
       MEMBERS_MASTER_KEY,
     );
     const invite = await prisma.shareInvitation.findFirst({
@@ -1117,6 +1128,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: member.email,
         permissions: ["read"],
@@ -1130,6 +1142,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: member.email,
         permissions: ["manage"],
@@ -1146,6 +1159,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: member.email,
         permissions: ["read"],
@@ -1185,6 +1199,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: manager.email,
         permissions: ["manage"],
@@ -1198,6 +1213,7 @@ describe("kb members integration", () => {
       runtime,
       manager.id,
       {
+        signupOpen: true,
         kbId,
         email: recipient.email,
         permissions: ["read"],
@@ -1211,6 +1227,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: recipient.email,
         permissions: ["read", "propose"],
@@ -1248,6 +1265,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: recipient.email,
         permissions: ["read"],
@@ -1298,6 +1316,7 @@ describe("kb members integration", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: recipient.email,
         permissions: ["read"],
@@ -1383,6 +1402,7 @@ describe("invite and transfer email", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: member.email,
         permissions: ["read"],
@@ -1395,6 +1415,7 @@ describe("invite and transfer email", () => {
       runtime,
       owner.id,
       {
+        signupOpen: true,
         kbId,
         email: unknownEmail,
         permissions: ["read"],
@@ -1448,7 +1469,13 @@ describe("invite and transfer email", () => {
     await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: unknownEmail, permissions: ["read"], idempotencyKey: "mail-unknown" },
+      {
+        signupOpen: true,
+        kbId,
+        email: unknownEmail,
+        permissions: ["read"],
+        idempotencyKey: "mail-unknown",
+      },
       MEMBERS_MASTER_KEY,
     );
     expect((await deliverKbEmails([unknown.requestId])).jobs).toHaveLength(1);
@@ -1467,7 +1494,13 @@ describe("invite and transfer email", () => {
     const invite = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: member.email, permissions: ["read"], idempotencyKey: "mail-stale" },
+      {
+        signupOpen: true,
+        kbId,
+        email: member.email,
+        permissions: ["read"],
+        idempotencyKey: "mail-stale",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, member.id, { requestId: invite.requestId });
@@ -1487,7 +1520,13 @@ describe("invite and transfer email", () => {
     const invite = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: recipient.email, permissions: ["read"], idempotencyKey: "mail-xfer-share" },
+      {
+        signupOpen: true,
+        kbId,
+        email: recipient.email,
+        permissions: ["read"],
+        idempotencyKey: "mail-xfer-share",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, recipient.id, { requestId: invite.requestId });
@@ -1517,7 +1556,13 @@ describe("queued email authority", () => {
         const share = await shareInvite(
           runtime,
           owner.id,
-          { kbId, email: member.email, permissions: ["manage"], idempotencyKey: "member" },
+          {
+            signupOpen: true,
+            kbId,
+            email: member.email,
+            permissions: ["manage"],
+            idempotencyKey: "member",
+          },
           MEMBERS_MASTER_KEY,
         );
         await shareAccept(runtime, member.id, { requestId: share.requestId });
@@ -1527,6 +1572,7 @@ describe("queued email authority", () => {
                 runtime,
                 member.id,
                 {
+                  signupOpen: true,
                   kbId,
                   email: "outside@example.invalid",
                   permissions: ["read"],
@@ -1559,7 +1605,13 @@ describe("queued email authority", () => {
     const invite = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: "outside@example.invalid", permissions: ["read"], idempotencyKey: "rename" },
+      {
+        signupOpen: true,
+        kbId,
+        email: "outside@example.invalid",
+        permissions: ["read"],
+        idempotencyKey: "rename",
+      },
       MEMBERS_MASTER_KEY,
     );
     const result = await deliverKbEmails([invite.requestId], async () => {
@@ -1575,7 +1627,13 @@ describe("queued email authority", () => {
       const invite = await shareInvite(
         runtime,
         owner.id,
-        { kbId, email: member.email, permissions: ["read"], idempotencyKey: "share" },
+        {
+          signupOpen: true,
+          kbId,
+          email: member.email,
+          permissions: ["read"],
+          idempotencyKey: "share",
+        },
         MEMBERS_MASTER_KEY,
       );
       await shareAccept(runtime, member.id, { requestId: invite.requestId });
@@ -1608,7 +1666,13 @@ describe("queued email authority", () => {
       const invite = await shareInvite(
         runtime,
         owner.id,
-        { kbId, email: "outside@example.invalid", permissions: ["read"], idempotencyKey: "cancel" },
+        {
+          signupOpen: true,
+          kbId,
+          email: "outside@example.invalid",
+          permissions: ["read"],
+          idempotencyKey: "cancel",
+        },
         MEMBERS_MASTER_KEY,
       );
       await expect(
@@ -1640,14 +1704,26 @@ describe("queued email authority", () => {
     const grant = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: manager.email, permissions: ["manage"], idempotencyKey: "grant" },
+      {
+        signupOpen: true,
+        kbId,
+        email: manager.email,
+        permissions: ["manage"],
+        idempotencyKey: "grant",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, manager.id, { requestId: grant.requestId });
     const invite = await shareInvite(
       runtime,
       manager.id,
-      { kbId, email: "outside@example.invalid", permissions: ["read"], idempotencyKey: "effect" },
+      {
+        signupOpen: true,
+        kbId,
+        email: "outside@example.invalid",
+        permissions: ["read"],
+        idempotencyKey: "effect",
+      },
       MEMBERS_MASTER_KEY,
     );
     let pending: Promise<void> | undefined;
@@ -1690,7 +1766,13 @@ describe("queued email authority", () => {
     const invite = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: "outside@example.invalid", permissions: ["read"], idempotencyKey: "lost" },
+      {
+        signupOpen: true,
+        kbId,
+        email: "outside@example.invalid",
+        permissions: ["read"],
+        idempotencyKey: "lost",
+      },
       MEMBERS_MASTER_KEY,
     );
     let lost = false;
@@ -1733,7 +1815,7 @@ describe("queued email authority", () => {
     const valid = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: address, permissions: ["read"], idempotencyKey: "exact" },
+      { signupOpen: true, kbId, email: address, permissions: ["read"], idempotencyKey: "exact" },
       MEMBERS_MASTER_KEY,
     );
     expect((await deliverKbEmails([valid.requestId])).sent[0].to).toBe(address);
@@ -1749,7 +1831,7 @@ describe("queued email authority", () => {
         shareInvite(
           runtime,
           owner.id,
-          { kbId, email, permissions: ["read"], idempotencyKey: "invalid" },
+          { signupOpen: true, kbId, email, permissions: ["read"], idempotencyKey: "invalid" },
           MEMBERS_MASTER_KEY,
         ),
       ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
@@ -1771,7 +1853,13 @@ describe("share option includeSealedValues", () => {
       const invite = await shareInvite(
         runtime,
         owner.id,
-        { kbId, email: target.email, permissions: [...bits], idempotencyKey: key },
+        {
+          signupOpen: true,
+          kbId,
+          email: target.email,
+          permissions: [...bits],
+          idempotencyKey: key,
+        },
         MEMBERS_MASTER_KEY,
       );
       await shareAccept(runtime, target.id, { requestId: invite.requestId });
@@ -1830,7 +1918,13 @@ describe("share option includeSealedValues", () => {
     const again = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: manager.email, permissions: ["manage"], idempotencyKey: "flag-manager-2" },
+      {
+        signupOpen: true,
+        kbId,
+        email: manager.email,
+        permissions: ["manage"],
+        idempotencyKey: "flag-manager-2",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, manager.id, { requestId: again.requestId });
@@ -1840,7 +1934,13 @@ describe("share option includeSealedValues", () => {
     const afterRemoval = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: manager.email, permissions: ["manage"], idempotencyKey: "flag-manager-3" },
+      {
+        signupOpen: true,
+        kbId,
+        email: manager.email,
+        permissions: ["manage"],
+        idempotencyKey: "flag-manager-3",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, manager.id, { requestId: afterRemoval.requestId });
@@ -1862,7 +1962,7 @@ describe("share option includeSealedValues", () => {
       const invite = await shareInvite(
         runtime,
         inviter.id,
-        { kbId, email: target.email, permissions, idempotencyKey: key },
+        { signupOpen: true, kbId, email: target.email, permissions, idempotencyKey: key },
         MEMBERS_MASTER_KEY,
       );
       await shareAccept(runtime, target.id, { requestId: invite.requestId });
@@ -1942,7 +2042,13 @@ describe("share option includeSealedValues", () => {
     const invite = await shareInvite(
       runtime,
       owner.id,
-      { kbId, email: recipient.email, permissions: ["read"], idempotencyKey: "sx-share" },
+      {
+        signupOpen: true,
+        kbId,
+        email: recipient.email,
+        permissions: ["read"],
+        idempotencyKey: "sx-share",
+      },
       MEMBERS_MASTER_KEY,
     );
     await shareAccept(runtime, recipient.id, { requestId: invite.requestId });
@@ -1978,6 +2084,7 @@ describe("private control receipt authority", () => {
     });
     const kbId = created.kb.id;
     const inviteInput = {
+      signupOpen: true,
       kbId,
       email: recipient.email,
       permissions: ["read"],
@@ -2022,6 +2129,7 @@ describe("private control receipt authority", () => {
     });
     const kbId = created.kb.id;
     const input = {
+      signupOpen: true,
       kbId,
       email: member.email,
       permissions: ["read"],
@@ -2104,7 +2212,7 @@ describe("private control receipt authority", () => {
       shareInvite(
         replayRuntime,
         owner.id,
-        { ...input, permissions: ["manage"] },
+        { signupOpen: true, ...input, permissions: ["manage"] },
         MEMBERS_MASTER_KEY,
       ),
     ).rejects.toMatchObject({ code: "IDEMPOTENCY_MISMATCH" });

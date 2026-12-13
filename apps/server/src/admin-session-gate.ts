@@ -5,8 +5,7 @@ type AdminSessionGateResult =
   | { ok: true; session: Session }
   | { ok: false; status: 401 | 403; error: string; errorDescription: string };
 
-// This gate protects Better-Auth plugin endpoints whose request surface is
-// reached without any oRPC context. It applies the single admin rule the oRPC
+// This gate protects the OpenAPI reference outside oRPC. It applies the single admin rule the oRPC
 // `requireAdmin` / `requireAdminOr404` middleware apply (`checkAdminAuthority`
 // in @knowledge-base/api: non-impersonated session, not banned, verified email,
 // admin role, forced 2FA) and only maps the failure to this gate's response.
@@ -20,10 +19,7 @@ export async function requireVerifiedAdminSession(
     // a bearer credential typically installs a before-hook that fires on ANY
     // endpoint carrying one and assigns `ctx.context.session`, which
     // `getSessionFromCtx` then short-circuits on. Without this delete such a
-    // credential would authenticate as its owner here, and every surface behind
-    // this gate would accept it — currently `/api/auth/admin/*`
-    // (`better-auth-admin-gate.ts`) and the OpenAPI reference
-    // (`api-reference-admin-gate.ts`), both of which can escalate privilege.
+    // credential would authenticate as its owner at the OpenAPI reference.
     //
     // These are cookie-authenticated admin-UI surfaces. Nothing legitimate
     // presents a bearer to them.

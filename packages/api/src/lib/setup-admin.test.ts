@@ -44,7 +44,6 @@ vi.mock("@knowledge-base/auth/ban", async (importOriginal) => ({
 }));
 
 const { default: prisma } = await import("@knowledge-base/db");
-const { notifyBootstrapCompleted } = await import("@knowledge-base/auth/bootstrap");
 const {
   BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS,
   BOOTSTRAP_TOKEN_IDENTIFIER,
@@ -549,11 +548,16 @@ describe("unclaimed bootstrap token reminder", () => {
       return { count: 1 };
     });
     db.verification.findFirst.mockImplementation(async () => stored);
-    return {
-      getStored: () => stored,
-      clear: () => {
-        stored = null;
+    db.$queryRaw.mockImplementation(
+      async (sql: TemplateStringsArray, identifier: string, digest: string) => {
+        if (!sql.join("").includes("FROM verification")) return [];
+        expect(sql.join("")).toContain("FOR SHARE");
+        expect(identifier).toBe(BOOTSTRAP_TOKEN_IDENTIFIER);
+        const token = stored;
+        return token?.value === digest ? [{ expiresAt: token.expiresAt }] : [];
       },
+    );
+    return {
       replace: (value: string, expiresAt: Date) => {
         stored = { value, expiresAt };
       },
@@ -620,27 +624,21 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(events).toHaveLength(1);
   });
 
-  it("stops and purges leftover tokens without printing if bootstrap completed out of band", async () => {
+  it("stops without writing to the database when a user appears", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     wireStoredToken();
-    const events: unknown[] = [];
+    const log = vi.fn();
 
-    await issueBootstrapTokenIfNeeded({
-      log: (event) => events.push(event),
-    });
-    expect(events).toHaveLength(1);
+    await issueBootstrapTokenIfNeeded({ log });
+    db.verification.deleteMany.mockClear();
+    db.user.findFirst.mockResolvedValue({ id: "first-user" });
 
-    // Out-of-band admin creation completes BootstrapState before the first tick.
-    bootstrapDone();
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
-    expect(events).toHaveLength(1);
-    expect(db.verification.deleteMany).toHaveBeenCalledWith({
-      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
-    });
-
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
-    expect(events).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 4);
+    expect(log).toHaveBeenCalledOnce();
+    expect(db.bootstrapState.update).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stops without printing if the stored DB token was deleted or replaced", async () => {
@@ -674,10 +672,10 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(events).toHaveLength(1);
 
     let releaseLock: (() => void) | undefined;
-    db.bootstrapState.findUnique.mockImplementationOnce(
+    db.user.findFirst.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          releaseLock = () => resolve({ completedAt: null });
+          releaseLock = () => resolve(null);
         }),
     );
 
@@ -694,48 +692,23 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(events).toHaveLength(1);
   });
 
-  it("fails closed on transient DB/logger errors without unhandled rejections and retries", async () => {
+  it("skips a reminder when a database read fails and retries on the next tick", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     wireStoredToken();
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      const events: unknown[] = [];
-      const errors: unknown[] = [];
-      let tickAttempt = 0;
+    const log = vi.fn();
 
-      await issueBootstrapTokenIfNeeded({
-        log: (event) => events.push(event),
-        onReminderError: (err) => {
-          errors.push(err);
-          throw new Error("secondary sink failed");
-        },
-      });
-      expect(events).toHaveLength(1);
+    await issueBootstrapTokenIfNeeded({ log });
+    db.user.findFirst.mockRejectedValueOnce(new TypeError("transient postgres blip"));
 
-      db.$transaction.mockImplementationOnce(async () => {
-        tickAttempt += 1;
-        throw new TypeError("transient postgres blip");
-      });
-
-      await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
-      expect(tickAttempt).toBe(1);
-      expect(events).toHaveLength(1);
-      expect(errors).toHaveLength(1);
-      expect(unhandled).toEqual([]);
-
-      await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
-      expect(events).toHaveLength(2);
-      expect(events[1]).toEqual(events[0]);
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(log).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[1]).toEqual(log.mock.calls[0]);
   });
 
-  it("cancels any previous reminder when re-issued and starts none when disabled or under FORCE_SSO", async () => {
+  it("cancels any previous reminder when re-issued and starts none under FORCE_SSO", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     wireStoredToken();
@@ -749,57 +722,13 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(second).toHaveLength(2);
     expect(second[1]).toEqual(second[0]);
 
-    const disabled: unknown[] = [];
-    await issueBootstrapTokenIfNeeded({ log: (e) => disabled.push(e), reminderIntervalMs: 0 });
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
-    expect(disabled).toHaveLength(1);
-
     const sso: unknown[] = [];
     await issueBootstrapTokenIfNeeded({ forceSso: true, log: (e) => sso.push(e) });
     await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
     expect(sso).toEqual([{ event: "force-sso" }]);
   });
 
-  it("takes a short SHARE lock on user after lockBootstrapState and stops on raw out-of-band User insert", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    wireStoredToken();
-    const events: unknown[] = [];
-
-    await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) });
-    expect(events).toHaveLength(1);
-
-    const startupSql = db.$executeRaw.mock.calls.map((c) => sqlOf(c));
-    expect(startupSql).toContain("SET LOCAL lock_timeout = '2s'");
-    expect(startupSql).toContain('LOCK TABLE "user" IN SHARE MODE');
-    const bootstrapLockIdx = db.$queryRaw.mock.invocationCallOrder[0] ?? 0;
-    const shareLockCallIdx = db.$executeRaw.mock.calls.findIndex(
-      (c) => sqlOf(c) === 'LOCK TABLE "user" IN SHARE MODE',
-    );
-    const shareLockOrder = db.$executeRaw.mock.invocationCallOrder[shareLockCallIdx] ?? 0;
-    expect(shareLockOrder).toBeGreaterThan(bootstrapLockIdx);
-
-    // Simulate a raw out-of-band INSERT INTO "user" without updating BootstrapState.
-    db.bootstrapState.findUnique.mockResolvedValue({ completedAt: null });
-    db.user.findFirst.mockResolvedValue({ id: "raw-out-of-band-user" });
-
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
-    expect(events).toHaveLength(1);
-    expect(db.bootstrapState.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "singleton" },
-        data: expect.objectContaining({ completedAt: expect.any(Date) }),
-      }),
-    );
-    expect(db.verification.deleteMany).toHaveBeenCalledWith({
-      where: { identifier: BOOTSTRAP_TOKEN_IDENTIFIER },
-    });
-
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 3);
-    expect(events).toHaveLength(1);
-  });
-
-  it("clears reminder state at exact expiry even when a DB check is delayed past expiry", async () => {
+  it("never prints when a DB check is delayed past expiry", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     wireStoredToken();
@@ -812,10 +741,10 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(events).toHaveLength(1);
 
     let releaseDelayedRead: (() => void) | undefined;
-    db.bootstrapState.findUnique.mockImplementationOnce(
+    db.user.findFirst.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          releaseDelayedRead = () => resolve({ completedAt: null });
+          releaseDelayedRead = () => resolve(null);
         }),
     );
 
@@ -823,7 +752,7 @@ describe("unclaimed bootstrap token reminder", () => {
     await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS);
     expect(releaseDelayedRead).toBeDefined();
 
-    // Advance past t = 10m: independent expiry timer fires and clears plaintext.
+    // The next tick expires the reminder while the previous check is still pending.
     await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS + 1_000);
     releaseDelayedRead?.();
     await Promise.resolve();
@@ -832,23 +761,6 @@ describe("unclaimed bootstrap token reminder", () => {
     expect(events).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 2);
     expect(events).toHaveLength(1);
-  });
-
-  it("clears reminder immediately when Better Auth completes bootstrap", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    wireStoredToken();
-    const events: unknown[] = [];
-
-    await issueBootstrapTokenIfNeeded({ log: (e) => events.push(e) });
-    expect(events).toHaveLength(1);
-    const txCallsBefore = db.$transaction.mock.calls.length;
-
-    notifyBootstrapCompleted();
-
-    await vi.advanceTimersByTimeAsync(BOOTSTRAP_NOTICE_REMINDER_INTERVAL_MS * 4);
-    expect(events).toHaveLength(1);
-    expect(db.$transaction.mock.calls.length).toBe(txCallsBefore);
   });
 
   it("preserves shutdown stop when stopBootstrapNoticeReminder runs during pending issuance", async () => {

@@ -258,9 +258,9 @@ test("offline restore and storage refuse runner contention before mutable prefli
     const moduleUrl = (path) => new URL(path, 'file://' + process.cwd() + '/').href;
     const noop = async () => {};
     mock.module(moduleUrl('scripts/lib/kb-backup.mjs'), { namedExports: {
-      assertOfflineFence: noop, bundleVersion: noop, digest: noop, forAssetInventory: noop,
+      assertOfflineFence: noop, BUNDLE_MAGIC: "kb/backup/1", digest: noop, forAssetInventory: noop,
       openPath: noop, pathCheck: noop, pgEnv: () => ({}), syncDir: () => {}, verifyAssetInventory: noop,
-      verifyEncryptedBundle: async () => ({ sha256: 'a'.repeat(64), size: 1 }),
+      validateBundleStorage: noop, verifyEncryptedBundle: async () => ({ sha256: 'a'.repeat(64), size: 1 }),
     } });
     mock.module(moduleUrl('scripts/init-kb-volumes.mjs'), { namedExports: {
       ensureKbDataSkeleton: () => events.push('mutated-volume'), isSkeletonOnly: () => true,

@@ -45,7 +45,6 @@ import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { RateLimiterRedis } from "rate-limiter-flexible";
-import { betterAuthRemoveUser } from "./admin-remove-user.js";
 import { apiReferenceAdminGate } from "./api-reference-admin-gate.js";
 import { betterAuthAdminGate } from "./better-auth-admin-gate.js";
 import { bodyPolicyMiddleware } from "./body-policy.js";
@@ -351,7 +350,6 @@ const lifecycle = createServerLifecycle({
       await issueBootstrapTokenIfNeeded({
         forceSso: FORCE_SSO,
         log: (event) => logEvent("setup.bootstrap-token", event),
-        onReminderError: (err) => logInternalError("setup.bootstrap-token.error", err),
       });
     } catch (err) {
       logInternalError("setup.bootstrap-token.error", err);
@@ -736,12 +734,6 @@ app.use(
 // per-email counter would be a pure lockout lever. Full rationale:
 // `signinFailureLimiter` in rate-limit.ts and signin-failure-limit.ts.
 app.use(SIGNIN_FAILURE_PATH, signinFailureLimit());
-
-// Serve `/admin/remove-user` from this app rather than the plugin: the plugin
-// deletes credentials before its user-delete hook can block the removal (see
-// admin-remove-user.ts). Registered after the gate middleware and before the
-// catch-all so the gate still runs and Better-Auth's cascade never does.
-app.on("POST", "/api/auth/admin/remove-user", betterAuthRemoveUser);
 
 app.use(
   "/api/auth/device/code",

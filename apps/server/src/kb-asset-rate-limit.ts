@@ -19,8 +19,6 @@ const SESSION_COOKIE_NAMES = new Set([
   "__Host-better-auth.session_token",
 ]);
 
-const SECURE_SESSION_COOKIE_PRIORITY = ["__Host-better-auth.session_token"] as const;
-
 export type CanonicalSessionCookie = {
   name: string;
   value: string;
@@ -69,24 +67,14 @@ export function extractCanonicalSessionCookie(
   isSecureOrigin: boolean,
 ): CanonicalSessionCookie | null {
   if (!cookieHeader) return null;
-  const firstByName = new Map<string, string>();
+  const name = isSecureOrigin ? "__Host-better-auth.session_token" : "better-auth.session_token";
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const name = part.slice(0, eq).trim();
-    if (!SESSION_COOKIE_NAMES.has(name) || firstByName.has(name)) continue;
+    if (eq <= 0 || part.slice(0, eq).trim() !== name) continue;
     const value = part.slice(eq + 1).trim();
-    if (value.length > 0) firstByName.set(name, value);
+    if (value.length > 0) return { name, value };
   }
-  if (isSecureOrigin) {
-    for (const name of SECURE_SESSION_COOKIE_PRIORITY) {
-      const value = firstByName.get(name);
-      if (value !== undefined) return { name, value };
-    }
-    return null;
-  }
-  const plain = firstByName.get("better-auth.session_token");
-  return plain !== undefined ? { name: "better-auth.session_token", value: plain } : null;
+  return null;
 }
 
 /**
@@ -358,130 +346,6 @@ export function createSlidingWindowRedisLimiter(options: {
         durationSeconds,
         clamped,
       );
-    },
-  };
-}
-
-/**
- * Exact in-memory counterpart of `SLIDING_WINDOW_LUA` for deterministic unit
- * tests with controllable clocks (no Redis process required).
- */
-export function createSlidingWindowMemoryLimiter(options: {
-  points: number;
-  durationSeconds: number;
-  now?: () => number;
-}): SlidingWindowLimiter {
-  const { points, durationSeconds } = options;
-  const now = options.now ?? Date.now;
-  const bucketsByKey = new Map<string, Map<number, number>>();
-  const blockUntilByKey = new Map<string, number>();
-
-  const run = (key: string, pointsToConsume: number | undefined) => {
-    const cost = normalizeCost(pointsToConsume);
-    const nowMs = Math.trunc(now());
-    const nowSec = Math.floor(nowMs / 1000);
-    const cutoffSec = nowSec - durationSeconds;
-
-    const blockUntil = blockUntilByKey.get(key);
-    if (blockUntil !== undefined && blockUntil > nowMs) {
-      const waitMs = Math.min(durationSeconds * 1000, Math.max(1000, blockUntil - nowMs));
-      return {
-        allowed: false,
-        res: new RateLimiterRes(0, waitMs, points, false),
-        bucketSec: nowSec,
-      };
-    }
-
-    const buckets = bucketsByKey.get(key);
-    const live: Array<[number, number]> = [];
-    const expired: number[] = [];
-    let used = 0;
-    let oldestSec: number | null = null;
-    let newestSec: number | null = null;
-    if (buckets) {
-      for (const [sec, cnt] of buckets) {
-        if (sec <= cutoffSec || cnt <= 0) {
-          expired.push(sec);
-        } else {
-          used += cnt;
-          const clampedSec = Math.min(sec, nowSec);
-          live.push([clampedSec, cnt]);
-          if (oldestSec === null || clampedSec < oldestSec) oldestSec = clampedSec;
-          if (newestSec === null || clampedSec > newestSec) newestSec = clampedSec;
-        }
-      }
-    }
-    if (used + cost <= points) {
-      if (blockUntil !== undefined) blockUntilByKey.delete(key);
-      let target = buckets;
-      if (!target) {
-        target = new Map();
-        bucketsByKey.set(key, target);
-      }
-      for (const sec of expired) target.delete(sec);
-      target.set(nowSec, (target.get(nowSec) ?? 0) + cost);
-      const firstSec = oldestSec === null || nowSec < oldestSec ? nowSec : oldestSec;
-      const msBeforeNext = Math.max(1000, (firstSec + durationSeconds) * 1000 - nowMs);
-      return {
-        allowed: true,
-        res: new RateLimiterRes(points - (used + cost), msBeforeNext, used + cost, used === 0),
-        bucketSec: nowSec,
-      };
-    }
-    live.sort((a, b) => a[0] - b[0]);
-    let unlockSec = nowSec + durationSeconds;
-    if (cost > points) {
-      unlockSec = (newestSec ?? nowSec) + durationSeconds;
-    } else {
-      let freed = 0;
-      for (const [sec, cnt] of live) {
-        freed += cnt;
-        if (used - freed + cost <= points) {
-          unlockSec = sec + durationSeconds;
-          break;
-        }
-      }
-    }
-    if (unlockSec > nowSec + durationSeconds) unlockSec = nowSec + durationSeconds;
-    const msBeforeNext = Math.max(1000, unlockSec * 1000 - nowMs);
-    return {
-      allowed: false,
-      res: new RateLimiterRes(Math.max(0, points - used), msBeforeNext, used, false),
-      bucketSec: nowSec,
-    };
-  };
-
-  return {
-    points,
-    durationSeconds,
-    async consume(key: string, pointsToConsume = 1): Promise<RateLimiterRes> {
-      const { allowed, res } = run(key, pointsToConsume);
-      if (!allowed) throw res;
-      return res;
-    },
-    async reserve(key: string, pointsToConsume = 1): Promise<SlidingWindowReservation> {
-      const { allowed, res, bucketSec } = run(key, pointsToConsume);
-      if (!allowed) throw res;
-      return { res, bucketSec };
-    },
-    async refund(key: string, bucketSec: number, pointsToRefund = 1): Promise<void> {
-      const cost = normalizeCost(pointsToRefund);
-      const buckets = bucketsByKey.get(key);
-      if (!buckets) return;
-      const sec = Math.trunc(bucketSec);
-      const cur = buckets.get(sec);
-      if (cur === undefined) return;
-      const nextVal = cur - cost;
-      if (nextVal <= 0) buckets.delete(sec);
-      else buckets.set(sec, nextVal);
-    },
-    async blockFor(key: string, durationMs: number): Promise<void> {
-      const nowMs = Math.trunc(now());
-      const target = nowMs + clampBlockMs(durationMs, durationSeconds);
-      const existing = blockUntilByKey.get(key);
-      if (existing === undefined || target > existing) {
-        blockUntilByKey.set(key, target);
-      }
     },
   };
 }

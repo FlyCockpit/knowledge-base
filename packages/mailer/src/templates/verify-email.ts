@@ -11,30 +11,10 @@ import esBundle from "../locales/es-MX/verify-email.json" with { type: "json" };
 import { type MailerLocale, resolveMailerLocale } from "../locales/index.js";
 import { safeHref } from "./html.js";
 
-interface VerifyEmailBundle {
-  subject: string;
-  heading: string;
-  body: string;
-  cta: string;
-  ignoreFooter: string;
-}
-
-const BUNDLES: Record<MailerLocale, VerifyEmailBundle> = {
-  "en-US": enBundle as VerifyEmailBundle,
-  "es-MX": esBundle as VerifyEmailBundle,
-};
-
-function pickBundle(locale: MailerLocale): VerifyEmailBundle {
-  // Defensive fallback: if a locale was added to MAILER_LOCALES but its JSON
-  // bundle hasn't been dropped in yet, render with en-US copy rather than
-  // crashing. Strings being missing entirely is also handled per-key below.
-  const candidate = BUNDLES[locale];
-  return candidate ?? BUNDLES["en-US"];
-}
-
-function fallbackString(value: string | undefined, fallback: string): string {
-  return value && value.length > 0 ? value : fallback;
-}
+const BUNDLES = {
+  "en-US": enBundle,
+  "es-MX": esBundle,
+} satisfies Record<MailerLocale, typeof enBundle>;
 
 export interface RenderVerifyEmailArgs {
   url: string;
@@ -48,16 +28,15 @@ export interface RenderVerifyEmailResult {
 
 export function renderVerifyEmail(args: RenderVerifyEmailArgs): RenderVerifyEmailResult {
   const locale = resolveMailerLocale(args.locale);
-  const bundle = pickBundle(locale);
-  const en = BUNDLES["en-US"];
+  const bundle = BUNDLES[locale];
 
   // Per-key fallback to en-US so a partially-translated bundle never ships an
   // empty subject line or a blank CTA button.
-  const subject = fallbackString(bundle.subject, en.subject);
-  const heading = fallbackString(bundle.heading, en.heading);
-  const body = fallbackString(bundle.body, en.body);
-  const cta = fallbackString(bundle.cta, en.cta);
-  const ignoreFooter = fallbackString(bundle.ignoreFooter, en.ignoreFooter);
+  const subject = bundle.subject || enBundle.subject;
+  const heading = bundle.heading || enBundle.heading;
+  const body = bundle.body || enBundle.body;
+  const cta = bundle.cta || enBundle.cta;
+  const ignoreFooter = bundle.ignoreFooter || enBundle.ignoreFooter;
   const href = safeHref(args.url);
 
   const html = `<!DOCTYPE html>

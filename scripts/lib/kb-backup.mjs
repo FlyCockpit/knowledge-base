@@ -154,24 +154,25 @@ export function pathCheck(path, directory = false) {
   )
     throw new Error("Invalid backup path.");
 }
+export const BUNDLE_MAGIC = "kb/backup/1";
+
 /** The discriminator owns the content policy; missing files never select a mode. */
-export async function bundleVersion(metadata, paths) {
-  const version = metadata?.version;
-  if (
-    version === 1 &&
-    metadata.storage?.mode === "disk" &&
-    Object.keys(metadata.storage).length === 1 &&
-    !paths.includes("asset-inventory.jsonl")
-  )
-    return 1;
-  if (
-    version === 1 &&
-    metadata.storage?.mode === "s3" &&
-    paths.filter((p) => p === "asset-inventory.jsonl").length === 1 &&
-    !paths.some((p) => p.startsWith("assets/"))
-  ) {
-    (await assetStorageDomain()).checkAssetBundleStorage(metadata.storage);
-    return 1;
+export async function validateBundleStorage(metadata, paths) {
+  if (metadata?.version === 1) {
+    if (
+      metadata.storage?.mode === "disk" &&
+      Object.keys(metadata.storage).length === 1 &&
+      !paths.includes("asset-inventory.jsonl")
+    )
+      return;
+    if (
+      metadata.storage?.mode === "s3" &&
+      paths.filter((path) => path === "asset-inventory.jsonl").length === 1 &&
+      !paths.some((path) => path.startsWith("assets/"))
+    ) {
+      (await assetStorageDomain()).checkAssetBundleStorage(metadata.storage);
+      return;
+    }
   }
   throw new Error("Invalid bundle storage variant.");
 }
@@ -347,7 +348,7 @@ export async function encryptBundle({
         throw new Error("CAS filename/hash mismatch.");
       inventory.push({ ...entry, ...hashed });
     }
-    const format = await bundleVersion(
+    await validateBundleStorage(
       metadata,
       inventory.map((e) => e.path),
     );
@@ -380,7 +381,7 @@ export async function encryptBundle({
       const input = encrypted.child.stdin;
       await write(
         input,
-        `kb/backup/${format}\n` +
+        `${BUNDLE_MAGIC}\n` +
           JSON.stringify({
             metadata,
             inventory: inventory.map(({ source: _, ...entry }) => entry),
@@ -492,18 +493,13 @@ export async function readBundle(file, identity, { maxBytes = 256 * 1024 * 1024 
       offset = end + 1;
       return text;
     };
-    const magic = line();
-    if (magic !== "kb/backup/1") throw new Error("Invalid bundle version.");
+    if (line() !== BUNDLE_MAGIC) throw new Error("Invalid bundle version.");
     const { metadata, inventory } = JSON.parse(line());
-    if (
-      !Array.isArray(inventory) ||
-      magic !==
-        `kb/backup/${await bundleVersion(
-          metadata,
-          inventory.map((e) => e.path),
-        )}`
-    )
-      throw new Error("Invalid bundle metadata.");
+    if (!Array.isArray(inventory)) throw new Error("Invalid bundle metadata.");
+    await validateBundleStorage(
+      metadata,
+      inventory.map((entry) => entry.path),
+    );
     const files = [],
       seen = new Set();
     for (const entry of inventory) {
