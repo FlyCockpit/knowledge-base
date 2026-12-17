@@ -455,7 +455,7 @@ jobs:
 
   migrations:
     name: Migration checks
-    container: node:26.13.1-bookworm
+    container: node:26.15.1-bookworm
     defaults:
       run:
         shell: bash

@@ -914,7 +914,11 @@ for (const [dockerfile, roots] of Object.entries(RUNTIME_SCRIPT_ROOTS)) {
 // Worker: the forked Qwen child's parent-death guard is compiled in the image
 // (never a host binary) and the parent bundle must never reference the addon.
 const workerDockerfileText = readFileSync(resolve(ROOT, "Dockerfile.worker"), "utf8");
-if (!/^FROM node:26-trixie-slim@sha256:[a-f0-9]{64} AS native$/m.test(workerDockerfileText)) {
+if (
+  !/^FROM node:26(?:\.\d+\.\d+)?-trixie-slim@sha256:[a-f0-9]{64} AS native$/m.test(
+    workerDockerfileText,
+  )
+) {
   errors.push(
     "Dockerfile.worker must have an explicit `FROM <pinned node base> AS native` guard stage.",
   );
@@ -937,7 +941,9 @@ if (!/test -f apps\/worker\/dist\/qwen-child\.mjs/.test(workerDockerfileText)) {
 }
 
 const serverDockerfile = readFileSync(resolve(ROOT, "Dockerfile"), "utf8");
-if (!/^FROM node:26-trixie-slim@sha256:[a-f0-9]{64} AS native$/m.test(serverDockerfile)) {
+if (
+  !/^FROM node:26(?:\.\d+\.\d+)?-trixie-slim@sha256:[a-f0-9]{64} AS native$/m.test(serverDockerfile)
+) {
   errors.push(
     "Dockerfile must have an explicit `FROM <pinned node base> AS native` supervisor build stage.",
   );

@@ -4,11 +4,13 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+## 1.1.3 — 2026-12-17
+
 - `kb mcp --server` now works with a newer server that only adds response fields or values, and with an older server. Input or behaviour changes are still refused.
 
 ### Security
 
-- **Node.js 26.15.1:** The server, worker and dev images now run Node.js 26.15.1, which fixes CVE-2026-143945 (critical). The official release binary is checksum-verified during the image build. Local development and CI also require Node.js 26.15.1 or newer.
+- **Node.js 26.15.1:** The server, worker and dev images now build on the digest-pinned official `node:26.15.1-trixie-slim` base image, which fixes CVE-2026-143945 (critical). Local development and CI also require Node.js 26.15.1 or newer.
 - **Dependency updates:** Better Auth `1.7.30`, Hono `4.13.24`, oRPC `1.17.3`, and other patch and minor updates, including a `minimatch` `11.0.12` override for GHSA-3924-r96c-gp9w.
 
 ### Changed

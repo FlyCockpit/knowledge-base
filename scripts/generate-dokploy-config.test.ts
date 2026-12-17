@@ -374,7 +374,7 @@ test("images retain guards, pins, native embedding, notices and the deployed too
     assert.match(source, /--start-period=10800s/);
     assert.match(
       source,
-      /node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc/,
+      /node:26\.15\.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf/,
     );
     assert.doesNotMatch(source, /db-applier|APPLY_SCHEMA|WAIT_FOR_SCHEMA|prisma\s+db\s+push/);
     assert.doesNotMatch(source, /COPY .*gguf/i);

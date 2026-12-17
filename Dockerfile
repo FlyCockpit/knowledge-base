@@ -1,44 +1,4 @@
-# --- Node.js runtime overlay (CVE-2026-143945) ---
-# The pinned node:26-trixie-slim digest ships Node 26.13.1 and no
-# node:26.15.1-trixie-slim image is published yet, so the official
-# nodejs.org v26.15.1 linux tarball for the target architecture is fetched
-# and SHA-256 verified (values from the release's SHASUMS256.txt) in this
-# throwaway stage. It runs on the build platform; curl and xz-utils never
-# reach an image. The `base` stage swaps it into /usr/local, where the base
-# image keeps node/npm, and checks `node -v`. Keep this stage identical in
-# Dockerfile, Dockerfile.worker and Dockerfile.dev; drop it (and the swap)
-# once the base digest itself is Node >= 26.15.1.
-FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS node-dist
-ARG TARGETARCH
-ARG NODE_VERSION=v26.15.1
-RUN apt-get update -y \
-  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
-  && rm -rf /var/lib/apt/lists/* \
-  && case "${TARGETARCH}" in \
-    amd64) NODE_ARCH=x64 NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;; \
-    arm64) NODE_ARCH=arm64 NODE_SHA256=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;; \
-    *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
-  esac \
-  && curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
-  && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
-  && mkdir -p /opt/node \
-  && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \
-    --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md' \
-  && rm -f /tmp/node.tar.xz \
-  && test -x /opt/node/bin/node
-
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS base
-
-# Swap in the verified Node.js v26.15.1 from the node-dist stage (see above):
-# remove the base image's node/npm tree, copy the official one into /usr/local
-# and fail the build unless the runtime reports exactly v26.15.1.
-RUN --mount=type=bind,from=node-dist,source=/opt/node,target=/tmp/node-dist \
-  rm -rf /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/npx \
-    /usr/local/lib/node_modules/npm /usr/local/include/node \
-    /usr/local/share/doc/node /usr/local/share/man/man1/node.1 \
-  && cp -a /tmp/node-dist/. /usr/local/ \
-  && test "$(node -v)" = "v26.15.1" \
-  && npm -v >/dev/null
+FROM node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf AS base
 
 # Runtime base:
 #   - openssl: required by Prisma query engine
@@ -81,7 +41,7 @@ RUN echo "apt-cache-date: ${APT_CACHE_DATE}" \
 # --- Native supervisor ---
 # Linux process fence: volume flock, subreaper, descendant drain. Warnings
 # are errors. The binary is COPYd into the runner; it is never optional.
-FROM node:26-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS native
+FROM node:26.15.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf AS native
 ARG APT_CACHE_DATE=static
 RUN echo "apt-cache-date: ${APT_CACHE_DATE}" \
   && apt-get update -y \
