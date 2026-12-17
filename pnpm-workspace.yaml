@@ -58,18 +58,19 @@ overrides:
   # the advisory's <=5.0.7 range). filelist only calls `minimatch.match`, which
   # minimatch 11 still exports from its CommonJS build, so lifting that one
   # consumer to v11 removes the vulnerable v2 copy instead of suppressing it.
-  "filelist>minimatch": ^11.0.9
+  "filelist>minimatch": ^11.0.12
   # GHSA-ghv9-86vm-4v8m (Windows batch-file command injection). Reached via
   # prisma>@prisma/dev>foreground-child and others.
   cross-spawn@>=7.0.0 <7.1.0: ">=7.1.2 <8"
   # GHSA-g3hv-75wg-m249 (globparts amplification): v7-v10 have no fix.
-  # GHSA-cf2h-pxjq-68xw (quadratic compile time) is fixed in 11.0.7.
-  minimatch@>=7 <11.0.7: ">=11.0.9 <12"
+  # GHSA-cf2h-pxjq-68xw (quadratic compile time) is fixed in 11.0.7 and
+  # GHSA-3924-r96c-gp9w (proto-key matcher-cache bypass, 11.0.6-11.0.9) in 11.0.10.
+  minimatch@>=7 <11.0.10: ">=11.0.12 <12"
   # GHSA-3g3m-2fjr-6pw4 (AbortSignal cancellation bypass): workbox-build
   # still permits glob ^11; v14 retains the named glob API it consumes.
   glob@>=9 <14.0.2: ">=14.0.3 <15"
   # CVE-2026-44635 (JSON-path injection) is patched in 0.28.17 (and every 0.29).
-  # Pinned EXACT to keep a single kysely in the tree: better-auth 1.7.29
+  # Pinned EXACT to keep a single kysely in the tree: better-auth 1.7.30
   # depends on `kysely ^0.28.17 || ^0.29.0`, and two copies of @better-auth/core split
   # its types so a plugin stops being assignable to BetterAuthPlugin.
   # kysely is only used transitively via better-auth here.
@@ -136,22 +137,22 @@ catalog:
   # Binding pin: exact 3.22.3 within the 3.22.x line.
   node-llama-cpp: 3.22.3
   pg: ^8.23.1
-  "@babel/parser": 8.1.0
+  "@babel/parser": 8.1.6
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.6
-  hono: ^4.13.17
+  hono: ^4.13.24
   "@hono/node-server": ^2.1.6
-  "@orpc/server": ^1.16.2
-  "@orpc/openapi": ^1.16.2
-  "@orpc/zod": ^1.16.2
-  better-auth: 1.7.29
-  "@better-auth/core": 1.7.29
-  "@better-auth/mcp": 1.7.29
-  "@better-auth/oauth-provider": 1.7.29
-  "@better-auth/cimd": 1.7.29
+  "@orpc/server": ^1.17.3
+  "@orpc/openapi": ^1.17.3
+  "@orpc/zod": ^1.17.3
+  better-auth: 1.7.30
+  "@better-auth/core": 1.7.30
+  "@better-auth/mcp": 1.7.30
+  "@better-auth/oauth-provider": 1.7.30
+  "@better-auth/cimd": 1.7.30
   "@modelcontextprotocol/server": 2.4.0
-  lucide-react: ^1.70.0
+  lucide-react: ^1.89.0
   next-themes: ^0.4.6
   react: ^19.3.1
   react-dom: ^19.3.1
@@ -160,44 +161,44 @@ catalog:
   # Keep the Prisma CLI in lockstep with @prisma/client above — they must match.
   # Consumed by packages/db via `catalog:`.
   prisma: ^7.10.1
-  "@orpc/client": ^1.16.2
-  "@orpc/tanstack-query": ^1.16.2
+  "@orpc/client": ^1.17.3
+  "@orpc/tanstack-query": ^1.17.3
   "@types/react": ^19.3.0
   "@types/react-dom": ^19.3.0
   tailwindcss: ^4.3.5
   typescript: ^7.0.2
-  vite: ^8.3.7
-  "@vitejs/plugin-react": ^6.3.0
+  vite: ^8.4.2
+  "@vitejs/plugin-react": ^6.3.1
   postcss: ^8.5.32
   "@tanstack/react-form": ^1.33.5
-  "@tanstack/react-query": ^5.107.1
-  "@tanstack/react-query-devtools": ^5.107.1
-  "@tanstack/react-router": ^1.170.46
-  "@tanstack/react-router-devtools": ^1.167.3
+  "@tanstack/react-query": ^5.108.7
+  "@tanstack/react-query-devtools": ^5.108.7
+  "@tanstack/react-router": ^1.171.0
+  "@tanstack/react-router-devtools": ^1.167.5
   "@tanstack/react-router-ssr-query": ^1.167.3
-  "@tanstack/react-start": ^1.169.5
+  "@tanstack/react-start": ^1.170.1
   tsx: ^4.23.15
   vitest: ^5.1.0
   vitest-mock-extended: ^6.0.0
-  rate-limiter-flexible: ^11.4.0
-  nodemailer: ^10.4.0
+  rate-limiter-flexible: ^11.7.1
+  nodemailer: ^10.6.6
   "@types/nodemailer": ^8.0.2
-  bullmq: ^6.7.2
-  ioredis: ^6.0.0
-  tsdown: ^0.23.7
+  bullmq: ^6.7.13
+  ioredis: ^6.1.1
+  tsdown: ^0.23.9
   sharp: ^0.35.5
   # SQLite index files (format v1). Exact pins; sqlite-vec matches the CLI's `=0.1.9`.
   better-sqlite3: 13.0.3
   sqlite-vec: 0.1.9
-  "@aws-sdk/client-s3": ^3.1164.0
-  i18next: ^27.0.1
+  "@aws-sdk/client-s3": ^3.1188.0
+  i18next: ^27.2.11
   react-i18next: ^18.0.1
   i18next-browser-languagedetector: ^8.3.0
-  openai: ^7.53.0
-  "@anthropic-ai/sdk": ^1.6.0
+  openai: ^7.72.0
+  "@anthropic-ai/sdk": ^1.19.0
   "qrcode.react": ^4.2.0
-  "@fontsource-variable/roboto": ^5.3.0
-  "tailwind-merge": ^3.7.0
+  "@fontsource-variable/roboto": ^5.3.1
+  "tailwind-merge": ^3.7.3
   # The only Markdown renderer (React elements, no raw HTML). Exact pins.
   react-markdown: 10.1.0
   remark-gfm: 4.0.1

@@ -617,7 +617,7 @@ function printSummary() {
 
 function checkNodeVersion() {
   const [major = 0, minor = 0, patch = 0] = process.versions.node.split(".").map(Number);
-  if (major > 26 || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1)))) {
+  if (major > 26 || (major === 26 && (minor > 15 || (minor === 15 && patch >= 1)))) {
     record({
       name: "node",
       status: "ok",
@@ -630,7 +630,7 @@ function checkNodeVersion() {
     name: "node",
     status: "fail",
     detail: process.versions.node,
-    hint: "This repo requires Node 26.13.1 or newer. See .nvmrc (`nvm use`).",
+    hint: "This repo requires Node 26.15.1 or newer. See .nvmrc (`nvm use`).",
     required: true,
   });
 }

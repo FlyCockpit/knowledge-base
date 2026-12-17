@@ -33,7 +33,7 @@ A React SPA talks to a Hono/oRPC/MCP server, and a BullMQ worker runs background
 
 ## Quick start
 
-Prerequisites: Node.js 26.13.1+, Docker or Podman, and `portless` (`npm install -g portless`). Node 26 no longer bundles Corepack; install it before enabling pnpm (pinned with integrity in `packageManager`):
+Prerequisites: Node.js 26.15.1+, Docker or Podman, and `portless` (`npm install -g portless`). Node 26 no longer bundles Corepack; install it before enabling pnpm (pinned with integrity in `packageManager`):
 
 ```bash
 npm install --global corepack@0.36.0
