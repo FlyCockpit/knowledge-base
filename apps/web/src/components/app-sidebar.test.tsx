@@ -86,4 +86,16 @@ describe("AppSidebar", () => {
     state.collapsed = true;
     expect(html()).not.toContain('data-testid="kb-section"');
   });
+
+  it("is the one standalone scroll pane beside <main>, marked for rule G11", () => {
+    // Not nested in the page scroller, so it keeps its own containment and says so;
+    // rule G11 (scripts/check-web-conventions.ts) allows `overscroll-contain` only there.
+    const mark = (out: string) => {
+      expect(out).toContain('data-overscroll-pane=""');
+      expect(out).toMatch(/<aside [^>]*class="[^"]*\boverscroll-contain\b/);
+    };
+    mark(html());
+    state.status = "authenticated";
+    mark(html());
+  });
 });

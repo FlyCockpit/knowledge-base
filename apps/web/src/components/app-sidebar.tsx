@@ -14,6 +14,11 @@ import { useUiPreferences } from "@/stores/ui-preferences";
 /** The layouts whose pages are signed in only, so they always show the sidebar. */
 const SIGNED_IN_LAYOUTS: ReadonlySet<string> = new Set(["/$lang/_app/_auth", "/$lang/_app/admin"]);
 
+/**
+ * The one standalone full-height pane beside `<main>`: it owns its own scroll (not nested in the
+ * page scroller), so it may contain it. `data-overscroll-pane` marks that for rule G11 in
+ * scripts/check-web-conventions.ts (docs/ui.md § Shell rules).
+ */
 const ASIDE_CLASS =
   "hidden min-h-0 shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain border-e border-sidebar-border bg-sidebar text-sidebar-foreground md:flex";
 
@@ -59,6 +64,7 @@ export function AppSidebar() {
   return (
     <aside
       data-app-nav="sidebar"
+      data-overscroll-pane=""
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(
         ASIDE_CLASS,
@@ -122,6 +128,7 @@ function SidebarSkeleton({ collapsed }: { collapsed: boolean }) {
     <aside
       aria-hidden="true"
       data-app-nav="sidebar"
+      data-overscroll-pane=""
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(ASIDE_CLASS, collapsed ? "w-16" : "w-60")}
     >

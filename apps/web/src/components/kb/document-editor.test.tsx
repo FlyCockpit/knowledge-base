@@ -225,6 +225,50 @@ describe("DocumentEditorView outcomes", () => {
     expect(out).toContain('data-testid="revision-preview" data-state="loading"');
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>Continue editing on the new version/);
   });
+  it("the head preview is a bounded box that hands its scroll on to the page", () => {
+    // The read stands: seeded results are not refetched on mount.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } },
+    });
+    client.setQueryData<KbViewerDocument>(
+      orpc.documents.get.queryKey({ input: { kbId: KB, path: "notes/a.md", rev: NEW_HEAD } }),
+      {
+        path: "notes/a.md",
+        markdown: "# at the new head\n",
+        commitSha: NEW_HEAD,
+        documentCitations: [],
+        assetRefs: [],
+      },
+    );
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <DocumentEditorView
+            lang="en-US"
+            kbId={KB}
+            path="notes/a.md"
+            isNew={false}
+            markdown="local draft text"
+            onMarkdownChange={() => {}}
+            onPathChange={() => {}}
+            controls={kbControls(["read", "propose", "write"])}
+            viewingRevision={null}
+            baseRevision={HEAD}
+            outcome={{ kind: "conflict", headSha: NEW_HEAD, proposalNumber: null }}
+            pending={false}
+            onSave={async () => true}
+            onAdoptHead={() => {}}
+            preview={{ rev: HEAD, assets: [] }}
+          />
+        </I18nextProvider>
+      </QueryClientProvider>,
+    );
+    expect(out).toContain('data-testid="revision-preview" data-state="ready"');
+    // Nested in the page scroller: bounded, and no vertical overscroll containment
+    // (rule G11 in scripts/check-web-conventions.ts), so the page keeps scrolling.
+    expect(out).toContain("max-h-64");
+    expect(out).not.toContain("overscroll-contain");
+  });
 });
 
 describe("DocumentEditorView path rule and save state", () => {

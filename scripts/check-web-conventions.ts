@@ -12,6 +12,12 @@
  *       a reasoned `theme-exempt: <reason>` comment.
  *   G10: text scales and stays at least 12px: no arbitrary px font size in a class (`text-[13px]`)
  *       and no rem/em one below 0.75 (docs/ui.md § Viewport scale).
+ *   G11: a nested scroll box hands its scroll on to the page: no vertical overscroll containment
+ *       (`overscroll-contain`, `overscroll-y-contain`, `overscroll-none`, `overscroll-y-none`,
+ *       `overscroll-behavior(-y): contain|none`) except on a root page shell (`<main>`, `html`/
+ *       `body`), a modal overlay's content/body primitive (`dialog`, `sheet`, `drawer`,
+ *       `alert-dialog` in packages/ui/src/components) or a pane marked `data-overscroll-pane`.
+ *       Horizontal containment (`overscroll-x-*`, `overscroll-behavior-x`) is always fine.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -362,6 +368,91 @@ function fixedOrTinyText(base: string): boolean {
   if (!match) return false;
   return match[2] === "px" || Number(match[1]) < 0.75;
 }
+/**
+ * G11: vertical overscroll containment. `overscroll-contain`/`overscroll-none` set both axes and
+ * the `-y-` forms only the vertical one; both stop the scroll chain, so a box the user reaches the
+ * end of inside a scrolling page freezes the page until the pointer leaves the box.
+ * `overscroll-x-contain`/`overscroll-x-none` are the horizontal strips' contract and stay allowed.
+ */
+function verticalOverscrollUtility(base: string): boolean {
+  if (/^overscroll-(?:y-)?(?:contain|none)$/.test(base)) return true;
+  // Arbitrary values: the shorthand's vertical keyword is the last one (`auto contain`).
+  const arbitrary = /^\[overscroll-behavior(?:-(?<axis>[xy]))?:(?<value>[^\]]+)\]$/.exec(base);
+  if (!arbitrary?.groups) return false;
+  const { axis, value } = arbitrary.groups;
+  if (axis === "x") return false;
+  const words = (value ?? "").replace(/_/g, " ").trim().toLowerCase().split(/\s+/);
+  const vertical = axis === "y" ? words[0] : (words[1] ?? words[0]);
+  return vertical === "contain" || vertical === "none";
+}
+/** A CSS `overscroll-behavior` / `overscroll-behavior-y` declaration that contains the scroll. */
+function verticalOverscrollDeclaration(text: string): boolean {
+  const match = /^overscroll-behavior(?<axis>-[xy])?\s*:\s*(?<value>.+)$/i.exec(text.trim());
+  if (!match?.groups) return false;
+  const { axis, value } = match.groups;
+  if (axis?.toLowerCase() === "-x") return false;
+  const words = (value ?? "")
+    .replace(/!\s*important/i, "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/);
+  // The shorthand's two values are (x, y): with one value it applies to both axes.
+  const vertical = axis?.toLowerCase() === "-y" ? words[0] : (words[1] ?? words[0]);
+  return vertical === "contain" || vertical === "none";
+}
+/**
+ * The surfaces that own their scroll and may contain it: the layout's one page scroller (`<main>`),
+ * a modal overlay's content/body primitive, and any pane marked `data-overscroll-pane` (the app
+ * sidebar, the one standalone full-height pane beside `<main>`). Everything else is nested inside
+ * a scrolling page and must let its scroll chain (docs/ui.md § Shell rules).
+ */
+const OVERLAY_PRIMITIVES: Readonly<Record<string, ReadonlySet<string>>> = {
+  "packages/ui/src/components/dialog.tsx": new Set(["dialog-content", "dialog-body"]),
+  "packages/ui/src/components/sheet.tsx": new Set(["sheet-content", "sheet-body"]),
+  "packages/ui/src/components/drawer.tsx": new Set(["drawer-content"]),
+  "packages/ui/src/components/alert-dialog.tsx": new Set(["alert-dialog-content"]),
+};
+function attributeText(attr: Node): string | undefined {
+  const value = node(attr.value);
+  return value?.type === "StringLiteral" ? String(value.value) : undefined;
+}
+function mayContainVerticalScroll(file: string, tag: string | undefined, attrs: Node[]): boolean {
+  if (tag === "main") return true;
+  if (attrs.some((attr) => name(attr.name) === "data-overscroll-pane")) return true;
+  const slots = OVERLAY_PRIMITIVES[file];
+  return Boolean(
+    slots &&
+      attrs.some((attr) => name(attr.name) === "data-slot" && slots.has(attributeText(attr) ?? "")),
+  );
+}
+function overscrollMessage(what: string): string {
+  return `Vertical overscroll containment (${what}) stops the scroll chain: once the user reaches the end of this nested box the page behind it will not scroll until the pointer leaves the box. Fix: drop it and let the scroll chain (overscroll-behavior: auto). Only the page shell's <main>, a modal overlay's content/body, and a pane marked data-overscroll-pane (the app sidebar) may contain vertical scroll; overscroll-x-contain for a horizontal strip is fine (docs/ui.md § Shell rules).`;
+}
+/** The inline-style (camelCase) overscroll properties and the CSS axis each one names. */
+const OVERSCROLL_STYLE_PROPS: ReadonlyMap<string, string> = new Map([
+  ["overscrollBehavior", ""],
+  ["overscrollBehaviorX", "-x"],
+  ["overscrollBehaviorY", "-y"],
+]);
+/**
+ * A CSS rule styling a root shell (`html`/`body`/`:root`) or a marked pane owns a scroll.
+ * The scanner masks string literals, so `[data-overscroll-pane="sidebar"]` reaches this as
+ * `[data-overscroll-pane=        ]`: the split on combinators has to ignore attribute brackets.
+ */
+function targetsOverscrollOwner(selector: string): boolean {
+  let depth = 0;
+  let cut = -1;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector.charAt(i);
+    if (ch === "[") depth++;
+    else if (ch === "]") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /[\s>+~]/.test(ch)) cut = i;
+  }
+  const target = selector.slice(cut + 1);
+  return (
+    /^(?:html|body|:root)(?![\w-])/.test(target) || /^\[data-overscroll-pane([\]=]|$)/.test(target)
+  );
+}
 function isThemeScanned(file: string): boolean {
   return (
     /^(apps\/web|packages\/ui)\/src\//.test(file) &&
@@ -435,11 +526,13 @@ export function scanWebSource(file: string, source: string): Finding[] {
         const gutters = new Set<string>();
         const colors = new Set<string>();
         const fixedText = new Set<string>();
+        const containedScroll = new Set<string>();
         for (const set of sets) {
           for (const u of set.tokens.map(utility)) {
             if (tag === "main" && /scrollbar-gutter:(?!auto\])/.test(u.base)) gutters.add(u.base);
             if (isThemeScanned(file) && ARBITRARY_COLOR.test(u.base)) colors.add(u.base);
             if (isThemeScanned(file) && fixedOrTinyText(u.base)) fixedText.add(u.base);
+            if (verticalOverscrollUtility(u.base)) containedScroll.add(u.base);
           }
         }
         if (gutters.size)
@@ -456,6 +549,8 @@ export function scanWebSource(file: string, source: string): Finding[] {
             "G10",
             `Fixed or sub-12px text size (${[...fixedText].join(", ")}): a px size does not grow with the large-screen root scale, and no text is smaller than 12px. Fix: use the type scale, text-xs (12px) at the smallest; truncate or wrap a label that does not fit (docs/ui.md § Viewport scale).`,
           );
+        if (containedScroll.size && !mayContainVerticalScroll(file, tag, attrs))
+          add(attr, "G11", overscrollMessage([...containedScroll].join(", ")));
       }
       const style = attrs.find((attr) => name(attr.name) === "style");
       const styleValue = node(style?.value);
@@ -477,6 +572,13 @@ export function scanWebSource(file: string, source: string): Finding[] {
               "G8",
               `The page scroller reserves a scrollbar gutter (scrollbarGutter: ${JSON.stringify(entry.text)}), so every full-bleed rule inside it stops short of the viewport edge with classic scrollbars. Fix: remove it from <main>; nested panes may keep it (docs/ui.md § Shell rules).`,
             );
+          const overscrollAxis = OVERSCROLL_STYLE_PROPS.get(entry.key ?? "");
+          if (
+            overscrollAxis !== undefined &&
+            verticalOverscrollDeclaration(`overscroll-behavior${overscrollAxis}: ${entry.text}`) &&
+            !mayContainVerticalScroll(file, tag, attrs)
+          )
+            add(entry.at, "G11", overscrollMessage(`${entry.key}: ${entry.text}`));
         }
       }
       if (
@@ -570,6 +672,16 @@ export function scanWebCss(file: string, source: string): Finding[] {
             rule: "G8",
             message:
               "The page scroller reserves a scrollbar gutter, so every full-bleed rule inside it stops short of the viewport edge with classic scrollbars. Fix: remove scrollbar-gutter from <main> (docs/ui.md § Shell rules).",
+          });
+        if (
+          verticalOverscrollDeclaration(d.text) &&
+          !topLevelSelectors(block?.selector ?? "").every(targetsOverscrollOwner)
+        )
+          findings.push({
+            file,
+            line: at(),
+            rule: "G11",
+            message: overscrollMessage(d.text),
           });
       }
       start = i + 1;

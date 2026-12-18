@@ -1607,10 +1607,12 @@ report "Hard-coded /usr/bin/git in a test bypasses the image-git lane — resolv
 #      heuristic with a reviewed allowlist that only shrinks
 #      (scripts/lib/agent-rules-allowlist.json).
 #   3. sitemap.md must list every PUBLIC_PATHS entry from apps/server/src/seo.ts.
-#   4. Shell rules G8/G9 (docs/ui.md, section "Shell rules"): no scrollbar gutter
+#   4. Shell rules G8–G11 (docs/ui.md, section "Shell rules"): no scrollbar gutter
 #      on a page scroller, no site <footer> in a route file, no literal colours or
-#      prefers-color-scheme outside packages/ui/src/styles/globals.css
-#      (scripts/check-web-conventions.ts; fixtures in its .test.ts, self-test).
+#      prefers-color-scheme outside packages/ui/src/styles/globals.css, no px or
+#      sub-12px text size, and no vertical overscroll containment on a nested
+#      scroll box (scripts/check-web-conventions.ts; fixtures in its .test.ts,
+#      self-test).
 AGENT_RULES_ALLOWLIST="scripts/lib/agent-rules-allowlist.json"
 require_file "$AGENT_RULES_ALLOWLIST"
 require_file "sitemap.md"

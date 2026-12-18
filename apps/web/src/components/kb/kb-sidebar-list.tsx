@@ -276,7 +276,7 @@ export function KbSidebarListView({
   };
   return (
     <div
-      className="max-h-[min(24rem,45svh)] min-w-0 overflow-x-clip overflow-y-auto overscroll-contain py-1"
+      className="max-h-[min(24rem,45svh)] min-w-0 overflow-x-clip overflow-y-auto py-1"
       data-testid="sidebar-kb-list"
     >
       {pinned.length > 0 && (

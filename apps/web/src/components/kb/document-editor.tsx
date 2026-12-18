@@ -730,12 +730,14 @@ function RevisionPreview({
       </div>
     );
   return (
+    // A bounded box inside the page scroller: no vertical overscroll containment, so
+    // scrolling past its end keeps scrolling <main> (docs/ui.md § Shell rules).
     <section
       data-testid="revision-preview"
       data-state="ready"
       data-rev={read.data.commitSha}
       aria-label={t("outcome.headPreview", { sha: short(read.data.commitSha) })}
-      className="max-h-64 min-w-0 space-y-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border bg-card p-3"
+      className="max-h-64 min-w-0 space-y-2 overflow-x-hidden overflow-y-auto rounded-md border bg-card p-3"
     >
       <p className="text-xs font-medium text-muted-foreground">
         {t("outcome.headPreview", { sha: short(read.data.commitSha) })}
