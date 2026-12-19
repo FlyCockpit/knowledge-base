@@ -8,6 +8,7 @@ import {
   sameExceptProvenanceLine,
   stampProvenance,
   validateMarkdownBytes,
+  validFromIssue,
 } from "./parse-markdown";
 import { isKbNamespacePath, isMarkdownPath, normalizeKbPath } from "./paths";
 import type { ApplyWarning } from "./protocol/common";
@@ -167,6 +168,8 @@ export async function walkGitTreeAtCommit(input: {
       if (issue) return at(issue.message, markdownIssueReason(issue.code), "content");
       const parsed = parseMarkdownDocument(Buffer.from(markdown, "utf8"));
       if ("code" in parsed) return at(parsed.message, markdownIssueReason(parsed.code), "content");
+      const validFrom = validFromIssue(parsed.frontMatter);
+      if (validFrom) return at(validFrom.message, markdownIssueReason(validFrom.code), "content");
       // A create resolving a recorded conflict over an existing path is a
       // write over that document: the same provenance-only noop rule applies.
       const failure = write(path, Buffer.from(markdown, "utf8"));
@@ -191,6 +194,8 @@ export async function walkGitTreeAtCommit(input: {
     if (issue) return at(issue.message, markdownIssueReason(issue.code), "content");
     const parsed = parseMarkdownDocument(Buffer.from(markdown, "utf8"));
     if ("code" in parsed) return at(parsed.message, markdownIssueReason(parsed.code), "content");
+    const validFrom = validFromIssue(parsed.frontMatter);
+    if (validFrom) return at(validFrom.message, markdownIssueReason(validFrom.code), "content");
     const failure = write(path, Buffer.from(markdown, "utf8"));
     if (failure) return at(failure, "SCHEMA", "content");
   }

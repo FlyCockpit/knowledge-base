@@ -34,7 +34,7 @@ export type TestDocument = {
   chunks: string[];
   documentId?: string | null;
   /** Defaults to INDEXED with chunks, EMPTY without. */
-  state?: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED";
+  state?: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED" | "SKIPPED_ERROR";
   metadata?: Record<string, unknown>;
   rows?: IndexedRow[];
   /** Byte spans per chunk (defaults to consecutive 10-byte windows). */

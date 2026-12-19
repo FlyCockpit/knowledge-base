@@ -180,6 +180,26 @@ no-progress window, up to six hours per attempt. The CLI reserves storage
 in capacity slabs and reads the pinned tree once, so unchanged documents do
 not each trigger catalog traversal or a durable disk reservation.
 
+### Document states and resilience
+
+Every document of a pinned commit is accounted in both stores
+(`generation_document.state` and the index file's `documents.state`): `INDEXED`
+(retained chunks), `EMPTY` (no body tokens), `SKIPPED_REDACTED` (every window
+withheld by the credential floor) or `SKIPPED_ERROR` (the source could not be
+converted). A document that cannot be converted (an unsupported media type, a
+parse refusal) is skipped on its own; the rest of the tree still indexes, and
+the document's raw bytes in Git stay reachable. A non-conforming GFM table
+(blank or duplicate headers, more than 64 columns, an oversized header or cell,
+or more than 1,024 rows) is treated as ordinary prose instead of failing the
+document: its rows are dropped as a whole (never partially) and later tables
+still extract, while the table text stays searchable through the body chunks.
+A write refuses a present but unusable `valid_from` (`INVALID_FRONT_MATTER`);
+an already-committed legacy document with such a value still indexes under its
+commit timestamp so it never blocks a rebuild. Deterministic build failures
+(an oversized chunk count, a malformed source or manifest, an over-long
+embedding input) settle the job FAILED at once instead of exhausting the retry
+budget.
+
 ### Generation and attempt states
 
 A **generation** is desired work (one commit, one profile or none, one epoch);
@@ -195,7 +215,7 @@ or a repeatedly observed no-progress stall makes a generation terminal.
 | BUILDING | host interruption: shutdown cancellation, process exit or crash (CLI) | PENDING (resumes from the checkpoint) |
 | BUILDING | storage could not be opened, locked, read or written just now (CLI) | PENDING (retried with a growing delay, at most 30 s) |
 | BUILDING | watchdog expired with no progress (CLI) | PENDING; the third such stall in a row → FAILED |
-| BUILDING | lost worker or attempt failure (server) | retried by the durable job (bounded retries) |
+| BUILDING | lost worker or attempt failure (server) | retried by the durable job (bounded retries; a deterministic failure such as a chunk-limit overflow settles FAILED at once instead of exhausting them) |
 | BUILDING | build error (provider failure, chunk limit, disk full) | FAILED |
 | BUILDING (server INDEXING) | file published | COMPLETE |
 | COMPLETE | activation: still desired, or a companion that outranks the active generation (serve order below) | active |

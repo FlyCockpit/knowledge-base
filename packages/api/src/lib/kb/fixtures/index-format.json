@@ -7,7 +7,7 @@
   "ftsSliceRows": 262144,
   "pragmas": ["PRAGMA page_size=4096", "PRAGMA journal_mode=DELETE", "PRAGMA synchronous=OFF"],
   "statements": [
-    "CREATE TABLE documents(path TEXT PRIMARY KEY, blob_sha TEXT NOT NULL, content_hash TEXT NOT NULL, document_id TEXT, state TEXT NOT NULL CHECK(state IN('INDEXED','EMPTY','SKIPPED_REDACTED')), original_window_count INTEGER NOT NULL, source_json TEXT NOT NULL, metadata_json TEXT NOT NULL, rows_json TEXT NOT NULL) STRICT",
+    "CREATE TABLE documents(path TEXT PRIMARY KEY, blob_sha TEXT NOT NULL, content_hash TEXT NOT NULL, document_id TEXT, state TEXT NOT NULL CHECK(state IN('INDEXED','EMPTY','SKIPPED_REDACTED','SKIPPED_ERROR')), original_window_count INTEGER NOT NULL, source_json TEXT NOT NULL, metadata_json TEXT NOT NULL, rows_json TEXT NOT NULL) STRICT",
     "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL REFERENCES documents(path), chunk_index INTEGER NOT NULL, start_token INTEGER NOT NULL, end_token INTEGER NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL, text TEXT NOT NULL, snippet TEXT NOT NULL, CHECK(start_token<end_token AND start_byte<end_byte), UNIQUE(path,chunk_index)) STRICT",
     "CREATE TABLE chunk_hash(id INTEGER PRIMARY KEY REFERENCES chunks(id), h BLOB NOT NULL CHECK(length(h)=32)) STRICT",
     "CREATE VIRTUAL TABLE chunk_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2')",

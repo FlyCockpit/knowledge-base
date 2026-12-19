@@ -18,7 +18,10 @@ export type JobAttemptContext = {
   db: AttemptDb;
   heartbeat(): Promise<boolean>;
   complete(): Promise<boolean>;
-  fail(error: string): Promise<{ state: "RETRY" | "FAILED"; attemptCount: number } | null>;
+  fail(
+    error: string,
+    options?: { retryable?: boolean },
+  ): Promise<{ state: "RETRY" | "FAILED"; attemptCount: number } | null>;
 };
 
 export type JobAttemptOptions = {
@@ -26,6 +29,12 @@ export type JobAttemptOptions = {
   workerId: string;
   now?: () => Date;
   onHeartbeat?: (ctx: JobAttemptContext) => void | Promise<void>;
+  /**
+   * Whether a handler failure may be retried. Deterministic failures (the same
+   * input can only fail again) settle FAILED immediately instead of burning
+   * the whole retry budget; the default keeps every failure retryable.
+   */
+  retryable?: (error: unknown) => boolean;
 };
 
 export async function withJobAttempt<T>(
@@ -66,13 +75,14 @@ export async function withJobAttempt<T>(
         attemptEpoch: job.attemptEpoch,
         now: now(),
       }),
-    fail: async (error: string) =>
+    fail: async (error: string, failOptions?: { retryable?: boolean }) =>
       failJobAttempt(options.db, {
         jobId: job.id,
         workerId: options.workerId,
         attemptEpoch: job.attemptEpoch,
         now: now(),
         error,
+        ...(failOptions?.retryable === undefined ? {} : { retryable: failOptions.retryable }),
       }),
   };
 
@@ -114,8 +124,10 @@ export async function withJobAttempt<T>(
       throw error;
     }
     const message = error instanceof Error ? error.message : String(error);
+    // Undefined keeps the default retryable path (the caller supplied no predicate).
+    const retryable = options.retryable?.(error);
     try {
-      await ctx.fail(message);
+      await ctx.fail(message, retryable === undefined ? undefined : { retryable });
     } catch (failError) {
       if (
         failError instanceof DurableJobCancelledError ||

@@ -926,6 +926,36 @@ describe("pinned generation build and activation", () => {
     expect(await active(f.kbId)).toBe(a.generationId);
   });
 
+  it("skips one unconvertible document as SKIPPED_ERROR while the rest indexes", async () => {
+    const f = await fixture({
+      "good-before.md": "alpha before the bad document",
+      "bad.md": "# bad\u0001control byte refuses the parse\n",
+      "good-after.md": "alpha after the bad document",
+    });
+    const a = await f.attach();
+    await run(a.jobId);
+    expect(await active(f.kbId)).toBe(a.generationId);
+    const docs = await prisma.generationDocument.findMany({
+      where: { generationId: a.generationId },
+      orderBy: { path: "asc" },
+      take: 10,
+    });
+    expect(docs.map((d) => [d.path, d.state, d.retainedWindowCount])).toEqual([
+      ["bad.md", "SKIPPED_ERROR", 0],
+      ["good-after.md", "INDEXED", expect.any(Number)],
+      ["good-before.md", "INDEXED", expect.any(Number)],
+    ]);
+    // Every good document's chunks are retained; the skipped one has none.
+    const file = readIndexFile(generationFilePath(indexDir, f.kbId, a.generationId));
+    expect(file.documents.map((d) => [d.path, d.state])).toEqual([
+      ["bad.md", "SKIPPED_ERROR"],
+      ["good-after.md", "INDEXED"],
+      ["good-before.md", "INDEXED"],
+    ]);
+    expect(file.chunks.some((chunk) => chunk.path === "bad.md")).toBe(false);
+    expect(file.chunks.some((chunk) => chunk.path === "good-before.md")).toBe(true);
+  });
+
   it("keeps the previous active pointer on embedding failure; retries the same snapshot without duplicate chunks", async () => {
     const f = await fixture({
       "source.md": Array.from({ length: 11000 }, (_, i) => `word${i}`).join(" "),

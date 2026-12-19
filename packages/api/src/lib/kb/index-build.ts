@@ -9,17 +9,17 @@
  */
 
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { PrismaClient } from "@knowledge-base/db/client";
-import { logInternalError } from "@knowledge-base/env/log";
+import { logEvent, logInternalError } from "@knowledge-base/env/log";
 import { Client } from "pg";
 import { recordAuditEvent } from "./audit";
 import { runLockedOperation } from "./authority-lock";
 import { LIVE_JOB_STATES, UNFINISHED_GENERATION_STATES } from "./build-liveness";
 import { fitChunksToContext } from "./chunk";
-import { convertSource } from "./converter";
+import { convertSource, InvalidSourceSnapshotError, UnsupportedMediaError } from "./converter";
 import { EmbeddingInputTooLongError } from "./embed-client";
 import type { Embedder } from "./embedder";
 import { KbDomainError } from "./errors";
@@ -80,6 +80,47 @@ export class ChunkLimitError extends Error {
     super("Index chunk limit exceeded");
     this.name = "ChunkLimitError";
   }
+}
+
+/**
+ * A build failure the same commit reproduces exactly (an unreadable source
+ * tree, an oversized document): retrying cannot change the outcome, so the
+ * attempt settles FAILED at once instead of consuming the whole retry budget.
+ */
+export class DeterministicBuildError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeterministicBuildError";
+  }
+}
+
+/**
+ * The one error an attempt reports to its durable job (`INDEX_UNAVAILABLE`,
+ * "Index build failed"). It carries whether another attempt could differ, so
+ * a deterministic failure settles FAILED instead of consuming the retry budget;
+ * the message and code stay exactly those the job already reported.
+ */
+export class IndexBuildFailedError extends KbDomainError {
+  constructor(readonly retryable: boolean) {
+    super("INDEX_UNAVAILABLE", "Index build failed");
+    this.name = "IndexBuildFailedError";
+  }
+}
+
+/**
+ * Whether a build failure is worth another attempt. A fixed record like a
+ * chunk-limit overflow or unparseable source is not: repeating it only keeps
+ * the KB on its previous generation for longer.
+ */
+export function isRetryableBuildFailure(error: unknown): boolean {
+  if (error instanceof IndexBuildFailedError) return error.retryable;
+  return !(
+    error instanceof ChunkLimitError ||
+    error instanceof DeterministicBuildError ||
+    error instanceof EmbeddingInputTooLongError ||
+    error instanceof UnsupportedMediaError ||
+    error instanceof InvalidSourceSnapshotError
+  );
 }
 
 export type BuildOptions = {
@@ -221,8 +262,22 @@ type DocumentRow = {
   contentHash: string;
   originalWindowCount: number;
   retainedWindowCount: number;
-  state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED";
+  state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED" | "SKIPPED_ERROR";
 };
+
+/**
+ * A per-document conversion failure: the source blob is present, but these
+ * bytes cannot become a document (unsupported media or a parse/limit refusal).
+ * It is recorded as `SKIPPED_ERROR` and the rest of the tree indexes normally;
+ * a missing blob or a Git read error is never one of these.
+ */
+function documentConversionError(error: unknown): boolean {
+  if (error instanceof InvalidSourceSnapshotError) return false;
+  return (
+    error instanceof UnsupportedMediaError ||
+    (error instanceof KbDomainError && error.code === "INVALID_ARGUMENT")
+  );
+}
 
 function failureCode(error: unknown): string {
   if (error instanceof ChunkLimitError) return "INDEX_CHUNK_LIMIT_EXCEEDED";
@@ -314,8 +369,10 @@ export async function runIndexBuildDelivery(db: PrismaClient, options: BuildOpti
         await fenceIndexAttempt(query, snapshot, attempt);
         return run(query);
       });
-    return await withJobAttempt(job, { db, workerId: options.workerId }, () =>
-      buildAttempt(options, snapshot, attempt, fenced, abort.signal, release),
+    return await withJobAttempt(
+      job,
+      { db, workerId: options.workerId, retryable: isRetryableBuildFailure },
+      () => buildAttempt(options, snapshot, attempt, fenced, abort.signal, release),
     );
   } finally {
     abort.abort();
@@ -709,11 +766,11 @@ export async function buildAttempt(
       .toString("utf8")
       .split("\0")
       .filter(Boolean);
-    if (entries.length > KB_TREE_LIMITS.maxFiles) throw new Error("Tree budget");
+    if (entries.length > KB_TREE_LIMITS.maxFiles) throw new DeterministicBuildError("Tree budget");
     const documents = entries
       .map((entry) => {
         const parsed = /^(100644) blob ([a-f0-9]{40})\t(.+)$/.exec(entry);
-        if (!parsed) throw new Error("Invalid source entry");
+        if (!parsed) throw new DeterministicBuildError("Invalid source entry");
         return { blobSha: parsed[2]!, path: parsed[3]! };
       })
       .filter((entry) => entry.path.endsWith(".md"))
@@ -722,7 +779,7 @@ export async function buildAttempt(
     const manifest = parseAssetManifest(
       await git(["show", `${snapshot.commitSha}:.assets/manifest.json`]),
     );
-    if (!("entries" in manifest)) throw new Error("Invalid manifest");
+    if (!("entries" in manifest)) throw new DeterministicBuildError("Invalid manifest");
     const stamp = new Date(
       (await git(["show", "-s", "--format=%cI", snapshot.commitSha])).toString("utf8").trim(),
     ).toISOString();
@@ -833,17 +890,70 @@ export async function buildAttempt(
           signal,
         );
       const bytes = batch.get(entry.blobSha);
-      if (!bytes) throw new Error("Source blob missing");
+      if (!bytes) throw new DeterministicBuildError("Source blob missing");
       bytesRead += bytes.length;
-      if (bytesRead > KB_TREE_LIMITS.maxTreeBytes) throw new Error("Tree budget");
-      const converted = convertSource({
-        mediaType: "text/markdown",
-        bytes,
-        path: entry.path,
-        commitSha: snapshot.commitSha,
-        commitTimestamp: stamp,
-        manifest: { commitSha: snapshot.commitSha, entries: manifest.entries },
-      });
+      if (bytesRead > KB_TREE_LIMITS.maxTreeBytes) throw new DeterministicBuildError("Tree budget");
+      let converted: ReturnType<typeof convertSource>;
+      try {
+        converted = convertSource({
+          mediaType: "text/markdown",
+          bytes,
+          path: entry.path,
+          commitSha: snapshot.commitSha,
+          commitTimestamp: stamp,
+          manifest: { commitSha: snapshot.commitSha, entries: manifest.entries },
+        });
+      } catch (error) {
+        // One document that cannot become a document (an unsupported media type,
+        // an unparseable source) never aborts the whole generation: it is recorded
+        // as SKIPPED_ERROR, stays searchable through the raw bytes in Git, and the
+        // rest of the tree indexes normally.
+        if (!documentConversionError(error)) throw error;
+        const contentHash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+        file.appendDocument(
+          {
+            path: entry.path,
+            blobSha: entry.blobSha,
+            contentHash,
+            documentId: null,
+            state: "SKIPPED_ERROR",
+            originalWindowCount: 0,
+            source: {
+              commitSha: snapshot.commitSha,
+              blobSha: entry.blobSha,
+              contentHash,
+              documentId: null,
+              documentCitations: [],
+              assetRefs: [],
+            },
+            metadata: metadataJson({
+              type: null,
+              title: null,
+              titleFolded: null,
+              tags: [],
+              timestamp: stamp,
+            }),
+            rows: [],
+          },
+          [],
+        );
+        documentCount += 1;
+        pending.push({
+          path: entry.path,
+          blobSha: entry.blobSha,
+          contentHash,
+          originalWindowCount: 0,
+          retainedWindowCount: 0,
+          state: "SKIPPED_ERROR",
+        });
+        logEvent("kb.index-document-skipped", {
+          kbId: snapshot.kbId,
+          generationId: snapshot.generationId,
+          code: error instanceof KbDomainError ? error.code : "UNSUPPORTED_MEDIA",
+        });
+        if (pending.length >= TOP_UP_EVERY_DOCUMENTS) await flush();
+        continue;
+      }
       if (converted.source.blobSha !== entry.blobSha) throw new Error("Source blob mismatch");
       // The built-in model fits every piece to its configured context.
       const doc = embedder?.measureInputs
@@ -982,6 +1092,6 @@ export async function buildAttempt(
         metadata: { reasonCode },
       });
     });
-    throw new KbDomainError("INDEX_UNAVAILABLE", "Index build failed");
+    throw new IndexBuildFailedError(isRetryableBuildFailure(error));
   }
 }

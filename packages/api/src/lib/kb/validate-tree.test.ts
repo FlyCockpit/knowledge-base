@@ -1401,3 +1401,38 @@ describe.each([false, true])("final frontMatter contract, overflow=%s", (overflo
     else expect(result.ok).toBe(true);
   });
 });
+
+describe("valid_from write validation", () => {
+  const test = gitFixtureTests("kb-valid-from-", (root) =>
+    commitFixtureTree(root, "valid-from", {
+      files: {
+        ...cases.validMinimal.files,
+        "bad.md": "---\nvalid_from: bad\n---\nlegacy body\n",
+      },
+    }),
+  );
+
+  test("refuses a newly written invalid valid_from", ({ repo, sha }) => {
+    const result = validateGitCommit({ repoPath: repo }, sha);
+    expect(result).toMatchObject({ ok: false, code: "TREE_MARKDOWN", path: "bad.md" });
+  });
+
+  test("allows an unchanged legacy blob with an invalid valid_from", ({ repo, sha }) => {
+    // The base names the same blob at the same path: it was admitted earlier and
+    // indexes under its commit timestamp.
+    const blob = runGit(repo, ["rev-parse", `${sha}:bad.md`]).trim();
+    const result = validateGitCommit(
+      { repoPath: repo, baseBlobs: new Map([["bad.md", blob]]) },
+      sha,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  test("still refuses a changed blob at the same path", ({ repo, sha }) => {
+    const result = validateGitCommit(
+      { repoPath: repo, baseBlobs: new Map([["bad.md", "0".repeat(40)]]) },
+      sha,
+    );
+    expect(result).toMatchObject({ ok: false, code: "TREE_MARKDOWN", path: "bad.md" });
+  });
+});

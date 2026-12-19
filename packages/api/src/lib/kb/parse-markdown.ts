@@ -1,5 +1,7 @@
 /** Markdown body and YAML front matter parsing for tree validation. */
 
+import { parseIsoUtcParts } from "./protocol/common";
+
 export const KB_MARKDOWN_LIMITS = {
   maxFrontmatterBytes: 64 * 1024,
   maxFrontmatterDepth: 16,
@@ -23,11 +25,28 @@ export type MarkdownIssueCode =
   | "MARKDOWN_DOCUMENT_ID"
   | "MARKDOWN_DOCUMENT_ID_DUPLICATE"
   | "MARKDOWN_CITATIONS"
-  | "MARKDOWN_CITATION_SHAPE";
+  | "MARKDOWN_CITATION_SHAPE"
+  | "MARKDOWN_VALID_FROM";
 
 export type MarkdownIssue = { code: MarkdownIssueCode; message: string };
 
 export type DocCitation = { label: string; target: string };
+
+/**
+ * A present but unusable `valid_from`. Writing such a document is refused; an
+ * already-committed legacy document is read and indexed under its commit
+ * timestamp instead (`extractStructuredDocument`), so the check belongs to the
+ * write paths only and never to the shared parse used for indexing.
+ */
+export function validFromIssue(frontMatter: Record<string, unknown>): MarkdownIssue | null {
+  const declared = frontMatter.valid_from;
+  if (declared === undefined) return null;
+  if (typeof declared === "string" && parseIsoUtcParts(declared) !== null) return null;
+  return {
+    code: "MARKDOWN_VALID_FROM",
+    message: "front matter valid_from must be an ISO 8601 UTC instant",
+  };
+}
 
 export type ParsedMarkdown = {
   frontMatter: Record<string, unknown>;

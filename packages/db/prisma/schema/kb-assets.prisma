@@ -127,29 +127,29 @@ enum ExportArtifactState {
 /// Background export job, its private immutable ZIP and indefinite prepare receipt.
 /// Actor identity is a retained snapshot.
 model ExportArtifact {
-  id                  String              @id @db.Uuid
-  kbId                String
-  knowledgeBase       KnowledgeBase       @relation(fields: [kbId], references: [id], onDelete: Restrict)
-  actorKey            String
-  actorUserIdSnapshot String
-  kind                String
-  idempotencyKey      String
-  requestHash         String
-  rev                 String
-  size                Int?
-  contentHash         String?
-  fileIdentity        String?
-  frameHashes         String[]            @default([])
-  offset              Int                 @default(0)
-  reservationIds      String[]
-  expiresAt           DateTime            @db.Timestamptz(3)
-  deadlineAt          DateTime            @db.Timestamptz(3)
-  state               ExportArtifactState
-  reclaimedAt         DateTime?           @db.Timestamptz(3)
+  id                    String              @id @db.Uuid
+  kbId                  String
+  knowledgeBase         KnowledgeBase       @relation(fields: [kbId], references: [id], onDelete: Restrict)
+  actorKey              String
+  actorUserIdSnapshot   String
+  kind                  String
+  idempotencyKey        String
+  requestHash           String
+  rev                   String
+  size                  Int?
+  contentHash           String?
+  fileIdentity          String?
+  frameHashes           String[]            @default([])
+  offset                Int                 @default(0)
+  reservationIds        String[]
+  expiresAt             DateTime            @db.Timestamptz(3)
+  deadlineAt            DateTime            @db.Timestamptz(3)
+  state                 ExportArtifactState
+  reclaimedAt           DateTime?           @db.Timestamptz(3)
   /// When the last frame was first served. It starts the grace window:
   /// `expiresAt` becomes this + 10 minutes, and frames stay readable (and the
   /// slot held) until the client acknowledges or the window expires.
-  downloadCompletedAt DateTime?           @db.Timestamptz(3)
+  downloadCompletedAt   DateTime?           @db.Timestamptz(3)
   /// Reader key that claimed the creator's download slot (NULL until the first
   /// downloader starts reading; distinguishes a single resumed download from
   /// two concurrent downloaders).
@@ -157,17 +157,17 @@ model ExportArtifact {
   /// When the creator download slot was acknowledged (NULL while pending).
   /// Together with `requestKeys[].acknowledgedAt`, keeps a shared READY
   /// artifact alive until every attached downloader acknowledges (or expires).
-  creatorAcknowledgedAt DateTime?         @db.Timestamptz(3)
-  createdAt           DateTime            @default(now()) @db.Timestamptz(3)
+  creatorAcknowledgedAt DateTime?           @db.Timestamptz(3)
+  createdAt             DateTime            @default(now()) @db.Timestamptz(3)
   /// Stable reason a build ended FAILED (for example `DEADLINE_EXCEEDED`).
-  failureCode         String?
+  failureCode           String?
   /// Content bytes written so far, of `totalBytes` (known after inventory).
-  progressBytes       Int                 @default(0)
-  totalBytes          Int?
+  progressBytes         Int                 @default(0)
+  totalBytes            Int?
   /// Server process that owns the running build, and its heartbeat lease.
   /// A build whose lease lapses is failed by the stale-job sweep.
-  leaseOwner          String?
-  leaseUntil          DateTime?           @db.Timestamptz(3)
+  leaseOwner            String?
+  leaseUntil            DateTime?           @db.Timestamptz(3)
 
   requestKeys ExportRequestKey[]
 

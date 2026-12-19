@@ -173,9 +173,19 @@ fn blob_sha(bytes: &[u8]) -> String {
 }
 
 fn check_markdown(bytes: &[u8], field: Option<String>) -> Result<(), StoreError> {
-    parse_markdown(bytes)
-        .map(|_| ())
-        .map_err(|issue| StoreError::invalid(markdown_reason(issue.code), field, issue.message))
+    let parsed = parse_markdown(bytes).map_err(|issue| {
+        StoreError::invalid(markdown_reason(issue.code), field.clone(), issue.message)
+    })?;
+    // An unusable `valid_from` is refused where a document is written; an
+    // already-committed legacy document still reads under its commit timestamp.
+    match crate::markdown::valid_from_issue(&parsed) {
+        Some(issue) => Err(StoreError::invalid(
+            markdown_reason(issue.code),
+            field,
+            issue.message,
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The request pointer of an edit's content (`/changes/<i>/content`, or

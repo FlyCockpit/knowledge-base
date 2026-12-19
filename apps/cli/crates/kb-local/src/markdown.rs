@@ -40,6 +40,7 @@ pub enum MarkdownIssueCode {
     DocumentId,
     Citations,
     CitationShape,
+    ValidFrom,
 }
 
 impl MarkdownIssueCode {
@@ -51,6 +52,21 @@ impl MarkdownIssueCode {
             MarkdownIssueCode::Utf8 => InvalidReason::InvalidMarkdown,
             _ => InvalidReason::InvalidFrontMatter,
         }
+    }
+}
+
+/// A present but unusable `valid_from`. Writing such a document is refused; an
+/// already-committed legacy document is read and indexed under its commit
+/// timestamp instead (`extract_structured_document`), so the check belongs to
+/// the write paths only and never to the shared parse used for indexing.
+pub fn valid_from_issue(parsed: &ParsedMarkdown) -> Option<MarkdownIssue> {
+    match parsed.front_matter.get("valid_from") {
+        None => None,
+        Some(YamlValue::String(s)) if crate::structured::iso_sort_key(s).is_ok() => None,
+        Some(_) => Some(issue(
+            MarkdownIssueCode::ValidFrom,
+            "front matter valid_from must be an ISO 8601 UTC instant",
+        )),
     }
 }
 

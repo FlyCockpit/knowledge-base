@@ -1163,6 +1163,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn documents_ddl_accepts_the_skipped_error_state() {
+        crate::sqlite_vec::register().expect("sqlite-vec");
+        let db = Connection::open_in_memory().expect("SQLite");
+        for sql in render_lexical_ddl().expect("lexical DDL") {
+            db.execute_batch(&sql).expect("shared DDL");
+        }
+        let insert = "INSERT INTO documents VALUES(?1,'b','sha256:'||?2,NULL,?3,?4,'{}','{}','[]')";
+        // Every documented state is accepted with its accounting shape.
+        for (path, state, windows) in [
+            ("indexed.md", "INDEXED", 1i64),
+            ("empty.md", "EMPTY", 0),
+            ("redacted.md", "SKIPPED_REDACTED", 1),
+            ("skipped-error.md", "SKIPPED_ERROR", 0),
+        ] {
+            db.execute(insert, (path, "c".repeat(64), state, windows))
+                .unwrap_or_else(|error| panic!("state {state} refused: {error}"));
+        }
+        // An unknown state is still refused by the shared CHECK.
+        assert!(
+            db.execute(insert, ("bad.md", "c".repeat(64), "BOGUS", 0))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn ddl_renders_every_quantization_from_the_shared_spec() {
         crate::sqlite_vec::register().expect("sqlite-vec");
         for q in [

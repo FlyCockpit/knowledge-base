@@ -499,14 +499,16 @@ impl Store {
                     let Some(path) = paths.next() else { break };
                     // No store fence while the reader lives (see above).
                     Self::check_build_control(a)?;
-                    let source = crate::git_source::read_document_at(
+                    let source = crate::git_source::read_document_for_build(
                         &mut reader,
                         &rev,
                         &info.tree,
                         path.as_str(),
                     )
                     .map_err(crate::documents::source_error)?;
-                    bytes += source.markdown.len();
+                    if let crate::git_source::SourceAtRevision::Parsed(doc) = &source {
+                        bytes += doc.markdown.len();
+                    }
                     group.push_back(source);
                 }
             }
@@ -517,17 +519,52 @@ impl Store {
             // cancellation and live read authority checks on every document.
             Self::check_build_control(a)?;
             self.authorize(&self.owner, &s.kb_id, kb_client::types::Permission::Read)?;
-            let doc = crate::documents::document_from_source(source, &manifest, rev.clone())?;
-            let mut source =
-                crate::converter::convert_markdown_source(&crate::converter::ConversionInput {
-                    media_type: "text/markdown",
-                    bytes: doc.markdown.as_bytes(),
-                    path: &doc.path,
-                    commit_sha: &rev,
-                    commit_timestamp: &stamp,
-                    manifest_commit_sha: &rev,
-                    manifest_entries: &manifest,
-                })?;
+            let manifest_source = match source {
+                crate::git_source::SourceAtRevision::Parsed(doc) => doc,
+                crate::git_source::SourceAtRevision::Unreadable {
+                    path,
+                    blob_sha,
+                    content_hash,
+                } => {
+                    // One document that cannot become a document (an unparsable
+                    // source, unsupported bytes) never aborts the generation: it is
+                    // recorded as SKIPPED_ERROR with zero retained windows, and the
+                    // rest of the tree indexes normally.
+                    write_skipped_document(&tx, &path, &blob_sha, &content_hash, &rev, &stamp)?;
+                    documents += 1;
+                    continue;
+                }
+            };
+            let doc =
+                crate::documents::document_from_source(manifest_source, &manifest, rev.clone())?;
+            // A per-document conversion failure (unsupported media, an unparsable
+            // source) is isolated to this document exactly like an unparsable blob
+            // above; an inconsistent snapshot stays a build invariant failure.
+            let converted = crate::converter::convert_source(&crate::converter::ConversionInput {
+                media_type: "text/markdown",
+                bytes: doc.markdown.as_bytes(),
+                path: &doc.path,
+                commit_sha: &rev,
+                commit_timestamp: &stamp,
+                manifest_commit_sha: &rev,
+                manifest_entries: &manifest,
+            });
+            let mut source = match converted {
+                Ok(source) => source,
+                Err(error) if error.per_document() => {
+                    write_skipped_document(
+                        &tx,
+                        &doc.path,
+                        &doc.blob_sha,
+                        &doc.content_hash,
+                        &rev,
+                        &stamp,
+                    )?;
+                    documents += 1;
+                    continue;
+                }
+                Err(_) => return Err(StoreError::IndexUnavailable),
+            };
             // Context fitting applies only to a pinned built-in profile; a
             // lexical generation's chunking never depends on an embedder.
             if let (Some(runtime), Some(state)) = (runtime, s.builtin()) {
@@ -1232,6 +1269,38 @@ impl FileFault {
             _ => Self::Contract,
         }
     }
+}
+
+/// Record a document the build could not convert as `SKIPPED_ERROR` with zero
+/// retained windows. The document is still accounted in `documents`, so a
+/// complete build's counts match its file, but it never looks indexed.
+fn write_skipped_document(
+    tx: &rusqlite::Transaction<'_>,
+    path: &KbPath,
+    blob_sha: &Sha,
+    content_hash: &ContentHash,
+    rev: &Sha,
+    stamp: &str,
+) -> Result<(), StoreError> {
+    let metadata = serde_json::json!({"type": null, "title": null, "titleFolded": null, "tags": [], "timestamp": stamp});
+    let cite = serde_json::json!({"commitSha": rev, "blobSha": blob_sha, "contentHash": content_hash, "documentId": null, "documentCitations": [], "assetRefs": []});
+    tx.execute(
+        "INSERT INTO documents VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        rusqlite::params![
+            path.as_str(),
+            blob_sha.as_str(),
+            content_hash.as_str(),
+            None::<String>,
+            serde_json::to_value(&crate::chunk::DocumentState::SkippedError)
+                .map_err(|_| StoreError::IndexUnavailable)?
+                .as_str(),
+            0i64,
+            cite.to_string(),
+            metadata.to_string(),
+            "[]",
+        ],
+    )?;
+    Ok(())
 }
 
 /// One document read group of a build: bounded in count, bytes and

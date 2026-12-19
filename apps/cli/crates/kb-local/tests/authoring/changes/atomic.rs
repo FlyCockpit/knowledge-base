@@ -145,6 +145,11 @@ fn rejections_carry_d14_reason_and_field() {
             create("ctl.md", "# bell \u{7}\n"),
             json!({"reason": "CONTROL_CHARACTER", "field": "/changes/0/content/markdown"}),
         ),
+        // A present but unusable `valid_from` is refused on write.
+        (
+            create("stamp.md", "---\nvalid_from: bad\n---\nbody\n"),
+            json!({"reason": "INVALID_FRONT_MATTER", "field": "/changes/0/content/markdown"}),
+        ),
     ];
     for (i, (change, want)) in cases.into_iter().enumerate() {
         let err = kb

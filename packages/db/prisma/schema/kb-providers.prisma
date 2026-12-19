@@ -22,28 +22,28 @@ model EmbeddingProvider {
 /// An OPENAI_COMPAT revision owns its probe job; SYSTEM_BUILTIN revisions (one per
 /// runtime config fingerprint) share the READY download job of their model epoch.
 model ProviderRevision {
-  providerId     String
-  provider       EmbeddingProvider @relation(fields: [providerId], references: [id], onDelete: Restrict)
-  version        Int
-  endpointUrl    String
-  model          String
-  dimensions     Int
+  providerId        String
+  provider          EmbeddingProvider @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  version           Int
+  endpointUrl       String
+  model             String
+  dimensions        Int
   calibrationFamily String?
-  ciphertext     String?
-  aadVersion     Int               @default(1)
-  keyVersion     Int               @default(1)
-  ownerSnapshot  String
-  fingerprint    String
-  idempotencyKey String
-  requestHash    String
-  jobId          String
-  job            DurableJob        @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  ciphertext        String?
+  aadVersion        Int               @default(1)
+  keyVersion        Int               @default(1)
+  ownerSnapshot     String
+  fingerprint       String
+  idempotencyKey    String
+  requestHash       String
+  jobId             String
+  job               DurableJob        @relation(fields: [jobId], references: [id], onDelete: Restrict)
   /// SYSTEM_BUILTIN only: model identity (weights, pooling, prefix, dims, semantics;
   /// never build parameters). Old generations stay query-compatible while it
   /// matches the current identity. NULL for OPENAI_COMPAT.
-  modelIdentity  String?
-  generations    IndexGeneration[]
-  attachedKbs    KnowledgeBase[]   @relation("KbProfile")
+  modelIdentity     String?
+  generations       IndexGeneration[]
+  attachedKbs       KnowledgeBase[]   @relation("KbProfile")
 
   @@id([providerId, version])
   @@unique([ownerSnapshot, idempotencyKey])

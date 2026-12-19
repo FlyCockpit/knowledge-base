@@ -67,7 +67,7 @@ export type IndexDocumentInput = {
   blobSha: string;
   contentHash: string;
   documentId: string | null;
-  state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED";
+  state: "INDEXED" | "EMPTY" | "SKIPPED_REDACTED" | "SKIPPED_ERROR";
   originalWindowCount: number;
   /** `{commitSha, blobSha, contentHash, documentId, documentCitations, assetRefs}`. */
   source: { commitSha: string } & Record<string, unknown>;

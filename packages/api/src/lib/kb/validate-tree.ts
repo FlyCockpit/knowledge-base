@@ -44,6 +44,7 @@ import {
   readDocumentProvenance,
   sealedReferenceScanSource,
   validateMarkdownBytes,
+  validFromIssue,
 } from "./parse-markdown";
 import {
   isMarkdownPath,
@@ -408,6 +409,14 @@ function* validateTreeSteps(
       }
       const parsed = parseMarkdownDocument(blob);
       if ("code" in parsed) return fail("TREE_MARKDOWN", parsed.message, path, parsed.code);
+      // An unusable `valid_from` is refused where a document is written. A blob
+      // unchanged at its path keeps whatever it was admitted with, so a legacy
+      // document never blocks an unrelated write (it indexes under its commit
+      // timestamp).
+      if (options.baseBlobs?.get(path) !== entry.sha) {
+        const validFrom = validFromIssue(parsed.frontMatter);
+        if (validFrom) return fail("TREE_MARKDOWN", validFrom.message, path, validFrom.code);
+      }
       if (parsed.documentId) {
         const prior = documentIds.get(parsed.documentId);
         if (prior) {
