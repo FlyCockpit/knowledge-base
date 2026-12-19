@@ -30,7 +30,7 @@ pub enum ConversionError {
     /// commit, or the source exceeds the document cap): a build invariant, never
     /// a per-document refusal, so it still fails the whole attempt.
     InvalidSource,
-    /// One document refused (an unparseable source): the build isolates it.
+    /// One document refused (an unparsable source): the build isolates it.
     InvalidDocument,
 }
 impl ConversionError {

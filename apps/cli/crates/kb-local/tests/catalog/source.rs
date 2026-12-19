@@ -472,7 +472,7 @@ fn missing_referenced_tree_is_storage_fault_after_pinning_revision() {
 }
 
 #[test]
-fn build_source_read_isolates_an_unparseable_blob() {
+fn build_source_read_isolates_an_unparsable_blob() {
     let fx = Fixture::new("build-source");
     // A forbidden control byte is a parse refusal for one document.
     let head = sha(&fx.commit_files(
@@ -486,7 +486,7 @@ fn build_source_read_isolates_an_unparseable_blob() {
     let parsed =
         read_document_for_build(&mut reader, &head, &info.tree, "good.md").expect("good source");
     assert!(matches!(parsed, SourceAtRevision::Parsed(_)));
-    // The unparseable one is Unreadable, not an error: the build skips it.
+    // The unparsable one is Unreadable, not an error: the build skips it.
     let bad =
         read_document_for_build(&mut reader, &head, &info.tree, "bad.md").expect("bad source");
     match bad {

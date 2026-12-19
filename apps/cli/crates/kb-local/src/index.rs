@@ -526,7 +526,7 @@ impl Store {
                     blob_sha,
                     content_hash,
                 } => {
-                    // One document that cannot become a document (an unparseable
+                    // One document that cannot become a document (an unparsable
                     // source, unsupported bytes) never aborts the generation: it is
                     // recorded as SKIPPED_ERROR with zero retained windows, and the
                     // rest of the tree indexes normally.
@@ -537,8 +537,8 @@ impl Store {
             };
             let doc =
                 crate::documents::document_from_source(manifest_source, &manifest, rev.clone())?;
-            // A per-document conversion failure (unsupported media, an unparseable
-            // source) is isolated to this document exactly like an unparseable blob
+            // A per-document conversion failure (unsupported media, an unparsable
+            // source) is isolated to this document exactly like an unparsable blob
             // above; an inconsistent snapshot stays a build invariant failure.
             let converted = crate::converter::convert_source(&crate::converter::ConversionInput {
                 media_type: "text/markdown",
