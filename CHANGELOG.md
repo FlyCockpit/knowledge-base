@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+## 1.1.4 — 2026-12-19
+
+- **Resilient Markdown table indexing and index rebuilds (server and `kb` CLI):** Markdown tables with blank or duplicate headers or oversized cells now fall back cleanly to searchable prose instead of aborting indexing, and any single unreadable or unparsable document is isolated as `SKIPPED_ERROR` so one bad file can never stall an entire knowledge base's search index rebuild.
+- **Nested scroll containers:** Removed vertical `overscroll-contain` from nested scroll boxes in the web UI so parent page scrolling stays smooth.
+- **Dependency updates:** Updated `@aws-sdk/client-s3` and `@types/node`.
+
+### Upgrade notes
+
+- **Database migration:** Includes one additive migration adding `SKIPPED_ERROR` to `GenerationDocumentState`, applied automatically on server startup when `MIGRATE_ON_START=true`.
+
 ## 1.1.3 — 2026-12-17
 
 - `kb mcp --server` now works with a newer server that only adds response fields or values, and with an older server. Input or behaviour changes are still refused.

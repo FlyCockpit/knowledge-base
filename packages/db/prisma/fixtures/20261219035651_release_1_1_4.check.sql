@@ -1,3 +1,4 @@
+-- from 20261218222950_add_skipped_error_document_state.check.sql
 -- Every statement returns zero violating rows; negative probes raise on a
 -- broken constraint. No assertion requires a fixture row to exist.
 DO $$ BEGIN
