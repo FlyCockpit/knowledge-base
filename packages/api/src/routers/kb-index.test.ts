@@ -69,6 +69,31 @@ describe("index router", () => {
       client().setProfile({ ...input, providerId: "b".repeat(24), revision: 1 }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
+  it.each([
+    ["rebuild", "REBUILD_LIMIT"],
+    ["setProfile", "PROFILE_SET_LIMIT"],
+  ] as const)("names the %s limit and its wait when refused", async (leaf, reason) => {
+    vi.mocked(requestIndexBuild).mockRejectedValue(
+      new KbDomainError("RATE_LIMITED", "Rate limited", 3113),
+    );
+    await expect(
+      leaf === "rebuild"
+        ? client().rebuild(input)
+        : client().setProfile({ ...input, providerId: "b".repeat(24), revision: 1 }),
+    ).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      data: { reason, retryAfterSeconds: 3113 },
+    });
+  });
+  it("passes the wait without claiming a limit for a leaf that charges none", async () => {
+    vi.mocked(setIndexChunkLimit).mockRejectedValue(
+      new KbDomainError("RATE_LIMITED", "Rate limited", 30),
+    );
+    await expect(client().setChunkLimit({ kbId, amount: 5 })).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      data: { retryAfterSeconds: 30 },
+    });
+  });
 });
 
 const browser = { principal: { kind: "browser", userId: "owner" } };
@@ -157,6 +182,16 @@ describe("index settings leaves", () => {
     await expect(client().setQuantization(quantizationInput)).rejects.toMatchObject({
       code: "BAD_REQUEST",
       data: { reason },
+    });
+  });
+
+  it("surfaces the rebuild limit and its wait for a refused quantization change", async () => {
+    vi.mocked(setIndexQuantization).mockRejectedValue(
+      new KbDomainError("RATE_LIMITED", "Rate limited", 900),
+    );
+    await expect(client().setQuantization(quantizationInput)).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      data: { reason: "REBUILD_LIMIT", retryAfterSeconds: 900 },
     });
   });
 

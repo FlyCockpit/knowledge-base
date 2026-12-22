@@ -59,6 +59,8 @@ Each key may hold a limited number of live child tokens (default 200; an instanc
 | KB creates per owner per hour (web, MCP and REST share it) | 5 | Admin → Limits |
 | Live KBs one person may own | 20 | Admin → Limits |
 | Live child tokens per API key | 200 | Admin → Limits |
+| Index rebuilds per KB per hour (quantization changes share it) | 10 | Admin → Limits |
+| Embedding profile switches per KB per hour (separate fixed allowance; re-selecting the profile in use is free) | 10 | fixed |
 | Child token mints per API key per hour | 200 | fixed |
 | Live API keys per person | 10 | fixed |
 | `/api/v1` requests per client IP | 120 per minute | fixed |

@@ -55,7 +55,7 @@ Invite mail is charged before account/token creation or delivery: `rl:users-invi
 | Update own notification preferences | implemented | deny | allow | allow | `settings.updateMyNotificationPreferences` |
 | Update instance settings | implemented | deny | deny | allow | `settings.update` |
 | Read / set the knowledge_search_all "every readable base" limit | implemented | deny | deny | allow | `settings.kbSearchAllLimit`, `settings.setKbSearchAllLimit` |
-| Read / set instance limits: KB creates per hour, live KBs per owner, child tokens per API key (validated, audited) | implemented | deny | deny | allow | `settings.instanceLimits`, `settings.setInstanceLimits` |
+| Read / set instance limits: KB creates per hour, live KBs per owner, child tokens per API key, index rebuilds per KB per hour (validated, audited) | implemented | deny | deny | allow | `settings.instanceLimits`, `settings.setInstanceLimits` |
 | Push subscribe | implemented | deny | allow | allow | `push.subscribe` |
 | Push unsubscribe | implemented | deny | allow | allow | `push.unsubscribe` |
 | Push send | implemented | deny | deny | allow | `push.send` |

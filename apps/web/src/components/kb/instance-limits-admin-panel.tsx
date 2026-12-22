@@ -20,7 +20,12 @@ import { InlineRetry } from "@/components/inline-retry";
 import { orpc } from "@/utils/orpc";
 
 export type InstanceLimitsView = Awaited<ReturnType<AppRouterClient["settings"]["instanceLimits"]>>;
-const INSTANCE_LIMIT_NAMES = ["createsPerHour", "ownedLiveKbs", "childTokensPerApiKey"] as const;
+const INSTANCE_LIMIT_NAMES = [
+  "createsPerHour",
+  "rebuildsPerHourPerKb",
+  "ownedLiveKbs",
+  "childTokensPerApiKey",
+] as const;
 type LimitName = (typeof INSTANCE_LIMIT_NAMES)[number];
 type LimitValues = Record<LimitName, string>;
 
@@ -46,7 +51,7 @@ export function instanceLimitsPatch(
   return patch;
 }
 
-/** The three instance limits as whole-number fields; saves only what changed. */
+/** The instance limits as whole-number fields; saves only what changed. */
 export function InstanceLimitsForm({ view }: { view: InstanceLimitsView }) {
   const { t } = useTranslation("admin");
   const queryClient = useQueryClient();
@@ -68,12 +73,14 @@ export function InstanceLimitsForm({ view }: { view: InstanceLimitsView }) {
   const form = useForm({
     defaultValues: {
       createsPerHour: String(view.createsPerHour.value),
+      rebuildsPerHourPerKb: String(view.rebuildsPerHourPerKb.value),
       ownedLiveKbs: String(view.ownedLiveKbs.value),
       childTokensPerApiKey: String(view.childTokensPerApiKey.value),
     } satisfies LimitValues,
     validators: {
       onSubmit: z.object({
         createsPerHour: field("createsPerHour"),
+        rebuildsPerHourPerKb: field("rebuildsPerHourPerKb"),
         ownedLiveKbs: field("ownedLiveKbs"),
         childTokensPerApiKey: field("childTokensPerApiKey"),
       }),
@@ -129,7 +136,7 @@ export function InstanceLimitsForm({ view }: { view: InstanceLimitsView }) {
   );
 }
 
-/** Instance-admin limits on KB creation, ownership and API-key child tokens. */
+/** Instance-admin limits on KB creation, index rebuilds, ownership and API-key child tokens. */
 export function InstanceLimitsAdminPanel() {
   const { t } = useTranslation("admin");
   const { data, isPending, isError, refetch } = useQuery(
@@ -147,6 +154,7 @@ export function InstanceLimitsAdminPanel() {
       <CardContent>
         {isPending ? (
           <div className="space-y-4">
+            <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />

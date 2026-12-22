@@ -46,9 +46,23 @@ describe("instance limits: reads", () => {
     const { query } = settings();
     expect(await readInstanceLimits(query)).toEqual({
       createsPerHour: 5,
+      rebuildsPerHourPerKb: 10,
       ownedLiveKbs: 20,
       childTokensPerApiKey: 200,
     });
+    expect(INSTANCE_LIMITS.rebuildsPerHourPerKb).toEqual({
+      key: "kb.limits.rebuildsPerHourPerKb",
+      default: 10,
+      min: 1,
+      max: 1000,
+    });
+  });
+
+  it("reads a stored rebuild limit and ignores a garbage one", async () => {
+    const { query } = settings({ [INSTANCE_LIMITS.rebuildsPerHourPerKb.key]: "25" });
+    expect(await readInstanceLimit(query, "rebuildsPerHourPerKb")).toBe(25);
+    const { query: bad } = settings({ [INSTANCE_LIMITS.rebuildsPerHourPerKb.key]: "1001" });
+    expect(await readInstanceLimit(bad, "rebuildsPerHourPerKb")).toBe(10);
   });
 
   it.each([
@@ -80,6 +94,9 @@ describe("instance limits: admin write", () => {
     { childTokensPerApiKey: 0 },
     { childTokensPerApiKey: 1.5 },
     { ownedLiveKbs: Number.NaN },
+    { rebuildsPerHourPerKb: 0 },
+    { rebuildsPerHourPerKb: 1001 },
+    { rebuildsPerHourPerKb: 2.5 },
   ])("rejects %j (never clamps) and writes nothing", async (patch) => {
     const { query, rows, calls } = settings();
     await expect(writeInstanceLimits(query, actor, patch)).rejects.toMatchObject({
@@ -103,15 +120,22 @@ describe("instance limits: admin write", () => {
       createsPerHour: 2,
       ownedLiveKbs: 30, // unchanged: no write, no audit
       childTokensPerApiKey: 1,
+      rebuildsPerHourPerKb: 25,
     });
-    expect(result).toEqual({ createsPerHour: 2, ownedLiveKbs: 30, childTokensPerApiKey: 1 });
+    expect(result).toEqual({
+      createsPerHour: 2,
+      rebuildsPerHourPerKb: 25,
+      ownedLiveKbs: 30,
+      childTokensPerApiKey: 1,
+    });
     expect(Object.fromEntries(rows)).toEqual({
       "kb.limits.createsPerHour": "2",
+      "kb.limits.rebuildsPerHourPerKb": "25",
       "kb.limits.ownedLiveKbs": "30",
       "kb.limits.childTokensPerApiKey": "1",
     });
     const events = audits(calls);
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     for (const event of events) {
       expect(event.values).toContain("instance_limit_update");
       expect(event.values).toContain("user:admin-1");
@@ -119,6 +143,7 @@ describe("instance limits: admin write", () => {
     const metadata = events.map((event) => JSON.parse(String(event.values.at(-1))));
     expect(metadata).toEqual([
       { limit: "createsPerHour", before: "5", after: "2" },
+      { limit: "rebuildsPerHourPerKb", before: "10", after: "25" },
       { limit: "childTokensPerApiKey", before: "200", after: "1" },
     ]);
   });

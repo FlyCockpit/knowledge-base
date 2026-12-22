@@ -47,7 +47,10 @@ export const KB_LIMITS = {
   createsPerHourPerUser: 5,
   queriesPerMinutePerUserKb: 30,
   queryInFlightPerUser: 4,
-  rebuildsPerHourPerKb: 3,
+  /** Rebuilds (and quantization changes) per KB per hour; Admin → Limits changes it. */
+  rebuildsPerHourPerKb: 10,
+  /** Embedding profile switches per KB per hour (its own bucket, never the rebuild one). */
+  profileSetsPerHourPerKb: 10,
   probesPerMinutePerUser: 5,
   mutationsPerMinutePerActorKb: 60,
   uploadBytesPerHourPerUser: 100n << 20n,
@@ -89,6 +92,7 @@ export type RateChargeKind =
   | "create"
   | "query"
   | "rebuild"
+  | "profileSet"
   | "probe"
   | "mutation"
   | "upload"
@@ -126,6 +130,11 @@ const WINDOWS: Record<RateChargeKind, { bucket: string; points: number; duration
     rebuild: {
       bucket: "kb:rebuild",
       points: KB_LIMITS.rebuildsPerHourPerKb,
+      durationSeconds: 3600,
+    },
+    profileSet: {
+      bucket: "kb:profile-set",
+      points: KB_LIMITS.profileSetsPerHourPerKb,
       durationSeconds: 3600,
     },
     probe: { bucket: "kb:probe", points: KB_LIMITS.probesPerMinutePerUser, durationSeconds: 60 },

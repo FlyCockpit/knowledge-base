@@ -8,7 +8,9 @@ import { I18nextProvider } from "react-i18next";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  confirmDescriptionKey,
   generationView,
+  limitRefusalText,
   ProfileStatusView,
   ProviderListView,
   type ProviderRow,
@@ -467,5 +469,151 @@ describe("no usable provider claim (paged lists hold history)", () => {
     expect(showNoProfileChoices({ choices: 0, loaded: true, hasMorePages: true })).toBe(false);
     expect(showNoProfileChoices({ choices: 0, loaded: false, hasMorePages: false })).toBe(false);
     expect(showNoProfileChoices({ choices: 1, loaded: true, hasMorePages: false })).toBe(false);
+  });
+});
+
+describe("limit refusals name the limit and its wait", () => {
+  const t = i18n.getFixedT("en-US", "kb");
+  const refusal = (code: string, data: Record<string, unknown>) => ({ code, data });
+
+  it("explains a rebuild limit with rounded-up minutes", () => {
+    expect(
+      limitRefusalText(
+        refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT", retryAfterSeconds: 60 }),
+        t,
+      ),
+    ).toBe(enKb.settings.profile.rebuildWait_one.replace("{{count}}", "1"));
+    expect(
+      limitRefusalText(
+        refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT", retryAfterSeconds: 61 }),
+        t,
+      ),
+    ).toBe(enKb.settings.profile.rebuildWait_other.replace("{{count}}", "2"));
+    expect(
+      limitRefusalText(
+        refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT", retryAfterSeconds: 3532 }),
+        t,
+      ),
+    ).toBe("Rebuild limit reached. Try again in 59 minutes.");
+  });
+
+  it("explains a provider-switch limit with its own words", () => {
+    expect(
+      limitRefusalText(
+        refusal("TOO_MANY_REQUESTS", { reason: "PROFILE_SET_LIMIT", retryAfterSeconds: 30 }),
+        t,
+      ),
+    ).toBe("Provider-switch limit reached. Try again in 1 minute.");
+  });
+
+  it("never claims a rebuild limit for anything else", () => {
+    const unrelated = [
+      refusal("TOO_MANY_REQUESTS", { retryAfterSeconds: 120 }),
+      refusal("TOO_MANY_REQUESTS", { reason: "CREATE_LIMIT", retryAfterSeconds: 120 }),
+      refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT" }),
+      refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT", retryAfterSeconds: "60" }),
+      refusal("TOO_MANY_REQUESTS", { reason: "REBUILD_LIMIT", retryAfterSeconds: Number.NaN }),
+      refusal("BAD_REQUEST", { reason: "REBUILD_LIMIT", retryAfterSeconds: 60 }),
+      null,
+      new Error("offline"),
+    ];
+    for (const error of unrelated) expect(limitRefusalText(error, t)).toBeNull();
+  });
+});
+
+describe("embedding profile layout", () => {
+  const t = i18n.getFixedT("en-US", "kb");
+
+  it("renders the rebuild control beside the index status", () => {
+    const html = wrap(
+      <ProfileStatusView
+        profile={summary()}
+        index={index({
+          activeGenerationId: "g".repeat(24),
+          activeState: "COMPLETE",
+          freshness: "current",
+        })}
+        action={
+          <button data-testid="profile-rebuild" type="button">
+            {t("settings.profile.rebuild")}
+          </button>
+        }
+      />,
+    );
+    expect(html).toContain('data-testid="profile-status"');
+    expect(html).toContain('data-testid="profile-rebuild"');
+    expect(html.indexOf('data-testid="profile-status"')).toBeLessThan(
+      html.indexOf('data-testid="profile-rebuild"'),
+    );
+    // The phase pill and the rebuild share one row.
+    expect(html).toMatch(
+      /<div class="flex flex-wrap items-center gap-2">.*?data-testid="profile-rebuild"/,
+    );
+  });
+
+  it("keeps the rebuild when the last build failed or the index is out of date", () => {
+    for (const over of [
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        desiredGenerationId: "h".repeat(24),
+        desiredState: "FAILED",
+        freshness: "failed",
+      },
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        freshness: "stale",
+      },
+    ]) {
+      const html = wrap(
+        <ProfileStatusView
+          profile={summary()}
+          index={index(over)}
+          action={<button data-testid="profile-rebuild" type="button" />}
+        />,
+      );
+      expect(html).toContain('data-testid="profile-rebuild"');
+    }
+  });
+
+  it("says a current index needs no rebuild, and that rebuilding changes neither provider nor meaning-based search", () => {
+    expect(confirmDescriptionKey("rebuild", "current", false)).toBe(
+      "settings.profile.confirmRebuildCurrentDescription",
+    );
+    expect(confirmDescriptionKey("rebuild", "current", true)).toBe(
+      "settings.profile.confirmRebuildCurrentBuiltinDescription",
+    );
+    const current = t(confirmDescriptionKey("rebuild", "current", false));
+    expect(current).toContain("already up to date");
+    expect(current).toContain("will not change the provider");
+    expect(current).toContain("meaning-based search");
+    for (const phase of [
+      "none",
+      "pending",
+      "building",
+      "stale",
+      "failed",
+      "unavailable",
+    ] as const) {
+      expect(confirmDescriptionKey("rebuild", phase, false)).toBe(
+        "settings.profile.confirmDescription",
+      );
+      expect(confirmDescriptionKey("rebuild", phase, true)).toBe(
+        "settings.profile.confirmBuiltinDescription",
+      );
+    }
+  });
+
+  it("keeps the profile confirmation about the provider being chosen", () => {
+    expect(confirmDescriptionKey("profile", "none", false)).toBe(
+      "settings.profile.confirmDescription",
+    );
+    expect(confirmDescriptionKey("profile", "none", true)).toBe(
+      "settings.profile.confirmBuiltinDescription",
+    );
+    expect(confirmDescriptionKey(null, "current", false)).toBe(
+      "settings.profile.confirmDescription",
+    );
   });
 });

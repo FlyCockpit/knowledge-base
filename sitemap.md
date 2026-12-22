@@ -51,7 +51,7 @@ Gated by the `admin` layout (`apps/web/src/routes/$lang/_app/admin.tsx`). Non-ad
 | `/{lang}/admin` | Overview — backup status and shortcuts to users, jobs, and settings |
 | `/{lang}/admin/users` | User management — invite, search/filter, promote/demote, archive/restore, delete (AlertDialog with type-to-confirm). Self-actions are blocked client- and server-side. |
 | `/{lang}/admin/jobs` | Failed background jobs across all BullMQ queues. |
-| `/{lang}/admin/limits` | Instance limits (`settings.instanceLimits` / `setInstanceLimits`, live admin only): KB creates per person per hour, live KBs one person may own, and active child MCP tokens per API key, each a whole number with its range and default. |
+| `/{lang}/admin/limits` | Instance limits (`settings.instanceLimits` / `setInstanceLimits`, live admin only): KB creates per person per hour, live KBs one person may own, active child MCP tokens per API key, and index rebuilds (and quantization changes) per KB per hour, each a whole number with its range and default. |
 | `/{lang}/admin/settings` | Admin-only settings panel (e.g. force-2FA toggle) |
 
 ## Navigation

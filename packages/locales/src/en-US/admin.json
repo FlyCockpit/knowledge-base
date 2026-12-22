@@ -73,13 +73,17 @@
   },
   "limits": {
     "title": "Limits",
-    "description": "Instance-wide limits on creating knowledge bases and on API keys. Changes apply to the next request.",
-    "cardTitle": "Knowledge bases and API keys",
-    "cardDescription": "Every limit is checked live where it is enforced. Lowering a limit never removes what already exists; it only refuses new creates or tokens over it.",
+    "description": "Instance-wide limits on creating knowledge bases, index rebuilds and API keys. Changes apply to the next request.",
+    "cardTitle": "Knowledge bases, index rebuilds and API keys",
+    "cardDescription": "Every limit is checked live where it is enforced. Lowering a limit never removes what already exists; it only refuses new creates, rebuilds or tokens over it.",
     "fields": {
       "createsPerHour": {
         "label": "Knowledge base creates per person per hour",
         "description": "Shared by the web app, MCP and the REST API."
+      },
+      "rebuildsPerHourPerKb": {
+        "label": "Index rebuilds per knowledge base per hour",
+        "description": "Counts index rebuilds and quantization changes. Choosing a provider has its own allowance, and commit-triggered rebuilds are not counted."
       },
       "ownedLiveKbs": {
         "label": "Knowledge bases one person may own",

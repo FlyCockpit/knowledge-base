@@ -21,7 +21,8 @@ use crate::StoreError;
 pub const LOCAL_QUERIES_PER_MINUTE_PER_KB: i64 = 600;
 /// KB creations per rolling hour (server: 5).
 pub const LOCAL_CREATES_PER_HOUR: u32 = 60;
-/// Index rebuilds/profile switches per KB per hour (server: 3).
+/// Index rebuilds/profile switches per KB per hour (server: 10 rebuilds;
+/// profile switches have their own separate server allowance).
 pub const LOCAL_REBUILDS_PER_HOUR_PER_KB: i64 = 30;
 /// Provider probes per minute (server: 5).
 pub const LOCAL_PROBES_PER_MINUTE: u32 = 30;

@@ -15,6 +15,7 @@ import { TextField } from "@knowledge-base/ui/components/text-field";
 import { useForm } from "@tanstack/react-form";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
+import type { ReactNode } from "react";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -63,6 +64,27 @@ export function describeControlError(error: unknown): ControlErrorKind {
     default:
       return "retry";
   }
+}
+
+/**
+ * The wait message for an index limit the server named (a rebuild or a provider
+ * switch), or null for anything else — an unrelated 429 stays generic so it
+ * never claims a rebuild limit.
+ */
+export function limitRefusalText(error: unknown, t: TFunction<"kb">): string | null {
+  const failure = error as {
+    code?: unknown;
+    data?: { reason?: unknown; retryAfterSeconds?: unknown };
+  } | null;
+  if (failure?.code !== "TOO_MANY_REQUESTS") return null;
+  const reason = failure.data?.reason;
+  const seconds = failure.data?.retryAfterSeconds;
+  if (reason !== "REBUILD_LIMIT" && reason !== "PROFILE_SET_LIMIT") return null;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) return null;
+  return t(
+    reason === "REBUILD_LIMIT" ? "settings.profile.rebuildWait" : "settings.profile.profileSetWait",
+    { count: Math.max(1, Math.ceil(seconds / 60)) },
+  );
 }
 
 export function ControlError({
@@ -708,11 +730,14 @@ export function ProfileStatusView({
   profile,
   index,
   canManage = true,
+  action,
 }: {
   profile: ProviderSummary | null;
   index: IndexStatus;
   /** Readers get no chooser, so the lexical notice doesn't point them "below". */
   canManage?: boolean;
+  /** A control about the index itself (the rebuild), rendered beside the phase pill. */
+  action?: ReactNode;
 }) {
   const { t } = useTranslation("kb");
   const view = generationView(index);
@@ -730,11 +755,12 @@ export function ProfileStatusView({
             })
           : t("settings.profile.none")}
       </p>
-      <p>
+      <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={PHASE_TONE[view.phase]}>
           {t(`settings.profile.phase.${view.phase}`)}
         </StatusPill>
-      </p>
+        {action}
+      </div>
       {view.keepsActive && (
         <p data-testid="profile-keeps-active" className="text-xs text-muted-foreground">
           {t("settings.profile.keepsActive")}
@@ -758,6 +784,24 @@ export function ProfileStatusView({
       ) : null}
     </div>
   );
+}
+
+/**
+ * Which confirmation describes the pending build. Rebuilding an already current
+ * index says so: it changes neither the provider nor keyword-only search.
+ */
+export function confirmDescriptionKey(
+  confirming: "profile" | "rebuild" | null,
+  phase: GenerationPhase,
+  builtin: boolean,
+): string {
+  if (confirming === "rebuild" && phase === "current")
+    return builtin
+      ? "settings.profile.confirmRebuildCurrentBuiltinDescription"
+      : "settings.profile.confirmRebuildCurrentDescription";
+  return builtin
+    ? "settings.profile.confirmBuiltinDescription"
+    : "settings.profile.confirmDescription";
 }
 
 /** Attach one exact ready provider revision or rebuild; both confirm the cost with RUN. */
@@ -827,6 +871,8 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
   const pending = setProfile.isPending || rebuild.isPending;
   const phase = profile.data ? generationView(profile.data.index).phase : "none";
   const buildInFlight = phase === "pending" || phase === "building";
+  const error = setProfile.error ?? rebuild.error;
+  const limitWait = limitRefusalText(error, t);
   return (
     <section
       data-testid="profile-panel"
@@ -848,6 +894,19 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
           profile={profile.data.profile}
           index={profile.data.index}
           canManage={canManage}
+          action={
+            canManage ? (
+              <Button
+                data-testid="profile-rebuild"
+                variant="outline"
+                className="min-h-[44px]"
+                disabled={pending}
+                onClick={() => setConfirming("rebuild")}
+              >
+                {t("settings.profile.rebuild")}
+              </Button>
+            ) : null
+          }
         />
       )}
       {canManage && (
@@ -900,17 +959,14 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
             >
               {t("settings.profile.apply")}
             </Button>
-            <Button
-              data-testid="profile-rebuild"
-              variant="outline"
-              className="min-h-[44px]"
-              disabled={pending}
-              onClick={() => setConfirming("rebuild")}
-            >
-              {t("settings.profile.rebuild")}
-            </Button>
           </div>
-          <ControlError error={setProfile.error ?? rebuild.error} />
+          {limitWait !== null ? (
+            <p role="alert" data-testid="profile-limit-wait" className="text-sm text-destructive">
+              {limitWait}
+            </p>
+          ) : (
+            <ControlError error={error} />
+          )}
           {/* Only while the queued build has not finished yet. */}
           {(setProfile.isSuccess || rebuild.isSuccess) && buildInFlight && (
             <p role="status" className="text-sm">
@@ -924,13 +980,14 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
         onOpenChange={(open) => !open && setConfirming(null)}
         title={t("settings.profile.confirmTitle")}
         description={t(
-          (
+          confirmDescriptionKey(
+            confirming,
+            phase,
             confirming === "profile"
-              ? systemData?.items.some((item) => item.providerId === selected?.providerId)
-              : profile.data?.profile?.kind === "SYSTEM_BUILTIN"
-          )
-            ? "settings.profile.confirmBuiltinDescription"
-            : "settings.profile.confirmDescription",
+              ? (systemData?.items.some((item) => item.providerId === selected?.providerId) ??
+                  false)
+              : profile.data?.profile?.kind === "SYSTEM_BUILTIN",
+          ),
         )}
         confirmToken="RUN"
         typePrompt={t("settings.profile.confirmPrompt")}

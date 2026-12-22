@@ -28,6 +28,8 @@ describe("KB_LIMITS", () => {
     expect(KB_LIMITS.casLineageBytesPerOwner).toBe(5n << 30n);
     expect(KB_LIMITS.freeDiskFloorBytes).toBe(1n << 30n);
     expect(KB_LIMITS.createsPerHourPerUser).toBe(5);
+    expect(KB_LIMITS.rebuildsPerHourPerKb).toBe(10);
+    expect(KB_LIMITS.profileSetsPerHourPerKb).toBe(10);
     expect(KB_LIMITS.mutationsPerMinutePerActorKb).toBe(60);
     expect(KB_LIMITS.uploadBytesPerHourPerUser).toBe(100n << 20n);
     expect(KB_LIMITS.providerRevisionsPerProvider).toBe(50);
@@ -101,6 +103,47 @@ describe("rate charging", () => {
       { kind: "create", key: "u", limit: 7 },
     );
     expect(seen).toEqual([["kb:create", "u", 1, 7]]);
+  });
+
+  it("keeps the rebuild and profile-switch buckets independent", async () => {
+    const port = createMemoryRatePort();
+    const rebuilds = KB_LIMITS.rebuildsPerHourPerKb;
+    const switches = KB_LIMITS.profileSetsPerHourPerKb;
+    for (let i = 0; i < rebuilds; i += 1) await chargeRate(port, { kind: "rebuild", key: "kb1" });
+    await expect(chargeRate(port, { kind: "rebuild", key: "kb1" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      retryAfterSeconds: 3600,
+    });
+    // Exhausting the rebuild budget leaves profile switches untouched.
+    for (let i = 0; i < switches; i += 1)
+      await chargeRate(port, { kind: "profileSet", key: "kb1" });
+    await expect(chargeRate(port, { kind: "profileSet", key: "kb1" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+    });
+    expect(port.counts.get("kb:rebuild:kb1")).toBe(rebuilds);
+    expect(port.counts.get("kb:profile-set:kb1")).toBe(switches);
+    // The reverse: a KB with an exhausted profile-switch budget can still rebuild.
+    const other = createMemoryRatePort();
+    for (let i = 0; i < switches; i += 1)
+      await chargeRate(other, { kind: "profileSet", key: "kb2" });
+    await expect(chargeRate(other, { kind: "profileSet", key: "kb2" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+    });
+    await expect(chargeRate(other, { kind: "rebuild", key: "kb2" })).resolves.toBe(undefined);
+  });
+
+  it("charges the rebuild window against a live budget when one is given", async () => {
+    const port = createMemoryRatePort();
+    // Admin → Limits lowered the hourly rebuild budget to 1.
+    await chargeRate(port, { kind: "rebuild", key: "kb3", limit: 1 });
+    await expect(chargeRate(port, { kind: "rebuild", key: "kb3", limit: 1 })).rejects.toMatchObject(
+      { code: "RATE_LIMITED", retryAfterSeconds: 3600 },
+    );
+    // Raising it applies to the window in progress (one shared counter).
+    await expect(chargeRate(port, { kind: "rebuild", key: "kb3", limit: 2 })).resolves.toBe(
+      undefined,
+    );
+    expect(port.counts.get("kb:rebuild:kb3")).toBe(2);
   });
 
   it("the Redis port fails closed on an unusable budget", async () => {
