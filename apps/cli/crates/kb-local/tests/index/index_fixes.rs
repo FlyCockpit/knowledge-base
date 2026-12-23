@@ -1065,3 +1065,24 @@ async fn sweep_removes_permits_nothing_can_need_again() {
     f.store.sweep_disposable(None).expect("leftovers");
     assert!(!kb_lock.exists() && !build.exists());
 }
+
+#[tokio::test]
+async fn index_status_reports_null_progress_without_an_on_device_counter() {
+    // The protocol makes `progress` required-but-nullable: the on-device
+    // store has no progress counter, so it always projects `null` and the
+    // closed schema still validates every status the CLI emits.
+    let f = Fixture::new(2);
+    let job = f.set("profile-progress-null");
+    let pending = f.status();
+    assert_eq!(pending.progress, None);
+    check::<kb_client::tools::IndexStatusGet>(&pending);
+    let built = f.build(&job.generation_id).await;
+    assert!(
+        f.store.activate_built(built).expect("activate"),
+        "the built generation activates"
+    );
+    let settled = f.status();
+    assert_eq!(settled.progress, None);
+    assert_eq!(settled.active_state, Some(IndexState::Complete));
+    check::<kb_client::tools::IndexStatusGet>(&settled);
+}

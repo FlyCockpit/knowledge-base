@@ -76,7 +76,7 @@ fn index_json() -> Value {
         "activeGenerationId": GEN, "desiredGenerationId": GEN, "desiredEpoch": "1",
         "activeState": "COMPLETE", "desiredState": "COMPLETE", "indexedCommitSha": COMMIT_NEW,
         "headSha": COMMIT_NEW, "dimensions": 1024, "fingerprint": null, "freshness": "current",
-        "errorCode": null, "rebuildPending": null,
+        "errorCode": null, "progress": null, "rebuildPending": null,
     })
 }
 

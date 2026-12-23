@@ -8,7 +8,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { putPinnedAgeOnPath } from "./age-pin.mjs";
 import { encryptBundle } from "./kb-backup.mjs";
-import { extractBundle, RESTORE_SURFACE, restoreOffline, verifyKeys } from "./kb-restore.mjs";
+import {
+  extractBundle,
+  RESTORE_SURFACE,
+  resetAuthority,
+  restoreOffline,
+  verifyKeys,
+} from "./kb-restore.mjs";
 
 // Real age for fixtures and the code under test: the repo's pinned release.
 await putPinnedAgeOnPath();
@@ -751,4 +757,118 @@ test("restore validates sealed password keys, including the previous key, withou
     code: "RESTORE_AUTH_SECRET_REQUIRED",
   });
   assert.ok(statements.every((sql) => /^SELECT/.test(sql)));
+});
+
+test("compatibility and authority reset support pre-progress and post-progress backups without running migrations", async () => {
+  const { validateRestoreCompatibility } = await import("./kb-restore.mjs");
+  const { baseline, later, snapshot } = compatibilityFixture();
+  // Pre-progress backup (no progress columns on index_generation) stays valid when
+  // the image ships newer migrations.
+  assert.doesNotThrow(() => validateRestoreCompatibility(snapshot, [baseline], [baseline, later]));
+
+  // Post-progress backup (all three nullable progress columns) is also valid.
+  const postProgress = structuredClone(snapshot);
+  postProgress.sourceCatalog.push(
+    {
+      kind: "column",
+      identity: "index_generation.progressPhase",
+      definition: '["BuildProgressPhase",false,"","",null]',
+    },
+    {
+      kind: "column",
+      identity: "index_generation.progressDone",
+      definition: '["integer",false,"","",null]',
+    },
+    {
+      kind: "column",
+      identity: "index_generation.progressTotal",
+      definition: '["integer",false,"","",null]',
+    },
+  );
+  assert.doesNotThrow(() =>
+    validateRestoreCompatibility(postProgress, [baseline], [baseline, later]),
+  );
+
+  // Partial, NOT NULL, or wrong-typed progress columns are refused before import.
+  for (const mutate of [
+    (m) =>
+      m.sourceCatalog.splice(
+        m.sourceCatalog.findIndex((r) => r.identity === "index_generation.progressTotal"),
+        1,
+      ),
+    (m) =>
+      (m.sourceCatalog.find((r) => r.identity === "index_generation.progressDone").definition =
+        '["integer",true,"","",null]'),
+    (m) =>
+      (m.sourceCatalog.find((r) => r.identity === "index_generation.progressPhase").definition =
+        '["text",false,"","",null]'),
+  ]) {
+    const broken = structuredClone(postProgress);
+    mutate(broken);
+    assert.throws(
+      () => validateRestoreCompatibility(broken, [baseline], [baseline, later]),
+      /COMPATIBLE_IMAGE/,
+    );
+  }
+
+  const runReset = async (progressColumnNames) => {
+    const statements = [];
+    const client = {
+      query: async (sql) => {
+        statements.push(sql);
+        if (sql.includes("FROM information_schema.columns"))
+          return { rows: progressColumnNames.map((column_name) => ({ column_name })) };
+        return { rows: [] };
+      },
+    };
+    const epoch = await resetAuthority(client, metadata, randomUUID());
+    return { epoch, statements };
+  };
+
+  // Pre-progress restored DB: no progress columns -> resetAuthority skips the progress
+  // UPDATE and completes authority reset cleanly.
+  const pre = await runReset([]);
+  assert.equal(pre.epoch, "2");
+  assert.equal(
+    pre.statements.some((sql) => sql.includes("progressPhase") && sql.startsWith("UPDATE")),
+    false,
+  );
+  assert.ok(pre.statements.some((sql) => sql.includes('SET "quotaReservationIds"')));
+  assert.ok(
+    pre.statements.some((sql) => sql.includes("UPDATE index_generation SET state='SUPERSEDED'")),
+  );
+  assert.equal(pre.statements.at(-1), "COMMIT");
+
+  // Post-progress restored DB: all three columns present -> clears progress BEFORE
+  // superseding generations.
+  const post = await runReset(["progressPhase", "progressDone", "progressTotal"]);
+  assert.equal(post.epoch, "2");
+  const clearIdx = post.statements.findIndex(
+    (sql) => sql.startsWith("UPDATE index_generation") && sql.includes('"progressPhase"=NULL'),
+  );
+  const supersedeIdx = post.statements.findIndex((sql) =>
+    sql.includes("UPDATE index_generation SET state='SUPERSEDED'"),
+  );
+  assert.ok(clearIdx >= 0, "expected progress-clearing UPDATE");
+  assert.ok(clearIdx < supersedeIdx, "progress must be cleared before state becomes SUPERSEDED");
+  assert.equal(post.statements.at(-1), "COMMIT");
+
+  // Partial progress columns on the restored table fail closed and roll back.
+  const rolledBack = [];
+  await assert.rejects(
+    resetAuthority(
+      {
+        query: async (sql) => {
+          rolledBack.push(sql);
+          if (sql.includes("FROM information_schema.columns"))
+            return { rows: [{ column_name: "progressPhase" }] };
+          return { rows: [] };
+        },
+      },
+      metadata,
+      randomUUID(),
+    ),
+    { code: "RESTORE_UNSUPPORTED_PREFIX_USE_COMPATIBLE_IMAGE" },
+  );
+  assert.equal(rolledBack.at(-1), "ROLLBACK");
 });

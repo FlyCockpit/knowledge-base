@@ -164,7 +164,7 @@ describe("pass-1 document batch accounting", () => {
       1,
       "INDEXED",
     ]);
-    expect(ledger.counts.at(-1)?.values).toEqual([snapshot.generationId, 65, 65, 7]);
+    expect(ledger.counts.at(-1)?.values).toEqual([snapshot.generationId, 65, 65, 7, 65]);
   });
 
   it("rolls the multi-document insert back if its attempt-count fence is lost", async () => {
@@ -183,7 +183,7 @@ describe("pass-1 document batch accounting", () => {
     await pass1(ledger);
     expect(ledger.inserts).toEqual([]);
     expect(ledger.state()).toEqual({ rows: [], documentCount: 0, chunkCount: 0 });
-    expect(ledger.counts.at(-1)?.values).toEqual([snapshot.generationId, 0, 0, 7]);
+    expect(ledger.counts.at(-1)?.values).toEqual([snapshot.generationId, 0, 0, 7, 0]);
   });
 
   it("records one unconvertible document as SKIPPED_ERROR without aborting the build", async () => {

@@ -585,6 +585,8 @@
       "confirmPrompt": "Escribe RUN para confirmar",
       "confirmAction": "Iniciar construcción",
       "started": "Construcción en cola.",
+      "done": "Construcción del índice completada. La búsqueda por significado está lista.",
+      "doneLexical": "Construcción del índice completada. La búsqueda por palabras clave está lista.",
       "keepsActive": "El índice anterior sigue atendiendo búsquedas hasta que la nueva construcción termine.",
       "loadFailed": "No se pudo cargar el perfil de embeddings.",
       "settingsChanged": "La configuración de embeddings cambió.",
@@ -598,6 +600,15 @@
         "stale": "Desactualizado",
         "failed": "La última construcción falló",
         "unavailable": "Índice no disponible"
+      },
+      "progress": {
+        "label": "Avance de la construcción del índice",
+        "phase": {
+          "converting": "Convirtiendo documentos",
+          "embedding": "Generando embeddings de fragmentos"
+        },
+        "count": "{{done}} de {{total}}",
+        "countUnknown": "{{done}} hasta ahora"
       },
       "rebuildPending": {
         "EMBEDDING_SETTINGS_CHANGED": "Reconstruyendo (configuración cambiada): la búsqueda usa el índice creado con la configuración de embeddings anterior hasta que termine la reconstrucción.",

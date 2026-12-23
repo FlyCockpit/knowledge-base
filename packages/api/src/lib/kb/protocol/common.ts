@@ -368,6 +368,20 @@ export const kbAttachmentSchema = closed({
   sealedNamespace: uuidSchema,
 });
 
+/**
+ * Bounded progress of the build that is running for the desired generation.
+ * `phase` names the stage (converting documents, then embedding chunks);
+ * `done` counts units of that stage and `total` its known unit count (null
+ * while unknown, e.g. the chunk total during Pass 1); `percent` is the overall
+ * 0..1 share of the build, null while the denominator is unknown.
+ */
+export const indexProgressSchema = closed({
+  phase: z.enum(["converting", "embedding"]),
+  done: safeIntSchema,
+  total: safeIntSchema.nullable(),
+  percent: z.number().min(0).max(1).nullable(),
+});
+
 export const indexStatusSchema = closed({
   activeGenerationId: kbIdSchema.nullable(),
   desiredGenerationId: kbIdSchema.nullable(),
@@ -380,6 +394,8 @@ export const indexStatusSchema = closed({
   fingerprint: hashSchema.nullable(),
   freshness: freshnessSchema,
   errorCode: z.string().nullable(),
+  /** Progress of the live build, while one is running; null otherwise. */
+  progress: indexProgressSchema.nullable().optional(),
   /** Why the desired generation failed, when the store recorded it; local stores only today. */
   errorMessage: unicodeBoundedString({ max: 1024 }).optional(),
   /**

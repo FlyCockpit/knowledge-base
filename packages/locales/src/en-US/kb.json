@@ -585,6 +585,8 @@
       "confirmPrompt": "Type RUN to confirm",
       "confirmAction": "Start build",
       "started": "Build queued.",
+      "done": "Index build complete. Meaning-based search is ready.",
+      "doneLexical": "Index build complete. Keyword search is ready.",
       "keepsActive": "The previous index keeps serving search until the new build completes.",
       "loadFailed": "Couldn't load the embedding profile.",
       "settingsChanged": "Embedding settings changed.",
@@ -598,6 +600,15 @@
         "stale": "Out of date",
         "failed": "Last build failed",
         "unavailable": "Index unavailable"
+      },
+      "progress": {
+        "label": "Index build progress",
+        "phase": {
+          "converting": "Converting documents",
+          "embedding": "Embedding chunks"
+        },
+        "count": "{{done}} of {{total}}",
+        "countUnknown": "{{done}} so far"
       },
       "rebuildPending": {
         "EMBEDDING_SETTINGS_CHANGED": "Rebuilding (settings changed): search uses the index built with the previous embedding settings until the rebuild finishes.",

@@ -12,6 +12,16 @@ export type IndexState = "PENDING" | "BUILDING" | "INDEXING" | "COMPLETE" | "FAI
 
 export type Freshness = "current" | "stale" | "building" | "failed" | "unavailable";
 
+export type IndexProgressPhase = "converting" | "embedding";
+
+/** Bounded progress of the build running for the desired generation (null when none is). */
+export type IndexBuildProgress = {
+  phase: IndexProgressPhase;
+  done: number;
+  total: number | null;
+  percent: number | null;
+};
+
 export type IndexStatus = {
   activeGenerationId: string | null;
   desiredGenerationId: string | null;
@@ -24,6 +34,8 @@ export type IndexStatus = {
   fingerprint: string | null;
   freshness: Freshness;
   errorCode: string | null;
+  /** Progress of the live build, while one is running; null otherwise. */
+  progress: IndexBuildProgress | null;
   /** The active generation was built under previous built-in embedder settings. */
   rebuildPending: IndexRebuildReason | null;
 };
@@ -56,6 +68,7 @@ export function unavailableIndexStatus(headSha: string | null): IndexStatus {
     fingerprint: null,
     freshness: "unavailable",
     errorCode: null,
+    progress: null,
     rebuildPending: null,
   };
 }

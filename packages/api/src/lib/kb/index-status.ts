@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
+  type IndexBuildProgress,
+  type IndexProgressPhase,
   type IndexRebuildReason,
   type IndexState,
   type IndexStatus,
   isLexicalOnlyReason,
 } from "./attachment";
-import { inProgressBuildSql, LIVE_JOB_STATES } from "./build-liveness";
+import { inProgressBuildSql, isLiveBuildAttempt, LIVE_JOB_STATES } from "./build-liveness";
 import { builtinModel, QWEN_MODEL } from "./builtin-model";
 import { KbDomainError } from "./errors";
 import { builtinEmbeddingFingerprint, builtinModelIdentity } from "./fingerprint";
@@ -34,7 +36,51 @@ type StatusRow = {
   profileProviderId: string | null;
   profileVersion: number | null;
   jobState: string | null;
+  desiredAttempt: number | null;
+  jobAttemptEpoch: number | null;
+  jobCancelledAt: Date | null;
+  jobLeaseUntil: Date | null;
+  /** Database clock read alongside `jobLeaseUntil` (avoids host clock skew). */
+  observedAt?: Date;
+  progressPhase: IndexProgressPhase | null;
+  progressDone: number | null;
+  progressTotal: number | null;
 };
+
+/** Bounded 0..1 share of the current phase; null while its denominator is unknown. */
+function progressPercent(done: number, total: number | null): number | null {
+  if (total === null || total <= 0) return null;
+  return Math.min(1, Math.max(0, done / total));
+}
+
+/**
+ * Progress of the one live build, or null: only an active, uncancelled RUNNING
+ * attempt whose generation is BUILDING, attempt epochs match, and worker lease
+ * is unexpired reports progress. Broader `building` freshness still covers
+ * queued and retrying work.
+ */
+function projectProgress(row: StatusRow, now: Date): IndexBuildProgress | null {
+  if (
+    !isLiveBuildAttempt({
+      generationState: row.desiredState,
+      generationAttempt: row.desiredAttempt,
+      jobState: row.jobState,
+      jobAttemptEpoch: row.jobAttemptEpoch,
+      jobCancelledAt: row.jobCancelledAt,
+      jobLeaseUntil: row.jobLeaseUntil,
+      now,
+    }) ||
+    row.progressPhase === null ||
+    row.progressDone === null
+  )
+    return null;
+  return {
+    phase: row.progressPhase,
+    done: row.progressDone,
+    total: row.progressTotal,
+    percent: progressPercent(row.progressDone, row.progressTotal),
+  };
+}
 /**
  * Effective query availability, the one predicate search admission uses: can this profile
  * embed a query right now? Not while a built-in runtime is reloading under an exclusive probe claim or serves another model (a lexical-only
@@ -79,6 +125,7 @@ export function projectIndexStatus(
   row: StatusRow,
   usable: boolean,
   rebuildPending: IndexRebuildReason | null = null,
+  now: Date = row.observedAt ?? new Date(),
 ): IndexStatus {
   const {
     activeGenerationId,
@@ -130,6 +177,7 @@ export function projectIndexStatus(
           : !usable && !building
             ? "INDEX_UNAVAILABLE"
             : null,
+    progress: projectProgress(row, now),
     rebuildPending,
   };
 }
@@ -244,7 +292,10 @@ export async function loadIndexStatus(query: LockQuery, kbId: string) {
     await query<StatusRow>(
       `SELECT k."activeGenerationId",g.id AS "desiredGenerationId",k."desiredEpoch"::text,
     a.state AS "activeState",g.state AS "desiredState",a."commitSha" AS "indexedCommitSha",k."headSha",a.dimensions,a.fingerprint,g."errorCode",
-    a."providerId" AS "activeProviderId",a."providerVersion" AS "activeVersion",k."profileProviderId",k."profileVersion",j.state AS "jobState"
+    a."providerId" AS "activeProviderId",a."providerVersion" AS "activeVersion",k."profileProviderId",k."profileVersion",j.state AS "jobState",
+    g.attempt AS "desiredAttempt",j."attemptEpoch" AS "jobAttemptEpoch",j."cancelledAt" AS "jobCancelledAt",j."leaseUntil" AS "jobLeaseUntil",
+    clock_timestamp() AS "observedAt",
+    g."progressPhase",g."progressDone",g."progressTotal"
     FROM knowledge_base k LEFT JOIN index_generation a ON a.id=k."activeGenerationId"
     LEFT JOIN index_generation g ON g."kbId"=k.id AND g.epoch=k."desiredEpoch"
     LEFT JOIN durable_job j ON j.id=g."jobId" WHERE k.id=$1`,

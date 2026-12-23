@@ -125,4 +125,58 @@ mod tests {
             assert!(output_compatible(&pinned, &server).is_err());
         }
     }
+
+    #[test]
+    fn index_status_progress_is_additive_for_v1_1_4_clients() {
+        for (tool, nested_index) in [
+            ("knowledge_index_status", false),
+            ("knowledge_bases_get", true),
+            ("knowledge_embedding_profile_get", true),
+        ] {
+            let (_, server_output) = crate::schema::tool_schemas(tool).expect("tool schema");
+            let mut v1_1_4_pinned = server_output.clone();
+            let target = if nested_index {
+                &mut v1_1_4_pinned["properties"]["index"]
+            } else {
+                &mut v1_1_4_pinned
+            };
+            let required = target["required"].as_array().expect("required array");
+            assert!(
+                !required.iter().any(|field| field == "progress"),
+                "{tool} must keep `progress` optional so v1.1.4 clients stay compatible"
+            );
+            assert!(
+                target["properties"]
+                    .as_object_mut()
+                    .expect("properties")
+                    .remove("progress")
+                    .is_some(),
+                "{tool} schema must advertise optional `progress`"
+            );
+            assert!(
+                output_compatible(&v1_1_4_pinned, server_output).is_ok(),
+                "{tool} output schema broke v1.1.4 additive compatibility"
+            );
+        }
+
+        // New CLI also decodes a v1.1.4 server's `knowledge_index_status` output
+        // that omits `progress`.
+        let legacy_status = json!({
+            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
+            "desiredEpoch": "1",
+            "activeState": "COMPLETE",
+            "desiredState": "COMPLETE",
+            "indexedCommitSha": "0".repeat(40),
+            "headSha": "0".repeat(40),
+            "dimensions": 1024,
+            "fingerprint": format!("sha256:{}", "0".repeat(64)),
+            "freshness": "current",
+            "errorCode": null,
+            "rebuildPending": null
+        });
+        let decoded = crate::decode_output::<crate::tools::IndexStatusGet>(legacy_status)
+            .expect("v1.1.4 payload without progress must decode cleanly");
+        assert_eq!(decoded.progress, None);
+    }
 }

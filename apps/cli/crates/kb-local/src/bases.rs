@@ -349,6 +349,7 @@ impl Store {
             } else {
                 None
             },
+            progress: None,
             rebuild_pending: snapshot
                 .as_ref()
                 .and_then(|s| s.builtin())

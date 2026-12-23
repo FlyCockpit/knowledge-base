@@ -1,6 +1,7 @@
 import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enKb from "@knowledge-base/locales/src/en-US/kb.json";
 import enSettings from "@knowledge-base/locales/src/en-US/settings.json";
+import esKb from "@knowledge-base/locales/src/es-MX/kb.json";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -8,6 +9,7 @@ import { I18nextProvider } from "react-i18next";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  buildNotice,
   confirmDescriptionKey,
   generationView,
   limitRefusalText,
@@ -17,6 +19,7 @@ import {
   parseProfileChoice,
   probeOutcome,
   profileChoices,
+  progressPercent,
   showNoProfileChoices,
 } from "@/components/kb/profile-panel";
 import {
@@ -72,6 +75,7 @@ const index = (over: Record<string, unknown> = {}) => ({
   fingerprint: null,
   freshness: "unavailable" as const,
   errorCode: null,
+  progress: null,
   rebuildPending: null,
   ...over,
 });
@@ -615,5 +619,181 @@ describe("embedding profile layout", () => {
     expect(confirmDescriptionKey(null, "current", false)).toBe(
       "settings.profile.confirmDescription",
     );
+  });
+});
+
+describe("index build progress", () => {
+  const building = (progress: Record<string, unknown> | null) =>
+    index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "BUILDING",
+      freshness: "building",
+      progress,
+    });
+
+  it("shows a bounded bar, the active stage and the counter while the build is running", () => {
+    const html = wrap(
+      <ProfileStatusView
+        profile={summary()}
+        index={building({ phase: "embedding", done: 25, total: 100, percent: 0.25 })}
+      />,
+    );
+    expect(html).toContain('data-testid="profile-progress"');
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuemin="0"');
+    expect(html).toContain('aria-valuemax="100"');
+    expect(html).toContain('aria-valuenow="25"');
+    expect(html).toContain(`aria-label="${enKb.settings.profile.progress.label}"`);
+    expect(html).toContain('style="width:25%"');
+    expect(html).toContain(enKb.settings.profile.progress.phase.embedding);
+    expect(html).toContain("25 of 100");
+    // The phase pill keeps its settled wording beside the bar.
+    expect(html).toContain(enKb.settings.profile.phase.building);
+  });
+
+  it("names the converting stage and omits aria-valuenow while the total is unknown", () => {
+    const html = wrap(
+      <ProfileStatusView
+        profile={summary()}
+        index={building({ phase: "converting", done: 3, total: null, percent: null })}
+      />,
+    );
+    expect(html).toContain(enKb.settings.profile.progress.phase.converting);
+    expect(html).toContain('role="progressbar"');
+    expect(html).not.toContain("aria-valuenow");
+    expect(html).toContain("3 so far");
+    expect(html).toContain('style="width:0%"');
+  });
+
+  it("shows no bar and ignores a stale progress field once the build settles", () => {
+    const settled = [
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        freshness: "current",
+      },
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        desiredGenerationId: "h".repeat(24),
+        desiredState: "FAILED",
+        freshness: "failed",
+      },
+      {
+        activeGenerationId: "g".repeat(24),
+        activeState: "COMPLETE",
+        desiredGenerationId: "h".repeat(24),
+        desiredState: "SUPERSEDED",
+      },
+      { desiredGenerationId: "h".repeat(24), desiredState: "PENDING" },
+    ];
+    for (const over of settled) {
+      const html = wrap(
+        <ProfileStatusView
+          profile={summary()}
+          index={index({
+            ...over,
+            progress: { phase: "embedding", done: 10, total: 10, percent: 1 },
+          })}
+        />,
+      );
+      expect(html).not.toContain('role="progressbar"');
+      expect(html).not.toContain('data-testid="profile-progress"');
+    }
+  });
+
+  it("shows the bar only while building, never with a null progress field", () => {
+    const html = wrap(<ProfileStatusView profile={summary()} index={building(null)} />);
+    expect(html).not.toContain('role="progressbar"');
+    expect(html).toContain(enKb.settings.profile.phase.building);
+  });
+
+  it("projects the bounded percent into a clamped whole percent, or null when unknown", () => {
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 0 } }))).toBe(0);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 0.256 } }))).toBe(26);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 1 } }))).toBe(100);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: 1.5 } }))).toBe(100);
+    expect(progressPercent(index({ progress: { phase: "embedding", percent: -0.5 } }))).toBe(0);
+    expect(progressPercent(index({ progress: { phase: "converting", percent: null } }))).toBeNull();
+    expect(progressPercent(index({ progress: null }))).toBeNull();
+  });
+
+  it("tells whoever started the build that it queued and distinguishes semantic-ready vs lexical-only completion", () => {
+    const pendingIndex = index({
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "PENDING",
+      freshness: "building",
+    });
+    const buildingIndex = building(null);
+    const failedIndex = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "FAILED",
+      freshness: "failed",
+    });
+    const semanticCurrent = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      freshness: "current",
+      dimensions: 8,
+      fingerprint: `sha256:${"a".repeat(64)}`,
+    });
+    const lexicalCurrent = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      freshness: "current",
+      dimensions: null,
+      fingerprint: null,
+    });
+
+    expect(buildNotice(pendingIndex, summary(), true)).toBe("started");
+    expect(buildNotice(buildingIndex, summary(), true)).toBe("started");
+    expect(buildNotice(failedIndex, summary(), true)).toBeNull();
+    expect(buildNotice(buildingIndex, summary(), false)).toBeNull();
+
+    // Semantic-ready completion: hybrid generation + ready profile.
+    expect(buildNotice(semanticCurrent, summary({ status: "ready" }), true)).toBe("done");
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_SETTINGS_CHANGED" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("done");
+
+    // Lexical-only completion: no profile, lexical generation, non-ready profile, or
+    // lexical-only rebuild pending never claims meaning-based search is ready.
+    expect(buildNotice(lexicalCurrent, null, true)).toBe("doneLexical");
+    expect(buildNotice(lexicalCurrent, summary({ status: "ready" }), true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, null, true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, summary({ status: "revoked" }), true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, summary({ status: "unavailable" }), true)).toBe(
+      "doneLexical",
+    );
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_MODEL_CHANGED" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("doneLexical");
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_RUNTIME_RELOADING" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("doneLexical");
+
+    // Locale copy in both en-US and es-MX stays accurate for each completion mode.
+    expect(enKb.settings.profile.done).toContain("Meaning-based search");
+    expect(enKb.settings.profile.doneLexical).toContain("Keyword search");
+    expect(enKb.settings.profile.doneLexical).not.toContain("Meaning-based");
+    expect(esKb.settings.profile.done).toContain("búsqueda por significado");
+    expect(esKb.settings.profile.doneLexical).toContain("búsqueda por palabras clave");
+    expect(esKb.settings.profile.doneLexical).not.toContain("significado");
   });
 });

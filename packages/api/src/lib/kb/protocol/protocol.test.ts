@@ -709,6 +709,7 @@ describe("nullable output keys", () => {
         fingerprint: null,
         freshness: "unavailable",
         errorCode: null,
+        progress: null,
         rebuildPending: null,
       },
     });

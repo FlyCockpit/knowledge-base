@@ -10,6 +10,13 @@ enum IndexGenerationState {
   PURGED
 }
 
+/// The stage a live BUILDING attempt is in: converting documents (Pass 1) or
+/// embedding chunks (Pass 2).
+enum BuildProgressPhase {
+  converting
+  embedding
+}
+
 enum GenerationDocumentState {
   INDEXED
   EMPTY
@@ -47,6 +54,13 @@ model IndexGeneration {
   /// DISK_VOLUME reservations of the live BUILDING attempt (index file bytes). Released, never
   /// committed; non-empty only while BUILDING (enforced by a guard trigger).
   quotaReservationIds String[]                @default([])
+  /// Build progress of the live BUILDING attempt, written by the same fenced transactions as the
+  /// accounting and cleared to NULL by publish, failure and the next attempt's reset (guard
+  /// trigger: non-null only while BUILDING).
+  progressPhase       BuildProgressPhase?
+  progressDone        Int?
+  /// Units of the current phase; NULL while the count is not known yet (Pass 1).
+  progressTotal       Int?
   documents           GenerationDocument[]
   queryRequests       QueryEmbeddingRequest[]
   leases              GenerationLease[]

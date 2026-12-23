@@ -19,6 +19,7 @@ import {
   KB_PROTOCOL_VERSION,
 } from "../packages/api/src/lib/kb/protocol/common.js";
 import {
+  FIXTURE_BUILDING_INDEX_STATUS,
   FIXTURE_FAILED_INDEX_STATUS,
   FIXTURE_INDEX_STATUS,
   FIXTURE_KB_ATTACHMENT,
@@ -752,11 +753,36 @@ function addConformanceCases(base: Record<string, FixtureRow>): KbFixtureCorpus[
     label: "failed-with-explanation",
     value: FIXTURE_FAILED_INDEX_STATUS,
   });
+  row("knowledge_index_status").validOutputVariants.push({
+    label: "building-with-progress",
+    value: FIXTURE_BUILDING_INDEX_STATUS,
+  });
+  row("knowledge_index_status").validOutputVariants.push({
+    label: "converting-unknown-total",
+    value: {
+      ...FIXTURE_BUILDING_INDEX_STATUS,
+      progress: { phase: "converting", done: 8, total: null, percent: null },
+    },
+  });
   row("knowledge_index_status").invalidOutputs.push(
     { label: "null-error-message", value: { ...FIXTURE_FAILED_INDEX_STATUS, errorMessage: null } },
     {
       label: "oversized-error-message",
       value: { ...FIXTURE_FAILED_INDEX_STATUS, errorMessage: "x".repeat(1025) },
+    },
+    {
+      label: "progress-percent-above-one",
+      value: {
+        ...FIXTURE_BUILDING_INDEX_STATUS,
+        progress: { ...FIXTURE_BUILDING_INDEX_STATUS.progress, percent: 1.5 },
+      },
+    },
+    {
+      label: "progress-unknown-phase",
+      value: {
+        ...FIXTURE_BUILDING_INDEX_STATUS,
+        progress: { ...FIXTURE_BUILDING_INDEX_STATUS.progress, phase: "calibrating" },
+      },
     },
   );
   row("knowledge_search").validOutputVariants.push({
