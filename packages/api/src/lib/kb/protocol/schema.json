@@ -1140,7 +1140,6 @@
               "fingerprint",
               "freshness",
               "errorCode",
-              "progress",
               "rebuildPending"
             ],
             "type": "object"
@@ -3529,7 +3528,6 @@
               "fingerprint",
               "freshness",
               "errorCode",
-              "progress",
               "rebuildPending"
             ],
             "type": "object"
@@ -4646,7 +4644,6 @@
           "fingerprint",
           "freshness",
           "errorCode",
-          "progress",
           "rebuildPending"
         ],
         "type": "object"

@@ -586,6 +586,7 @@
       "confirmAction": "Iniciar construcción",
       "started": "Construcción en cola.",
       "done": "Construcción del índice completada. La búsqueda por significado está lista.",
+      "doneLexical": "Construcción del índice completada. La búsqueda por palabras clave está lista.",
       "keepsActive": "El índice anterior sigue atendiendo búsquedas hasta que la nueva construcción termine.",
       "loadFailed": "No se pudo cargar el perfil de embeddings.",
       "settingsChanged": "La configuración de embeddings cambió.",

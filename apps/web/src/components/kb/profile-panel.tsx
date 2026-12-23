@@ -726,6 +726,21 @@ function servesLexically(index: IndexStatus, profile: ProviderSummary | null): b
   return profile !== null && profile.status !== "ready";
 }
 
+/**
+ * Whether the current active generation actually serves semantic (meaning-based)
+ * search: a completed hybrid generation with a ready embedding profile and no
+ * lexical-only rebuild pending.
+ */
+function servesSemantically(index: IndexStatus, profile: ProviderSummary | null): boolean {
+  if (index.activeGenerationId === null || index.activeState !== "COMPLETE") return false;
+  if (index.fingerprint === null || index.dimensions === null) return false;
+  if (profile === null || profile.status !== "ready") return false;
+  return (
+    index.rebuildPending !== "EMBEDDING_MODEL_CHANGED" &&
+    index.rebuildPending !== "EMBEDDING_RUNTIME_RELOADING"
+  );
+}
+
 /** Whole-percent fill of an in-flight build, or null while its denominator is unknown. */
 export function progressPercent(index: IndexStatus): number | null {
   const percent = index.progress?.percent ?? null;
@@ -733,11 +748,20 @@ export function progressPercent(index: IndexStatus): number | null {
   return Math.round(Math.min(1, Math.max(0, percent)) * 100);
 }
 
-/** What to say to whoever started a build: queued while it runs, done once it is current. */
-export function buildNotice(phase: GenerationPhase, requested: boolean): "started" | "done" | null {
+/**
+ * What to say to whoever started a build: queued while it runs, and once it is
+ * current, whether meaning-based search is ready or search remains keyword-only.
+ */
+export function buildNotice(
+  index: IndexStatus,
+  profile: ProviderSummary | null,
+  requested: boolean,
+): "started" | "done" | "doneLexical" | null {
   if (!requested) return null;
+  const { phase } = generationView(index);
   if (phase === "pending" || phase === "building") return "started";
-  return phase === "current" ? "done" : null;
+  if (phase !== "current") return null;
+  return servesSemantically(index, profile) ? "done" : "doneLexical";
 }
 
 export function ProfileStatusView({
@@ -911,7 +935,13 @@ export function ProfilePanel({ kb, onDenied }: { kb: KbLike; onDenied: () => voi
   const selected = parseProfileChoice(choice);
   const pending = setProfile.isPending || rebuild.isPending;
   const phase = profile.data ? generationView(profile.data.index).phase : "none";
-  const notice = buildNotice(phase, setProfile.isSuccess || rebuild.isSuccess);
+  const notice = profile.data
+    ? buildNotice(
+        profile.data.index,
+        profile.data.profile,
+        setProfile.isSuccess || rebuild.isSuccess,
+      )
+    : null;
   const error = setProfile.error ?? rebuild.error;
   const limitWait = limitRefusalText(error, t);
   return (

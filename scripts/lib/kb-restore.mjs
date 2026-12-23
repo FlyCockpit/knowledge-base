@@ -274,6 +274,13 @@ export const RESTORE_SURFACE = {
   },
 };
 
+/** Optional build-progress columns added after 0_init; pre-progress backups lack all three. */
+const OPTIONAL_PROGRESS_COLUMNS = [
+  { name: "progressPhase", type: "BuildProgressPhase" },
+  { name: "progressDone", type: "integer" },
+  { name: "progressTotal", type: "integer" },
+];
+
 /** Release manifests whose replaced copies do not verify describe no restorable history. */
 function restoreReplaced(dir) {
   try {
@@ -405,6 +412,28 @@ export function validateRestoreCompatibility(
       const [, required, identity, generated, fallback] = JSON.parse(row.definition);
       if (required && !identity && !generated && fallback === null) unsupported();
     }
+  }
+  // Keep compatibility validation aligned with resetAuthority: either none of the
+  // build-progress columns exist (pre-progress backup) or all three exist and are
+  // nullable so authority reset can clear them without running pending migrations.
+  const presentProgress = OPTIONAL_PROGRESS_COLUMNS.filter((col) =>
+    catalog.has(`column:index_generation.${col.name}`),
+  );
+  if (presentProgress.length !== 0 && presentProgress.length !== OPTIONAL_PROGRESS_COLUMNS.length)
+    unsupported();
+  for (const col of presentProgress) {
+    let definition;
+    try {
+      definition = JSON.parse(catalog.get(`column:index_generation.${col.name}`));
+    } catch {
+      unsupported();
+    }
+    if (
+      !Array.isArray(definition) ||
+      normalizeType(definition[0]) !== normalizeType(col.type) ||
+      definition[1]
+    )
+      unsupported();
   }
 }
 
@@ -886,7 +915,7 @@ async function setting(client, key, value) {
     [key, JSON.stringify(value)],
   );
 }
-async function resetAuthority(client, metadata, attemptId) {
+export async function resetAuthority(client, metadata, attemptId) {
   const epoch = String(BigInt(metadata.authorityEpoch) + 1n);
   await client.query("BEGIN");
   try {
@@ -946,9 +975,20 @@ async function resetAuthority(client, metadata, attemptId) {
       'UPDATE index_generation SET "quotaReservationIds"=\'{}\' WHERE cardinality("quotaReservationIds") > 0',
     );
     // Build progress belongs only to a live BUILDING attempt; restored rows keep none.
-    await client.query(
-      'UPDATE index_generation SET "progressPhase"=NULL,"progressDone"=NULL,"progressTotal"=NULL WHERE "progressPhase" IS NOT NULL',
-    );
+    // Pre-progress backups lack these columns (offline restore does not run pending
+    // migrations), so inspect the restored table before clearing them.
+    const progressColumns = (
+      await client.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='index_generation' AND column_name IN ('progressPhase','progressDone','progressTotal')",
+      )
+    ).rows.map((row) => row.column_name);
+    if (progressColumns.length === OPTIONAL_PROGRESS_COLUMNS.length) {
+      await client.query(
+        'UPDATE index_generation SET "progressPhase"=NULL,"progressDone"=NULL,"progressTotal"=NULL WHERE "progressPhase" IS NOT NULL OR "progressDone" IS NOT NULL OR "progressTotal" IS NOT NULL',
+      );
+    } else if (progressColumns.length !== 0) {
+      fail("RESTORE_UNSUPPORTED_PREFIX_USE_COMPATIBLE_IMAGE");
+    }
     await client.query(
       'UPDATE durable_job SET state=\'CANCELLED\',"cancelledAt"=now(),"attemptEpoch"="attemptEpoch"+1,"dispatchOwner"=NULL,"dispatchClaimUntil"=NULL,"workerOwner"=NULL,"leaseUntil"=NULL WHERE state NOT IN (\'COMPLETE\',\'FAILED\',\'CANCELLED\')',
     );

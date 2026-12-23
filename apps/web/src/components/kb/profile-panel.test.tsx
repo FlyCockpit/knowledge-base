@@ -1,6 +1,7 @@
 import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enKb from "@knowledge-base/locales/src/en-US/kb.json";
 import enSettings from "@knowledge-base/locales/src/en-US/settings.json";
+import esKb from "@knowledge-base/locales/src/es-MX/kb.json";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -719,12 +720,80 @@ describe("index build progress", () => {
     expect(progressPercent(index({ progress: null }))).toBeNull();
   });
 
-  it("tells whoever started the build that it queued and later that it settled done", () => {
-    expect(buildNotice("pending", true)).toBe("started");
-    expect(buildNotice("building", true)).toBe("started");
-    expect(buildNotice("current", true)).toBe("done");
-    expect(buildNotice("failed", true)).toBeNull();
-    expect(buildNotice("building", false)).toBeNull();
-    expect(enKb.settings.profile.done.length).toBeGreaterThan(0);
+  it("tells whoever started the build that it queued and distinguishes semantic-ready vs lexical-only completion", () => {
+    const pendingIndex = index({
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "PENDING",
+      freshness: "building",
+    });
+    const buildingIndex = building(null);
+    const failedIndex = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      desiredGenerationId: "h".repeat(24),
+      desiredState: "FAILED",
+      freshness: "failed",
+    });
+    const semanticCurrent = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      freshness: "current",
+      dimensions: 8,
+      fingerprint: `sha256:${"a".repeat(64)}`,
+    });
+    const lexicalCurrent = index({
+      activeGenerationId: "g".repeat(24),
+      activeState: "COMPLETE",
+      freshness: "current",
+      dimensions: null,
+      fingerprint: null,
+    });
+
+    expect(buildNotice(pendingIndex, summary(), true)).toBe("started");
+    expect(buildNotice(buildingIndex, summary(), true)).toBe("started");
+    expect(buildNotice(failedIndex, summary(), true)).toBeNull();
+    expect(buildNotice(buildingIndex, summary(), false)).toBeNull();
+
+    // Semantic-ready completion: hybrid generation + ready profile.
+    expect(buildNotice(semanticCurrent, summary({ status: "ready" }), true)).toBe("done");
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_SETTINGS_CHANGED" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("done");
+
+    // Lexical-only completion: no profile, lexical generation, non-ready profile, or
+    // lexical-only rebuild pending never claims meaning-based search is ready.
+    expect(buildNotice(lexicalCurrent, null, true)).toBe("doneLexical");
+    expect(buildNotice(lexicalCurrent, summary({ status: "ready" }), true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, null, true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, summary({ status: "revoked" }), true)).toBe("doneLexical");
+    expect(buildNotice(semanticCurrent, summary({ status: "unavailable" }), true)).toBe(
+      "doneLexical",
+    );
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_MODEL_CHANGED" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("doneLexical");
+    expect(
+      buildNotice(
+        { ...semanticCurrent, rebuildPending: "EMBEDDING_RUNTIME_RELOADING" },
+        summary({ status: "ready" }),
+        true,
+      ),
+    ).toBe("doneLexical");
+
+    // Locale copy in both en-US and es-MX stays accurate for each completion mode.
+    expect(enKb.settings.profile.done).toContain("Meaning-based search");
+    expect(enKb.settings.profile.doneLexical).toContain("Keyword search");
+    expect(enKb.settings.profile.doneLexical).not.toContain("Meaning-based");
+    expect(esKb.settings.profile.done).toContain("búsqueda por significado");
+    expect(esKb.settings.profile.doneLexical).toContain("búsqueda por palabras clave");
+    expect(esKb.settings.profile.doneLexical).not.toContain("significado");
   });
 });

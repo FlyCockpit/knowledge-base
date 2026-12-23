@@ -778,12 +778,6 @@ function addConformanceCases(base: Record<string, FixtureRow>): KbFixtureCorpus[
       },
     },
     {
-      label: "progress-missing",
-      value: Object.fromEntries(
-        Object.entries(FIXTURE_BUILDING_INDEX_STATUS).filter(([key]) => key !== "progress"),
-      ),
-    },
-    {
       label: "progress-unknown-phase",
       value: {
         ...FIXTURE_BUILDING_INDEX_STATUS,

@@ -586,6 +586,7 @@
       "confirmAction": "Start build",
       "started": "Build queued.",
       "done": "Index build complete. Meaning-based search is ready.",
+      "doneLexical": "Index build complete. Keyword search is ready.",
       "keepsActive": "The previous index keeps serving search until the new build completes.",
       "loadFailed": "Couldn't load the embedding profile.",
       "settingsChanged": "Embedding settings changed.",

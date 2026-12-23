@@ -678,8 +678,9 @@ pub struct IndexStatus {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
-    /// Progress of the live build while one runs; null otherwise.
-    #[serde(deserialize_with = "nullable")]
+    /// Progress of the live build while one runs; null otherwise (optional on the
+    /// wire so servers stay additive-compatible with released v1.1.4 clients).
+    #[serde(default, deserialize_with = "nullable")]
     pub progress: Option<IndexBuildProgress>,
     #[serde(deserialize_with = "nullable")]
     pub rebuild_pending: Option<RebuildPendingReason>,
@@ -1359,6 +1360,33 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<IndexBuildProgress>(bad).is_err());
         }
+    }
+
+    #[test]
+    fn index_status_deserializes_omitted_and_null_progress_from_older_servers() {
+        let mut wire = serde_json::json!({
+            "activeGenerationId": "a".repeat(24),
+            "desiredGenerationId": "a".repeat(24),
+            "desiredEpoch": "1",
+            "activeState": "COMPLETE",
+            "desiredState": "COMPLETE",
+            "indexedCommitSha": "0".repeat(40),
+            "headSha": "0".repeat(40),
+            "dimensions": 1024,
+            "fingerprint": format!("sha256:{}", "0".repeat(64)),
+            "freshness": "current",
+            "errorCode": null,
+            "rebuildPending": null
+        });
+        // Older v1.1.4 server payload omits `progress` altogether.
+        let omitted: IndexStatus = serde_json::from_value(wire.clone()).expect("omitted progress");
+        assert_eq!(omitted.progress, None);
+
+        // Current server payload sends explicit `progress: null`.
+        wire["progress"] = Value::Null;
+        let explicit_null: IndexStatus =
+            serde_json::from_value(wire).expect("explicit null progress");
+        assert_eq!(explicit_null.progress, None);
     }
 
     #[test]

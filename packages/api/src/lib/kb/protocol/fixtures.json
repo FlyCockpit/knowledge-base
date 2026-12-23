@@ -4771,23 +4771,6 @@
           }
         },
         {
-          "label": "progress-missing",
-          "value": {
-            "activeGenerationId": "abcdefghijklmnopqrstuvwx",
-            "activeState": "BUILDING",
-            "desiredEpoch": "1",
-            "desiredGenerationId": "abcdefghijklmnopqrstuvwx",
-            "desiredState": "BUILDING",
-            "dimensions": 1024,
-            "errorCode": null,
-            "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-            "freshness": "building",
-            "headSha": "0000000000000000000000000000000000000000",
-            "indexedCommitSha": null,
-            "rebuildPending": null
-          }
-        },
-        {
           "label": "progress-unknown-phase",
           "value": {
             "activeGenerationId": "abcdefghijklmnopqrstuvwx",

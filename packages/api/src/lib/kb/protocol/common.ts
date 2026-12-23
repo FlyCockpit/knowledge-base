@@ -395,7 +395,7 @@ export const indexStatusSchema = closed({
   freshness: freshnessSchema,
   errorCode: z.string().nullable(),
   /** Progress of the live build, while one is running; null otherwise. */
-  progress: indexProgressSchema.nullable(),
+  progress: indexProgressSchema.nullable().optional(),
   /** Why the desired generation failed, when the store recorded it; local stores only today. */
   errorMessage: unicodeBoundedString({ max: 1024 }).optional(),
   /**

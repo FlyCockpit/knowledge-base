@@ -33,6 +33,32 @@ export function isInProgressBuild(generationState: string, jobState: string): bo
 }
 
 /**
+ * Whether a generation's build attempt is actively running under an unexpired,
+ * uncancelled worker lease — the stricter predicate required to project live
+ * build progress (unlike `isInProgressBuild`, which also covers queued/retry work).
+ */
+export function isLiveBuildAttempt(input: {
+  generationState: string | null;
+  generationAttempt: number | null;
+  jobState: string | null;
+  jobAttemptEpoch: number | null;
+  jobCancelledAt: Date | null;
+  jobLeaseUntil: Date | null;
+  now: Date;
+}): boolean {
+  return (
+    input.generationState === "BUILDING" &&
+    input.jobState === "RUNNING" &&
+    input.generationAttempt !== null &&
+    input.jobAttemptEpoch !== null &&
+    input.generationAttempt === input.jobAttemptEpoch &&
+    input.jobCancelledAt === null &&
+    input.jobLeaseUntil !== null &&
+    input.jobLeaseUntil.getTime() > input.now.getTime()
+  );
+}
+
+/**
  * Settles an unfinished generation whose durable job is terminal, or is being
  * made terminal in this same transaction: it becomes FAILED (a cancelled job's
  * as `INDEX_BUILD_CANCELLED`, otherwise `errorCode`) and its disk
