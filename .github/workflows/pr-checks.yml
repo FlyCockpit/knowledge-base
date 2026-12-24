@@ -510,6 +510,9 @@ jobs:
           key: workspace-${{ github.sha }}
           fail-on-cache-miss: true
 
+      - name: Mark workspace as safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Fetch the base branch
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
