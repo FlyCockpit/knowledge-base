@@ -96,6 +96,10 @@ overrides:
   # icon-generator consumers — the app's own sharp comes from the catalog.
   "@vite-pwa/assets-generator>sharp": ^0.35.5
   "sharp-ico>sharp": ^0.35.5 # GHSA-g89c-p67h-r497 (libheif) — vite-pwa icon generator chain
+  # CVE-2026-139877 / GHSA-f763-mv98-7rv9, fixed in 3.25.0. Reached optionally
+  # via prisma and better-auth (`mysql2: ^3.0.0`); the app is Postgres-only, so
+  # this only clears the copies baked into the images that scanners flag.
+  mysql2: 3.25.0
 blockExoticSubdeps: true
 dangerouslyAllowAllBuilds: false
 savePrefix: ""
