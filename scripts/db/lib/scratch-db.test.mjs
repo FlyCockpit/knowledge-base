@@ -37,12 +37,25 @@ function fakeClient(host, databases = { knowledge_base: LOCAL_DB_MARK }) {
 }
 
 test("local removal refuses a connection the driver routed off localhost", async () => {
-  const client = fakeClient("remote.example.test");
-  await assert.rejects(
-    removeDatabase(client, "knowledge_base", { kind: "local", expected: "knowledge_base" }),
-    /not to localhost/,
-  );
-  assert.equal(client.queries.length, 0);
+  const prevHost = process.env.TEST_DB_HOST;
+  const prevPort = process.env.TEST_DB_PORT;
+  process.env.TEST_DB_HOST = "postgres";
+  process.env.TEST_DB_PORT = "5432";
+  try {
+    for (const host of ["remote.example.test", "postgres", "203.0.113.10", "db.example.com"]) {
+      const client = fakeClient(host);
+      await assert.rejects(
+        removeDatabase(client, "knowledge_base", { kind: "local", expected: "knowledge_base" }),
+        /not to localhost/,
+      );
+      assert.equal(client.queries.length, 0);
+    }
+  } finally {
+    if (prevHost === undefined) delete process.env.TEST_DB_HOST;
+    else process.env.TEST_DB_HOST = prevHost;
+    if (prevPort === undefined) delete process.env.TEST_DB_PORT;
+    else process.env.TEST_DB_PORT = prevPort;
+  }
 });
 
 test("local removal drops only the exact expected name on localhost", async () => {

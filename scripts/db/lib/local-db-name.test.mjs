@@ -62,3 +62,31 @@ test("helpers", () => {
   });
   assert.equal(isLocalHost("host.docker.internal"), false);
 });
+
+test("isLocalHost strictly allows only localhost, 127.0.0.1 and ::1 regardless of env vars", () => {
+  const prevHost = process.env.TEST_DB_HOST;
+  const prevPort = process.env.TEST_DB_PORT;
+  process.env.TEST_DB_HOST = "postgres";
+  process.env.TEST_DB_PORT = "5433";
+  try {
+    for (const host of ["localhost", "127.0.0.1", "::1"]) {
+      assert.equal(isLocalHost(host), true, host);
+    }
+    for (const host of [
+      "postgres",
+      "host.docker.internal",
+      "203.0.113.10",
+      "10.1.2.3",
+      "db.example.com",
+      "prod.rds.amazonaws.com",
+      "",
+    ]) {
+      assert.equal(isLocalHost(host), false, host);
+    }
+  } finally {
+    if (prevHost === undefined) delete process.env.TEST_DB_HOST;
+    else process.env.TEST_DB_HOST = prevHost;
+    if (prevPort === undefined) delete process.env.TEST_DB_PORT;
+    else process.env.TEST_DB_PORT = prevPort;
+  }
+});
