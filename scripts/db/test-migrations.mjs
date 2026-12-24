@@ -46,10 +46,12 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -60,7 +62,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { withDatabase } from "./lib/local-db-name.mjs";
+import { describeUrl, isLocalHost, withDatabase } from "./lib/local-db-name.mjs";
 import { readMigrationsFolder } from "./lib/migration-state.mjs";
 import { loadPg, ROOT } from "./lib/prisma.mjs";
 import { wrapTransactional } from "./lib/sql.mjs";
@@ -202,8 +204,211 @@ async function startPostgres(register) {
   throw new Error("disposable Postgres did not become ready");
 }
 
-function makeRepo() {
-  const repo = mkdtempSync(path.join(tmpdir(), "knowledge-base-migrations-e2e-"));
+export const FIXTURE_DIR_PREFIX = "knowledge-base-migrations-e2e-";
+const FIXTURE_HOST_RE = /^[a-zA-Z0-9.:_-]+$/;
+const FIXTURE_PORT_RE = /^\d+$/;
+
+const CONFLICTING_DB_ENV_KEYS = [
+  "DATABASE_URL",
+  "SHADOW_DATABASE_URL",
+  "CHECK_DATABASE_URL",
+  "DIRECT_URL",
+  "ASSERT_LOCAL_DB_ESCAPE",
+  "EXPECTED_DB",
+  "BACKUP_ENABLED",
+  "TEST_DB_HOST",
+  "TEST_DB_PORT",
+];
+
+function isSameOrInside(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Verify `repo` is an ephemeral non-symlink fixture directory strictly inside
+ * `tmpdir()` with `FIXTURE_DIR_PREFIX` and strictly disjoint from `ROOT`.
+ */
+function assertFixtureRepo(repo) {
+  if (typeof repo !== "string" || repo === "") {
+    throw new Error("refusing to patch invalid fixture repository path");
+  }
+  if (repo.split(/[\\/]/).includes("..")) {
+    throw new Error(`refusing to patch fixture path with parent traversal: ${repo}`);
+  }
+  const repoStat = lstatSync(repo);
+  if (repoStat.isSymbolicLink() || !repoStat.isDirectory()) {
+    throw new Error(`refusing to patch non-directory or symlinked fixture repo: ${repo}`);
+  }
+  const repoReal = realpathSync(repo);
+  const rootReal = realpathSync(ROOT);
+  const tmpReal = realpathSync(tmpdir());
+  if (isSameOrInside(rootReal, repoReal) || isSameOrInside(repoReal, rootReal)) {
+    throw new Error("refusing to patch the real repository checkout");
+  }
+  if (!isSameOrInside(tmpReal, repoReal) || repoReal === tmpReal) {
+    throw new Error(`refusing to patch fixture outside tmpdir: ${repoReal}`);
+  }
+  if (!path.basename(repoReal).startsWith(FIXTURE_DIR_PREFIX)) {
+    throw new Error(`refusing to patch non-fixture directory: ${repoReal}`);
+  }
+  return repoReal;
+}
+
+/**
+ * Verify every path component under `repoReal` is a non-symlink directory and
+ * the final target is a non-symlink regular file whose canonical realpath is
+ * strictly contained within `repoReal`.
+ */
+function resolveFixtureFile(repoReal, relPath) {
+  const parts = relPath.split("/");
+  let current = repoReal;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part || part === "." || part === "..") {
+      throw new Error(`refusing to patch unsafe fixture relative path: ${relPath}`);
+    }
+    current = path.join(current, part);
+    const stat = lstatSync(current);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`refusing to patch symlinked fixture path: ${current}`);
+    }
+    if (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) {
+      throw new Error(`refusing to patch unexpected fixture entry: ${current}`);
+    }
+  }
+  const fileReal = realpathSync(current);
+  if (!fileReal.startsWith(`${repoReal}${path.sep}`)) {
+    throw new Error(`refusing to patch path outside fixture repo: ${current}`);
+  }
+  return fileReal;
+}
+
+/**
+ * Patch ONLY an ephemeral temp fixture repo's copies of the local-database
+ * guards so `--server-url` against a disposable non-localhost container host
+ * (e.g. CI's `postgres:5432`) can run db:worktree / db:migrate / db:reset:local
+ * inside the fixture while committed production guards stay strictly
+ * localhost-only with zero env-var overrides.
+ *
+ * Localhost URLs leave host allowlists untouched. Query-parameter redirect
+ * rejection (`?host=`, `?hostaddr=`, `?port=`, `?dbname=`) and database-name
+ * checks remain intact in every mode.
+ *
+ * @param {string} repo absolute path to the ephemeral temp fixture repo
+ * @param {string} serverUrl disposable Postgres server URL
+ */
+export function patchFixtureServer(repo, serverUrl) {
+  const repoReal = assertFixtureRepo(repo);
+  const { host, port } = describeUrl(serverUrl);
+  if (!FIXTURE_HOST_RE.test(host)) {
+    throw new Error(`refusing to patch fixture guard with unexpected server host: ${host}`);
+  }
+  if (!FIXTURE_PORT_RE.test(port)) {
+    throw new Error(`refusing to patch fixture guard with unexpected server port: ${port}`);
+  }
+  // Pre-validate every target file (and all intermediate path components) for
+  // symlinks and canonical containment BEFORE writing anything.
+  const guardPath = resolveFixtureFile(repoReal, "scripts/assert-local-database.sh");
+  const localNamesPath = resolveFixtureFile(repoReal, "scripts/db/lib/local-db-name.mjs");
+  const scratchDbPath = resolveFixtureFile(repoReal, "scripts/db/lib/scratch-db.mjs");
+
+  if (port !== "5432") {
+    const guardSource = readFileSync(guardPath, "utf8");
+    const updatedPort = guardSource.replace(
+      `EXPECTED_PORT="\${EXPECTED_PORT:-5432}"`,
+      `EXPECTED_PORT="\${EXPECTED_PORT:-${port}}"`,
+    );
+    assert.notEqual(updatedPort, guardSource, "fixture assert-local-database.sh port rewrite");
+    writeFileSync(guardPath, updatedPort);
+  }
+  if (isLocalHost(host)) return { host, port, patched: false };
+
+  const guardSource = readFileSync(guardPath, "utf8");
+  const updatedGuard = guardSource.replace(
+    'ALLOWED_HOSTS="localhost 127.0.0.1 ::1"',
+    `ALLOWED_HOSTS="localhost 127.0.0.1 ::1 ${host}"`,
+  );
+  assert.notEqual(updatedGuard, guardSource, "fixture assert-local-database.sh host rewrite");
+  writeFileSync(guardPath, updatedGuard);
+
+  const localNamesSource = readFileSync(localNamesPath, "utf8");
+  const updatedLocalNames = localNamesSource.replace(
+    'export const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];',
+    `export const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1", ${JSON.stringify(host)}];`,
+  );
+  assert.notEqual(
+    updatedLocalNames,
+    localNamesSource,
+    "fixture local-db-name.mjs LOCAL_HOSTS rewrite",
+  );
+  writeFileSync(localNamesPath, updatedLocalNames);
+
+  const scratchDbSource = readFileSync(scratchDbPath, "utf8");
+  const updatedScratchDb = scratchDbSource.replace(
+    'const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);',
+    `const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", ${JSON.stringify(host)}]);`,
+  );
+  assert.notEqual(updatedScratchDb, scratchDbSource, "fixture scratch-db.mjs LOCAL_HOSTS rewrite");
+  writeFileSync(scratchDbPath, updatedScratchDb);
+
+  return { host, port, patched: true };
+}
+
+/**
+ * Delete caller DB targets, guard escapes, stale TEST_DB_* vars, and ALL PG*
+ * libpq variables from `env` in-place so shell state cannot leak into fixture
+ * clients or child processes.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function stripConflictingDbEnv(env) {
+  for (const name of [
+    ...CONFLICTING_DB_ENV_KEYS,
+    ...Object.keys(env).filter(
+      (key) =>
+        key.startsWith("ALLOW_NONLOCAL_DB_") ||
+        key.startsWith("TEST_DB_") ||
+        key.startsWith("BACKUP_") ||
+        key.startsWith("PG"),
+    ),
+  ]) {
+    delete env[name];
+  }
+  return env;
+}
+
+/**
+ * Build the sanitized child-process environment for running db:* commands
+ * inside the ephemeral fixture repo.
+ *
+ * @param {{ port: string }} server
+ * @param {NodeJS.ProcessEnv} [baseEnv]
+ */
+export function fixtureEnv(server, baseEnv = process.env) {
+  const env = stripConflictingDbEnv({ ...baseEnv });
+  env.EXPECTED_PORT = server.port;
+  env.CHECKPOINT_DISABLE = "1";
+  return env;
+}
+
+/**
+ * Build the sanitized environment for runtime Prisma invocations inside the
+ * fixture, merging explicit per-call `optsEnv` on top of `fixtureEnv`.
+ *
+ * @param {{ port: string }} server
+ * @param {NodeJS.ProcessEnv} [optsEnv]
+ * @param {NodeJS.ProcessEnv} [baseEnv]
+ */
+export function runtimePrismaEnv(server, optsEnv = {}, baseEnv = process.env) {
+  return {
+    ...fixtureEnv(server, baseEnv),
+    ...optsEnv,
+  };
+}
+
+function makeRepo(serverUrl) {
+  const repo = mkdtempSync(path.join(tmpdir(), FIXTURE_DIR_PREFIX));
   for (const rel of [
     "scripts/db",
     "scripts/lib/bounded-child.mjs",
@@ -278,6 +483,7 @@ INSERT INTO project (id,"updatedAt","ownerId",name,notes) VALUES ('fx_project_1'
       JSON.stringify(guard),
     ),
   );
+  if (serverUrl) patchFixtureServer(repo, serverUrl);
   writeFileSync(
     path.join(repo, ".gitignore"),
     "node_modules\n.env\npackages/db/prisma/generated\n",
@@ -313,6 +519,7 @@ async function main() {
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   try {
+    stripConflictingDbEnv(process.env);
     const server =
       serverIndex >= 0
         ? {
@@ -334,7 +541,8 @@ async function main() {
 
 /** @param {{ url: string, port: string, container: string | null }} server */
 async function runSteps(server) {
-  const { repo, git } = makeRepo();
+  stripConflictingDbEnv(process.env);
+  const { repo, git } = makeRepo(server.url);
   const migrations = path.join(repo, "packages/db/prisma/migrations");
   const schemaFile = path.join(repo, "packages/db/prisma/schema/projects.prisma");
   const runSuffix = randomBytes(6).toString("hex");
@@ -355,22 +563,7 @@ async function runSteps(server) {
   );
   assert.notEqual(renamed, namesSource, "fixture DEFAULT_MAIN_DB rewrite");
   writeFileSync(fixtureNames, renamed);
-  const env = {
-    ...process.env,
-    EXPECTED_PORT: server.port,
-    CHECKPOINT_DISABLE: "1",
-  };
-  // Never inherit the checkout's target or guard escapes into this fixture.
-  for (const name of [
-    "DATABASE_URL",
-    "SHADOW_DATABASE_URL",
-    "CHECK_DATABASE_URL",
-    "ASSERT_LOCAL_DB_ESCAPE",
-    "EXPECTED_DB",
-    "BACKUP_ENABLED",
-    ...Object.keys(env).filter((key) => key.startsWith("ALLOW_NONLOCAL_DB_")),
-  ])
-    delete env[name];
+  const env = fixtureEnv(server);
   const localUrl = withDatabase(server.url, localName);
   const node = (script, scriptArgs = [], extraEnv = {}) =>
     sh(process.execPath, [path.join(repo, "scripts/db", script), ...scriptArgs], {
@@ -404,12 +597,15 @@ async function runSteps(server) {
         backupHook: fixtureHook,
         runPrisma: async (args, opts) => {
           await options.beforePrisma?.(args);
-          const result = await fixturePrisma(args, opts);
+          const result = await fixturePrisma(args, {
+            ...opts,
+            env: runtimePrismaEnv(server, opts?.env),
+          });
           await options.afterPrisma?.(args, result);
           return result;
         },
         ...options,
-        env: { DATABASE_URL: dbUrl, ...(options.env ?? {}) },
+        env: { ...fixtureEnv(server), DATABASE_URL: dbUrl, ...(options.env ?? {}) },
       });
       return { code, out: lines.join("\n") };
     } finally {
@@ -963,7 +1159,7 @@ async function runSteps(server) {
             pollMs: 200,
             waitTimeoutMs: 60_000,
             backupHook: hook,
-            env: { DATABASE_URL: db, PATH: process.env.PATH, BACKUP_ENABLED: "true" },
+            env: { ...fixtureEnv(server), DATABASE_URL: db, BACKUP_ENABLED: "true" },
           });
         codes = await Promise.all([leader(), leader()]);
       } finally {
