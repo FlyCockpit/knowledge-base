@@ -174,6 +174,10 @@ if [[ "$CMD" == "--self-test" ]]; then
   self_test_guard db:migrate+shadow "postgresql://127.0.0.1:5432/$here" 0 "shadow derivation accepted"
   self_test_guard db:seed "postgresql://db.example.com:5432/$here" 1 "remote host rejected"
   self_test_guard db:seed "postgresql://host.docker.internal:5432/$here" 1 "host.docker.internal rejected"
+  self_test_guard db:worktree+shadow "postgresql://postgres@postgres:5432/$here" 1 "container host postgres rejected even with TEST_DB_HOST" TEST_DB_HOST=postgres
+  self_test_guard db:migrate+shadow "postgresql://postgres@postgres:5433/$here" 1 "container host postgres rejected even with TEST_DB_HOST and TEST_DB_PORT" TEST_DB_HOST=postgres TEST_DB_PORT=5433
+  self_test_guard db:migrate:apply "postgresql://postgres@203.0.113.10:5432/$here" 1 "public IP rejected even with TEST_DB_HOST" TEST_DB_HOST=203.0.113.10
+  self_test_guard db:reset:local "postgresql://postgres@db.example.com:5432/$here" 1 "managed hostname rejected even with TEST_DB_HOST" TEST_DB_HOST=db.example.com
   self_test_guard db:seed "postgresql://localhost:5432/prod" 1 "unexpected database name rejected"
   self_test_guard db:seed "postgresql://localhost:5432/${here}_shadow" 1 "shadow name rejected as the main DB"
   self_test_guard db:seed "postgresql://localhost:5432/knowledge_base_wt_0000000000" 1 "another worktree's name rejected"
