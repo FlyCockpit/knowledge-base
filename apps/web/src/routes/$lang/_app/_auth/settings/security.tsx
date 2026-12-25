@@ -370,7 +370,7 @@ function Disable2FASection() {
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   // Wrong password / rate limit are said under the field and clear on the next
-  // edit (docs/ui.md § Server errors on a field); anything else is a toast.
+  // edit; anything else is a toast — see docs/ui.md § Server errors on a field
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const { t } = useTranslation(["settings", "auth", "common"]);
