@@ -971,7 +971,7 @@ export function readHybridTask(
       input.pathPrefix !== null ||
       input.documentId !== null
         ? 0
-        : input.guideReserved;
+        : (input.guideReserved ?? 0);
     const vector = input.vector
       ? vectorArm(
           db,
@@ -1002,7 +1002,7 @@ export function readHybridTask(
     // tags, timestamp, structured rows) prevents an excluded document from ever being injected.
     let exactChunks: Array<{ path: string; chunkIndex: number }> = [];
     let exactHitId: number | null = null;
-    if (input.exactPath !== null && !eligibility.filtered) {
+    if (input.exactPath != null && !eligibility.filtered) {
       const normalized = input.exactPath.replaceAll("\\", "/");
       const hit = db
         .prepare(
