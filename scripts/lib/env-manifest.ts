@@ -1260,6 +1260,18 @@ export const ENV_VARS: EnvVar[] = [
     source: "manual",
     example: "http://localhost:3000",
   },
+  {
+    key: "VITE_DEVTOOLS",
+    group: "web",
+    file: "web",
+    source: "manual",
+    example: "1",
+    comment: [
+      "Opt in to the TanStack devtools panels (router + query) in dev. Devtools",
+      "stay off by default — a shared dev server (VITE_DEV_HOST=true) renders",
+      "for everyone, so panels mount only when explicitly asked for.",
+    ],
+  },
 ];
 
 // ---------------------------------------------------------------------------

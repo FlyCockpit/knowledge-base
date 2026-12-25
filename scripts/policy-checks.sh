@@ -161,6 +161,13 @@ filter_destructive_audited() {
 # Hash and line comments consume the entire line. Block comments deliberately
 # do not get this shortcut: `/* note */ db.$executeRawUnsafe(...)` has live
 # code after the comment and must remain visible to the scanner.
+#
+# BSD awk (stock macOS) rejects a negated character class containing '/'
+# (`[^/]` is treated as an unterminated bracket expression), so the leading
+# block-comment-star rule below matches the star first and then tests the next
+# character explicitly instead of using `\*[^/]`. The semantics are identical:
+# a continuation line of a block comment is dropped, while `*/` — the comment
+# closer that can precede live code on the same line — is kept visible.
 filter_destructive_comments() {
   local hits="$1"
   [[ -z "$hits" ]] && return 0
@@ -171,7 +178,11 @@ filter_destructive_comments() {
       if (text ~ /^[[:space:]]*(#|\/\/)/) next
       if ($1 ~ /\.sql$/ && text ~ /^[[:space:]]*--/) next
       if (text ~ /^[[:space:]]*--[[:space:]]/) next
-      if (text ~ /^[[:space:]]*\*[^/]/) next
+      if (text ~ /^[[:space:]]*\*/) {
+        after_star = text
+        sub(/^[[:space:]]*\*/, "", after_star)
+        if (after_star !~ /^\//) next
+      }
       if (text ~ /^[[:space:]]*\/\*[^*]/) {
         if (text !~ /\*\//) next
         remainder = text
@@ -235,7 +246,9 @@ filter_reviewed_destructive_occurrences() {
   # a handful of reviewed lines — so linear lookups are effectively free.
   local -a expected_keys=() expected_counts=() seen_counts=()
   local spec path digest count key hit rest lineno text actual i manifest_len found
-  for spec in "${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]}"; do
+  # `${arr[@]+"${arr[@]}"}` keeps bash 3.2's `set -u` from aborting on an
+  # empty array (stock macOS bash treats an empty expansion as unset).
+  for spec in ${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]+"${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]}"}; do
     IFS='|' read -r path digest count <<<"$spec"
     expected_keys+=("$path|$digest")
     expected_counts+=("$count")
@@ -283,7 +296,7 @@ filter_reviewed_destructive_occurrences() {
 is_reviewed_destructive_line() {
   local path="$1" text="$2" spec manifest_path digest count
   digest="$(printf '%s' "$text" | line_sha256)" || return 1
-  for spec in "${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]}"; do
+  for spec in ${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]+"${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]}"}; do
     IFS='|' read -r manifest_path _ count <<<"$spec"
     if [[ "$path" == "$manifest_path" && "$spec" == "$path|$digest|$count" ]]; then
       return 0
@@ -436,7 +449,9 @@ collect_destructive_targets() {
     candidates+=("$path")
   done <"$candidates_file"
   rm -r "$candidates_file"
-  for path in "${candidates[@]}"; do
+  # Empty-array guard: bash 3.2 + `set -u` aborts on "${candidates[@]}" when
+  # git offers no candidates at all.
+  for path in ${candidates[@]+"${candidates[@]}"}; do
     # Tracked paths deleted in the working tree are no longer executable inputs.
     [[ -e "$path" ]] || continue
     is_destructive_candidate "$path" || {
@@ -742,6 +757,9 @@ if [[ "${1:-}" == "--self-test" ]]; then
     >"$structural_path"
   structural_hits="$(node scripts/check-destructive-operations.mjs --scan "$structural_path")"
   structural_manifest=("${REVIEWED_DESTRUCTIVE_OCCURRENCES[@]}")
+  # Copy-then-clear: `${#arr[@]}` on an empty array is fine, but expanding it
+  # (the filters below call filter_reviewed_destructive_occurrences) aborts
+  # under bash 3.2 + `set -u` unless the expansion is guarded at the call site.
   REVIEWED_DESTRUCTIVE_OCCURRENCES=() # No reviewed operation exists in this disposable fixture.
   structural_kept="$(filter_destructive_audited "$(filter_reviewed_destructive_occurrences "$(filter_destructive_comments "$structural_hits")")")"
   expected_structural_hits="$(printf '%s\n' \
@@ -867,7 +885,8 @@ if [[ "${1:-}" == "--self-test" ]]; then
   printf '%s\n' 'const = ;' >"$rejected_header_dir/malformed.mjs"
   collect_destructive_targets
   inventory_found=0 unclassified_found=0 root_found=0
-  for candidate in "${DESTRUCTIVE_COLLECTED[@]}"; do
+  # Empty-array guard for bash 3.2 + `set -u`.
+  for candidate in ${DESTRUCTIVE_COLLECTED[@]+"${DESTRUCTIVE_COLLECTED[@]}"}; do
     [[ "$candidate" == "$inventory_path" ]] && inventory_found=1
     [[ "$candidate" == "$unclassified_path" ]] && unclassified_found=1
     [[ "$candidate" == "$root_path" ]] && root_found=1
@@ -1165,6 +1184,22 @@ if [[ "${1:-}" == "--self-test" ]]; then
     echo "self-test FAILED: block-comment prefix hid live same-line SQL" >&2
     exit 1
   fi
+  # BSD awk compatibility for the block-comment-star rule: a leading star line
+  # is dropped, but code after the `*/` closer stays live. The fixture text is
+  # assembled so this checker source never contains the literal operation.
+  comment_star_drop="drop"" database note_star_fixture"
+  comment_star_hit="probe.ts:2: * $comment_star_drop"
+  if [[ -n "$(filter_destructive_comments "$comment_star_hit")" ]]; then
+    echo "self-test FAILED: leading block-comment star was not dropped" >&2
+    exit 1
+  fi
+  star_slash_hit="probe.ts:3: */ psql -c \"$same_line_drop\""
+  if [[ -z "$(filter_destructive_comments "$star_slash_hit")" ]]; then
+    echo "self-test FAILED: code after a block-comment closer was dropped" >&2
+    exit 1
+  fi
+  echo "ok: block-comment star lines drop; code after a block-comment closer stays live"
+
   tailwind_only='className="font-medium truncate"'
   tailwind_plus_sql="$tailwind_only; $same_line_drop"
   if printf '%s\n' "$tailwind_only" | grep -qE "$DESTRUCTIVE_RE"; then
@@ -1463,7 +1498,9 @@ report "Use useAuthSession() instead of consuming a client useSession() hook dir
 # and vendor output remain excluded by GREP_EXCLUDES above; only source,
 # executable, and CI/config extensions enter this scanner.
 collect_destructive_targets || exit 1
-destructive_targets=("${DESTRUCTIVE_COLLECTED[@]}")
+# Empty-array guard for bash 3.2 + `set -u`; the zero-candidate check below
+# still fails closed after the (empty) copy.
+destructive_targets=(${DESTRUCTIVE_COLLECTED[@]+"${DESTRUCTIVE_COLLECTED[@]}"})
 if ((${#destructive_targets[@]} == 0)); then
   echo "POLICY CHECKS FAIL CLOSED: destructive scan found no source/config candidates." >&2
   exit 1

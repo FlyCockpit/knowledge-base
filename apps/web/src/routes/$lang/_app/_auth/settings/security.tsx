@@ -6,8 +6,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@knowledge-base/ui/components/card";
-import { Input } from "@knowledge-base/ui/components/input";
-import { Label } from "@knowledge-base/ui/components/label";
 import { toast } from "@knowledge-base/ui/components/sileo";
 import { Skeleton } from "@knowledge-base/ui/components/skeleton";
 import { TextField } from "@knowledge-base/ui/components/text-field";
@@ -19,9 +17,10 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import z from "zod";
 
-import { OneTimeCodeField } from "@/components/auth/plain-field";
+import { OneTimeCodeField, PlainField } from "@/components/auth/plain-field";
 import { TwoFactorPasswordConfirm } from "@/components/auth/two-factor-password-confirm";
 import { TwoFactorSetupDetails } from "@/components/two-factor-setup-details";
+import { createDisableTwoFactorRunner } from "@/hooks/use-disable-two-factor";
 import { useTwoFactorEnrollment } from "@/hooks/use-two-factor-enrollment";
 import { authClient } from "@/lib/auth-client";
 import { setServerFieldError } from "@/lib/form-server-error";
@@ -370,27 +369,35 @@ function Disable2FASection() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  // Wrong password / rate limit are said under the field and clear on the next
+  // edit; anything else is a toast — see docs/ui.md § Server errors on a field
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const { t } = useTranslation(["settings", "auth", "common"]);
+  // The request lifecycle lives in `createDisableTwoFactorRunner` (unit-tested
+  // in -security.test.tsx); this keeps only the React state it drives.
+  const runner = useRef(
+    createDisableTwoFactorRunner({
+      disable: (input) => authClient.twoFactor.disable(input),
+      setLoading: setIsLoading,
+      fieldError: setPasswordError,
+      toastError: toast.error,
+      toastSuccess: toast.success,
+      logError: (tag, error) => console.error(tag, error),
+      reload: () => window.location.reload(),
+      focusPassword: () => {
+        passwordInput.current?.focus();
+        passwordInput.current?.select();
+      },
+    }),
+  ).current;
 
-  const handleDisable = async () => {
-    setIsLoading(true);
-    try {
-      const result = await authClient.twoFactor.disable({
-        password,
-      });
-      if (result.error) {
-        console.error("[settings.security.twoFactor.disable]", result.error);
-        toast.error(t("settings:security.couldNotDisable"));
-        return;
-      }
-      toast.success(t("settings:security.disabledSuccess"));
-      window.location.reload();
-    } catch (err) {
-      console.error("[settings.security.twoFactor.disable]", err);
-      toast.error(t("settings:security.couldNotDisable"));
-    } finally {
-      setIsLoading(false);
-    }
+  const handleDisable = () => {
+    void runner.submit(password, {
+      couldNotDisable: t("settings:security.couldNotDisable"),
+      mismatch: t("settings:security.currentPasswordMismatch"),
+      disabledSuccess: t("settings:security.disabledSuccess"),
+    });
   };
 
   if (!showConfirm) {
@@ -404,19 +411,22 @@ function Disable2FASection() {
   return (
     <div className="space-y-4 max-w-sm">
       <p className="text-sm text-muted-foreground">{t("settings:security.disablePrompt")}</p>
-      <div className="space-y-2">
-        <Label htmlFor="disable-password">{t("auth:fields.password")}</Label>
-        <Input
-          id="disable-password"
-          type="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") handleDisable();
-          }}
-        />
-      </div>
+      <PlainField
+        id="disable-password"
+        label={t("auth:fields.password")}
+        type="password"
+        autoComplete="current-password"
+        value={password}
+        error={passwordError}
+        inputRef={passwordInput}
+        onChange={(e) => {
+          setPassword(e.target.value);
+          if (passwordError) setPasswordError(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") handleDisable();
+        }}
+      />
       <div className="flex gap-2">
         <Button
           className="min-h-[44px]"
@@ -426,7 +436,14 @@ function Disable2FASection() {
         >
           {isLoading ? t("settings:security.disabling") : t("settings:security.disable")}
         </Button>
-        <Button className="min-h-[44px]" variant="ghost" onClick={() => setShowConfirm(false)}>
+        <Button
+          className="min-h-[44px]"
+          variant="ghost"
+          onClick={() => {
+            setPasswordError(null);
+            setShowConfirm(false);
+          }}
+        >
           {t("common:actions.cancel")}
         </Button>
       </div>

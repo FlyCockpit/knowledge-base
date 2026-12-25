@@ -2,7 +2,10 @@ vi.mock("@knowledge-base/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } })
 
 import type { Session } from "@knowledge-base/auth";
 import { getAdminMutationActor } from "@knowledge-base/auth/session-authority";
-import { getGrantedUserLocale } from "@knowledge-base/auth/user-creation-policy";
+import {
+  getGrantedUserLocale,
+  SIGNUP_DISABLED_MESSAGE,
+} from "@knowledge-base/auth/user-creation-policy";
 import { createRouterClient, ORPCError } from "@orpc/server";
 import type { MockInstance } from "vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -538,22 +541,63 @@ describe("usersRouter", () => {
     });
 
     it("translates a duplicate-email error into a CONFLICT", async () => {
-      authApi.api.createUser.mockRejectedValue(new Error("User already exists"));
+      // Better Auth 1.7.30's admin createUser throws APIError.from with the
+      // code at `body.code` (verified: admin/routes.mjs). The router matches
+      // that code structurally — packages/api has no better-auth dependency.
+      authApi.api.createUser.mockRejectedValue(
+        Object.assign(new Error("User already exists. Use another email."), {
+          status: "BAD_REQUEST",
+          body: {
+            message: "User already exists. Use another email.",
+            code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL",
+          },
+        }),
+      );
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await expect(
         client.invite({ email: "dup@example.com", name: "Dup", locale: "en-US" }),
       ).rejects.toSatisfy((e: ORPCError) => {
         expect(e.code).toBe("CONFLICT");
+        expect(e.message).toMatch(/already exists/i);
         return true;
       });
       expect(sendEmailMock).not.toHaveBeenCalled();
     });
 
-    it("surfaces a clear error if auth configuration blocks account creation", async () => {
+    it("translates a duplicate-email error carried at the error's own code into a CONFLICT", async () => {
+      // The structural check also accepts the code at the error's top level
+      // (the spot Prisma/driver codes live), so a wrapping layer that
+      // flattens the APIError body is still classified.
       authApi.api.createUser.mockRejectedValue(
-        new Error("Sign-up is currently disabled. Contact an admin if you need access."),
+        Object.assign(new Error("User already exists. Use another email."), {
+          code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL",
+        }),
       );
+
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(
+        client.invite({ email: "dup@example.com", name: "Dup", locale: "en-US" }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("does not classify a duplicate by message wording alone", async () => {
+      // The old regex matched this text; with code-based matching an unknown
+      // rejection is an internal error, never a guessed CONFLICT.
+      authApi.api.createUser.mockRejectedValue(new Error("User already exists"));
+
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(
+        client.invite({ email: "dup@example.com", name: "Dup", locale: "en-US" }),
+      ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("surfaces a clear error if auth configuration blocks account creation", async () => {
+      // The database hook throws the plain shared constant verbatim
+      // (bootstrap.ts: `throw new Error(decision.message)`).
+      authApi.api.createUser.mockRejectedValue(new Error(SIGNUP_DISABLED_MESSAGE));
 
       const client = createRouterClient(usersRouter, { context: buildContext() });
       await expect(
@@ -563,6 +607,20 @@ describe("usersRouter", () => {
         expect(e.message).toMatch(/account creation is disabled/i);
         return true;
       });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("does not classify a near-miss signup-disabled message", async () => {
+      // Strict equality with the shared constant — similar wording from any
+      // other source is an internal error, not the configuration copy.
+      authApi.api.createUser.mockRejectedValue(
+        new Error(`${SIGNUP_DISABLED_MESSAGE} (check the deployment)`),
+      );
+
+      const client = createRouterClient(usersRouter, { context: buildContext() });
+      await expect(
+        client.invite({ email: "new@example.com", name: "New User", locale: "en-US" }),
+      ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
       expect(sendEmailMock).not.toHaveBeenCalled();
     });
   });
@@ -781,16 +839,58 @@ describe("usersRouter", () => {
     });
 
     it.each(["remove", "removeForce"] as const)(
-      "%s leaves other deletion conflicts unclassified",
+      "%s maps a Prisma foreign-key violation (P2003) to the authored-content CONFLICT",
       async (procedure) => {
+        db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+        const { mapAccountDeletionError } = await import("../lib/kb/account-removal");
+        vi.mocked(mapAccountDeletionError).mockReturnValue(null);
+        vi.mocked(removeUserAccount).mockRejectedValue(
+          Object.assign(new Error("Foreign key constraint failed on the field: `authorId`"), {
+            code: "P2003",
+          }),
+        );
+        const client = createRouterClient(usersRouter, { context: buildContext() });
+        await expect(client[procedure]({ userId: "other-user-id" })).rejects.toMatchObject({
+          code: "CONFLICT",
+          data: undefined,
+        });
+      },
+    );
+
+    it.each(["remove", "removeForce"] as const)(
+      "%s maps a PostgreSQL foreign-key violation (23503) to the authored-content CONFLICT",
+      async (procedure) => {
+        db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
+        const { mapAccountDeletionError } = await import("../lib/kb/account-removal");
+        vi.mocked(mapAccountDeletionError).mockReturnValue(null);
+        vi.mocked(removeUserAccount).mockRejectedValue(
+          Object.assign(
+            new Error('insert or update on table "document" violates foreign key constraint'),
+            {
+              code: "23503",
+            },
+          ),
+        );
+        const client = createRouterClient(usersRouter, { context: buildContext() });
+        await expect(client[procedure]({ userId: "other-user-id" })).rejects.toMatchObject({
+          code: "CONFLICT",
+          data: undefined,
+        });
+      },
+    );
+
+    it.each(["remove", "removeForce"] as const)(
+      "%s leaves a message-only constraint failure unclassified",
+      async (procedure) => {
+        // The old regex classified this by wording; only the error's own code
+        // counts now, so an unknown rejection stays an internal error.
         db.user.findUnique.mockResolvedValue({ id: "other-user-id" });
         const { mapAccountDeletionError } = await import("../lib/kb/account-removal");
         vi.mocked(mapAccountDeletionError).mockReturnValue(null);
         vi.mocked(removeUserAccount).mockRejectedValue(new Error("foreign key constraint"));
         const client = createRouterClient(usersRouter, { context: buildContext() });
         await expect(client[procedure]({ userId: "other-user-id" })).rejects.toMatchObject({
-          code: "CONFLICT",
-          data: undefined,
+          code: "INTERNAL_SERVER_ERROR",
         });
       },
     );

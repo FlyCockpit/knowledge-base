@@ -4,12 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import {
   drainVerificationMail,
   MAX_DETACHED_VERIFICATION_MAILS,
-  sendVerificationMailAfterCommit,
+  queueAfterCommitDetached,
   VERIFICATION_MAIL_LOG_SITE,
   VERIFICATION_MAIL_SKIPPED_LOG_SITE,
 } from "./verification-mail";
 
 type FakeAdapter = Parameters<typeof runWithTransaction>[0];
+
+const RESET_EMAIL_LOG_SITE = "auth.reset-email";
 
 function fakeAdapter(events: string[]): FakeAdapter {
   const adapter = {
@@ -29,16 +31,10 @@ function fakeAdapter(events: string[]): FakeAdapter {
   return adapter as unknown as FakeAdapter;
 }
 
-describe("sendVerificationMailAfterCommit", () => {
-  it("awaits the send and surfaces its failure outside a transaction", async () => {
-    const send = vi.fn(async () => {
-      throw new Error("smtp down");
-    });
-    await expect(sendVerificationMailAfterCommit(send)).rejects.toThrow("smtp down");
-    expect(send).toHaveBeenCalledOnce();
-  });
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-  it("detaches outside a transaction when detach is requested and logs failures by class only", async () => {
+describe("queueAfterCommitDetached", () => {
+  it("starts the send detached outside a transaction and resolves while it hangs", async () => {
     let finish: () => void = () => {};
     const hanging = vi.fn(
       () =>
@@ -46,38 +42,42 @@ describe("sendVerificationMailAfterCommit", () => {
           finish = resolve;
         }),
     );
-    await sendVerificationMailAfterCommit(hanging, { detach: true });
+    await queueAfterCommitDetached(hanging);
     expect(hanging).toHaveBeenCalledOnce();
+    // The detached task is still running after the caller's await resolved.
     expect(await drainVerificationMail(20)).toBe(1);
     const drained = drainVerificationMail(5_000);
     finish();
     expect(await drained).toBe(0);
-
-    const log = captureLog();
-    try {
-      await sendVerificationMailAfterCommit(
-        async () => {
-          throw new Error("535 auth failed for detached-secret-user");
-        },
-        { detach: true },
-      );
-      await vi.waitFor(() =>
-        expect(log.records.some((r) => r.site === VERIFICATION_MAIL_LOG_SITE)).toBe(true),
-      );
-      expect(JSON.stringify(log.records)).not.toContain("detached-secret-user");
-    } finally {
-      log.restore();
-    }
   });
 
-  it("still waits for commit and drops on rollback when detach is requested inside a transaction", async () => {
+  it("drains verification and reset sends alike, whatever their log site", async () => {
+    const done: string[] = [];
+    const verification = queueAfterCommitDetached(async () => {
+      await tick();
+      done.push("verification");
+    });
+    const reset = queueAfterCommitDetached(
+      async () => {
+        await tick();
+        done.push("reset");
+      },
+      { logSite: RESET_EMAIL_LOG_SITE },
+    );
+    await verification;
+    await reset;
+    expect(await drainVerificationMail(5_000)).toBe(0);
+    expect(done.sort()).toEqual(["reset", "verification"]);
+  });
+
+  it("still waits for commit and drops the send on rollback inside a transaction", async () => {
     const events: string[] = [];
     const send = vi.fn(async () => {
       events.push("send");
     });
     await expect(
       runWithTransaction(fakeAdapter(events), async () => {
-        await sendVerificationMailAfterCommit(send, { detach: true });
+        await queueAfterCommitDetached(send);
         throw new Error("rollback");
       }),
     ).rejects.toThrow("rollback");
@@ -95,7 +95,7 @@ describe("sendVerificationMailAfterCommit", () => {
       });
     });
     await runWithTransaction(fakeAdapter(events), async () => {
-      await sendVerificationMailAfterCommit(send);
+      await queueAfterCommitDetached(send);
       events.push("insert done");
     });
     // The transaction returned although the send has not settled.
@@ -108,7 +108,7 @@ describe("sendVerificationMailAfterCommit", () => {
     const send = vi.fn(async () => {});
     await expect(
       runWithTransaction(fakeAdapter(events), async () => {
-        await sendVerificationMailAfterCommit(send);
+        await queueAfterCommitDetached(send);
         throw new Error("unique violation");
       }),
     ).rejects.toThrow("unique violation");
@@ -116,18 +116,36 @@ describe("sendVerificationMailAfterCommit", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("logs a failed detached send by class only", async () => {
+  it("never rejects: a failing send is logged by class only", async () => {
     const log = captureLog();
     try {
-      await runWithTransaction(fakeAdapter([]), async () => {
-        await sendVerificationMailAfterCommit(async () => {
-          throw new Error("535 auth failed for secret-user");
-        });
+      await queueAfterCommitDetached(async () => {
+        throw new Error("535 auth failed for secret-user");
       });
       await vi.waitFor(() =>
         expect(log.records.some((r) => r.site === VERIFICATION_MAIL_LOG_SITE)).toBe(true),
       );
       expect(JSON.stringify(log.records)).not.toContain("secret-user");
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("logs a reset-mail failure under the caller's log site, still class only", async () => {
+    const log = captureLog();
+    try {
+      await queueAfterCommitDetached(
+        async () => {
+          throw new Error("connect ETIMEDOUT for secret-recipient");
+        },
+        { logSite: RESET_EMAIL_LOG_SITE },
+      );
+      await vi.waitFor(() =>
+        expect(log.records.some((r) => r.site === RESET_EMAIL_LOG_SITE)).toBe(true),
+      );
+      expect(log.records.some((r) => r.site === VERIFICATION_MAIL_LOG_SITE)).toBe(false);
+      expect(JSON.stringify(log.records)).not.toContain("secret-recipient");
+      expect(JSON.stringify(log.records)).not.toContain("ETIMEDOUT");
     } finally {
       log.restore();
     }
@@ -142,10 +160,10 @@ describe("sendVerificationMailAfterCommit", () => {
     const log = captureLog();
     try {
       for (let i = 0; i < MAX_DETACHED_VERIFICATION_MAILS; i++) {
-        await runWithTransaction(fakeAdapter([]), () => sendVerificationMailAfterCommit(hanging));
+        await runWithTransaction(fakeAdapter([]), () => queueAfterCommitDetached(hanging));
       }
       const extra = vi.fn(async () => {});
-      await runWithTransaction(fakeAdapter([]), () => sendVerificationMailAfterCommit(extra));
+      await runWithTransaction(fakeAdapter([]), () => queueAfterCommitDetached(extra));
       expect(extra).not.toHaveBeenCalled();
       expect(log.records).toContainEqual(
         expect.objectContaining({ site: VERIFICATION_MAIL_SKIPPED_LOG_SITE, level: "warn" }),
@@ -157,7 +175,7 @@ describe("sendVerificationMailAfterCommit", () => {
       expect(await drained).toBe(0);
       // Capacity is back once they settle.
       const next = vi.fn(async () => {});
-      await runWithTransaction(fakeAdapter([]), () => sendVerificationMailAfterCommit(next));
+      await runWithTransaction(fakeAdapter([]), () => queueAfterCommitDetached(next));
       expect(next).toHaveBeenCalledOnce();
     } finally {
       log.restore();

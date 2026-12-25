@@ -180,19 +180,31 @@ describe("sign-up verification mail", () => {
       const record = log.records.find((r) => r.site === "auth.verification-email");
       expect(record).toMatchObject({ level: "error", errorClass: "Error" });
       expect(JSON.stringify(record)).not.toContain("ETIMEDOUT");
+
+      // The re-send endpoint is detached too, so it cannot report a failed
+      // send: it answers while the failure is logged and the mail is retried
+      // on the next sign-in.
+      const sentBeforeResend = mail.sent.length;
+      const neutral = await post("/send-verification-email", {
+        email: "new-smtp-down@example.test",
+      });
+      expect(neutral.status).toBe(200);
+      // One more class-only failure record: the re-send's own.
+      await settled(
+        () => log.records.filter((r) => r.site === "auth.verification-email").length >= 2,
+      );
+      expect(mail.sent).toHaveLength(sentBeforeResend);
+      expect(JSON.stringify(log.records)).not.toContain("new-smtp-down@example.test");
+      expect(JSON.stringify(log.records)).not.toContain("ETIMEDOUT");
     } finally {
       log.restore();
     }
-
-    // The re-send endpoint is not detached: it still reports a failed send.
-    mail.mode = "fail";
-    const refused = await post("/send-verification-email", { email: "new-smtp-down@example.test" });
-    expect(refused.status).toBeGreaterThanOrEqual(400);
 
     // SMTP back: the re-send endpoint mails the kept account in its locale.
     mail.mode = "ok";
     const resend = await post("/send-verification-email", { email: "new-smtp-down@example.test" });
     expect(resend.status).toBe(200);
+    await settled(() => mail.sent.some((sent) => sent.to === "new-smtp-down@example.test"));
     expect(mail.sent.at(-1)).toEqual({
       to: "new-smtp-down@example.test",
       userVisible: true,

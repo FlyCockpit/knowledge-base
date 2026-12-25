@@ -56,19 +56,22 @@ import { RESET_PASSWORD_PATH } from "./reset-link-rules.js";
 import { knowledgeBaseAdminPermissions } from "./roles";
 import { createSessionCacheVersion } from "./session-authority";
 import { resolveSignupLocale } from "./signup-locale.js";
-import {
-  markUserCreatedInRequest,
-  neutralSignUpResponse,
-  wasUserCreatedInRequest,
-} from "./signup-response.js";
+import { markUserCreatedInRequest, neutralSignUpResponse } from "./signup-response.js";
 import { TWO_FACTOR_ALLOW_PASSWORDLESS_ENROLLMENT } from "./two-factor-policy.js";
 import { applyTwoFactorTotpBranding, resolveTwoFactorTotpBranding } from "./two-factor-totp-uri.js";
 import { ADMIN_CREATE_USER_PATH } from "./user-columns.js";
 import { getGrantedUserLocale, refuseUngrantedAdminCreateUser } from "./user-creation-policy.js";
 import { withVerificationCallback } from "./verification-callback.js";
-import { sendVerificationMailAfterCommit } from "./verification-mail.js";
+import { queueAfterCommitDetached, VERIFICATION_MAIL_LOG_SITE } from "./verification-mail.js";
 
 export { drainVerificationMail } from "./verification-mail.js";
+
+/**
+ * Where a failed detached reset mail is logged. Its own site because the
+ * verification one says "sign-up verification email"; the record carries only
+ * the error class and code, never the token or address.
+ */
+const RESET_EMAIL_LOG_SITE = "auth.reset-email" as const;
 
 const ssoEnabled = SSO_ENABLED;
 const forceSso = FORCE_SSO;
@@ -483,49 +486,65 @@ export const auth = betterAuth({
       }
     },
     sendResetPassword: async ({ user, url, token }) => {
-      // Same locale-resolution dance as sendVerificationEmail: Better-Auth's
-      // callback `user` is typed against the base user shape, so `locale`
-      // (an additionalField) isn't on it. Fetch the row via Prisma so the
-      // reset email routes through the recipient's preferred locale (the
-      // renderer falls back to en-US for any unsupported / missing value).
-      //
-      // `url` already points at Better-Auth's /api/auth/reset-password/:token
-      // endpoint, which validates the token and redirects to the `redirectTo`
-      // passed by the client (the web /$lang/reset-password page) with
-      // `?token=` appended (or `?error=INVALID_TOKEN` on a bad token).
-      const row = await prisma.user.findUnique({
-        where: { id: user.id },
-        select: { locale: true },
-      });
-      const { subject, html } = renderResetPassword({
-        url,
-        locale: row?.locale ?? "en-US",
-      });
-      await sendEmail({
-        to: user.email,
-        subject,
-        html,
-      });
-      // The link went to the mailbox, so spending it proves the address, and
-      // it stays spendable once the account is active (password-reset-links.ts).
-      // The mail is already out: a failed record must not fail the request.
-      // The link then counts as unproved (refused for an active account, fail
-      // closed); the user requests another.
-      try {
-        await recordResetLinkProof({ token, userId: user.id, email: user.email, proof: "mailbox" });
-      } catch (err) {
-        logInternalError("auth.reset-link-proof", err, { userId: user.id });
-      }
+      // Detached from the request (verification-mail.ts): a known address pays
+      // the user lookup and SMTP delivery, an unknown one would not, so an
+      // awaited send is a timing oracle for account existence. Better Auth
+      // 1.7.30 mints the reset token outside any transaction and swallows this
+      // callback's async throws, so detaching is safe and cannot roll anything
+      // back.
+      await queueAfterCommitDetached(
+        async () => {
+          // Same locale-resolution dance as sendVerificationEmail: Better-Auth's
+          // callback `user` is typed against the base user shape, so `locale`
+          // (an additionalField) isn't on it. Fetch the row via Prisma so the
+          // reset email routes through the recipient's preferred locale (the
+          // renderer falls back to en-US for any unsupported / missing value).
+          //
+          // `url` already points at Better-Auth's /api/auth/reset-password/:token
+          // endpoint, which validates the token and redirects to the `redirectTo`
+          // passed by the client (the web /$lang/reset-password page) with
+          // `?token=` appended (or `?error=INVALID_TOKEN` on a bad token).
+          const row = await prisma.user.findUnique({
+            where: { id: user.id },
+            select: { locale: true },
+          });
+          const { subject, html } = renderResetPassword({
+            url,
+            locale: row?.locale ?? "en-US",
+          });
+          await sendEmail({
+            to: user.email,
+            subject,
+            html,
+          });
+          // The link went to the mailbox, so spending it proves the address, and
+          // it stays spendable once the account is active (password-reset-links.ts).
+          // The mail is already out: a failed record must not fail the request.
+          // The link then counts as unproved (refused for an active account, fail
+          // closed); the user requests another.
+          try {
+            await recordResetLinkProof({
+              token,
+              userId: user.id,
+              email: user.email,
+              proof: "mailbox",
+            });
+          } catch (err) {
+            logInternalError("auth.reset-link-proof", err, { userId: user.id });
+          }
+        },
+        { logSite: RESET_EMAIL_LOG_SITE },
+      );
     },
   },
   emailVerification: {
     sendVerificationEmail: async ({ user, url }) =>
-      // Sign-up sends verification mail after the user-create transaction
-      // commits (Better Auth 1.7.29+ runs this from its own after-transaction
-      // hook, where `inTransaction()` is already false). Detach whenever this
-      // request created a user so `/sign-up/email` stays neutral under SMTP
-      // latency or failure (verification-mail.ts).
-      sendVerificationMailAfterCommit(
+      // Always detached from the request (verification-mail.ts): sign-up runs
+      // this from its own after-transaction hook since Better Auth 1.7.29, and
+      // the re-send endpoint (/send-verification-email) and sign-in must not
+      // answer a known address differently from an unknown one either — an
+      // awaited SMTP send is an account-existence oracle.
+      queueAfterCommitDetached(
         async () => {
           // Better-Auth's `additionalFields` are present at runtime but the
           // sendVerificationEmail callback's `user` is typed against the base
@@ -557,7 +576,7 @@ export const auth = betterAuth({
             html,
           });
         },
-        { detach: await wasUserCreatedInRequest() },
+        { logSite: VERIFICATION_MAIL_LOG_SITE },
       ),
     sendOnSignUp: true,
     // `requireEmailVerification` above rejects a correct password on an

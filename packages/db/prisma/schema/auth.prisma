@@ -87,6 +87,10 @@ model Session {
   // Backs the daily expired-token sweep (`reap-expired-auth-tokens`), which
   // selects id pages by `expiresAt < now`. Matches Verification.
   @@index([expiresAt])
+  // Credential-revocation sweeps (credential-revocation.ts) page the sessions
+  // a password change or reset just invalidated by the admin who impersonated
+  // them.
+  @@index([impersonatedBy])
   @@map("session")
 }
 
@@ -125,6 +129,12 @@ model Verification {
 
   @@index([identifier])
   @@index([expiresAt])
+  // Auth reads a verification row by its token `value` (sign-up, sign-in and
+  // the resend endpoint spend it through Better Auth's internal adapter).
+  // Hash rather than B-tree: `@better-auth/oauth-provider` stores OAuth
+  // authorization JSON (up to 16 KB) in `value`, which exceeds PostgreSQL's
+  // ~2704-byte B-tree index entry limit.
+  @@index([value], type: Hash)
   @@map("verification")
 }
 
