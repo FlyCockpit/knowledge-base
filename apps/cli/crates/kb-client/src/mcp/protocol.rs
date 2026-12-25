@@ -158,6 +158,10 @@ const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+/// Experimental capability advertising that this client accepts additive optional
+/// top-level input properties on remote tool catalogs (distinguishing it from
+/// legacy `kb-cli` v1.0.0..v1.1.4 binaries that require exact input schemas).
+const CAP_ADDITIVE_INPUTS: &str = "kb/additive-inputs";
 
 /// JSON-RPC codes that mean "this server does not speak our profile":
 /// method-not-found (a 2025-era server probed with `server/discover`) and
@@ -239,7 +243,7 @@ pub(crate) fn encode_request(
         json!({
             META_PROTOCOL_VERSION: MCP_PROFILE,
             META_CLIENT_INFO: {"name": client.name, "version": client.version},
-            META_CLIENT_CAPABILITIES: {},
+            META_CLIENT_CAPABILITIES: {"experimental": {CAP_ADDITIVE_INPUTS: {}}},
         }),
     );
     let body = json!({"jsonrpc": "2.0", "id": id, "method": method.as_str(), "params": params});
@@ -468,7 +472,7 @@ fn verify_catalog_with(
         let server = tool
             .get("outputSchema")
             .ok_or(ClientError::IncompatibleCatalog)?;
-        // I2: inputs stay exact (plus KB-ID narrowing) or omit optional properties on older servers.
+        // I2: inputs stay exact (plus KB-ID narrowing) or differ only by optional top-level properties.
         if !compat::input_compatible(&pinned, input) {
             return Err(ClientError::IncompatibleCatalog);
         }
@@ -803,17 +807,30 @@ mod tests {
             .iter()
             .position(|row| row["name"] == "knowledge_search")
             .unwrap();
-        for kind in ["new", "remove", "bound", "type", "enum", "required"] {
+        for kind in [
+            "new_required",
+            "remove",
+            "bound",
+            "type",
+            "enum",
+            "required",
+        ] {
             let mut tools = full.clone();
             let input = &mut tools[at]["inputSchema"];
             match kind {
-                "new" => input["properties"]["extra"] = json!({"type":"boolean"}),
+                "new_required" => {
+                    input["properties"]["extra"] = json!({"type":"boolean"});
+                    input["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("extra"));
+                }
                 "remove" => {
                     input["properties"].as_object_mut().unwrap().remove("query");
                 }
                 "bound" => input["properties"]["query"]["maxLength"] = json!(1),
                 "type" => input["properties"]["query"]["type"] = json!("number"),
-                "enum" => input["properties"]["mode"] = json!({"type":"string","enum":["lexical"]}),
+                "enum" => input["properties"]["kind"]["enum"] = json!(["guide"]),
                 _ => input["required"] = json!([]),
             }
             assert_eq!(
@@ -822,6 +839,10 @@ mod tests {
                 "{kind}"
             );
         }
+        // Adding an optional top-level property on a newer server IS admitted.
+        let mut additive = full.clone();
+        additive[at]["inputSchema"]["properties"]["futureFilter"] = json!({"type": "string"});
+        assert!(verify_catalog(&list(additive)).is_ok());
         // Tighten an EXISTING enum (not the special added KB-ID narrowing).
         let (mut input, data) = source(ToolName::KnowledgeBasesList, false).unwrap();
         input["properties"]["mode"] = json!({"type":"string","enum":["a","b"]});
@@ -913,7 +934,10 @@ mod tests {
                         .unwrap()
                         .push(json!("extra"));
                 }
-                _ => bad[0]["inputSchema"]["properties"]["extra"] = json!({"type":"boolean"}),
+                _ => {
+                    bad[0]["inputSchema"]["properties"]["extra"] = json!({"type":"boolean"});
+                    bad[0]["inputSchema"]["required"] = json!(["extra"]);
+                }
             }
             assert!(
                 verify_catalog_with(&list(bad), |name| source(name, true)).is_err(),

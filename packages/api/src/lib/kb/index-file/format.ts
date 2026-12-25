@@ -233,9 +233,15 @@ function ftsString(text: string): string {
 }
 
 const ALNUM_RUN = /[\p{Alphabetic}\p{N}]+/gu;
-const WHITE_SPACE = /\p{White_Space}+/u;
+const UNICODE_WS_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
+const UNICODE_WS_SPLIT = /\p{White_Space}+/u;
 const STOPWORDS: ReadonlySet<string> = new Set([...stopwords["en-US"], ...stopwords["es-MX"]]);
 const isStopword = (run: string) => STOPWORDS.has(run.toLowerCase());
+
+/** Trims Unicode `White_Space` (matching Rust `str::trim()`). */
+function trimUnicodeWhitespace(value: string): string {
+  return value.replace(UNICODE_WS_TRIM, "");
+}
 
 /**
  * Whether `raw` is an exact identifier-style query, decided BEFORE any FTS parsing: a
@@ -246,7 +252,7 @@ const isStopword = (run: string) => STOPWORDS.has(run.toLowerCase());
  * unknown run (checkout-retry without an extension), and quoted phrases all return false.
  */
 export function isIdentifierQuery(raw: string): boolean {
-  const query = raw.trim();
+  const query = trimUnicodeWhitespace(raw);
   if (query.length === 0 || [...query].length > 1024) return false;
   if (query.includes("::")) return true;
   // `token(...)` call shape: an identifier character immediately followed by `(...)` (no space,
@@ -263,10 +269,23 @@ export function isIdentifierQuery(raw: string): boolean {
   }
   // A filename/path with a known (code or document) extension: `README.md`, `checkout-retry.ts`,
   // `nested/dir/file.rs`. The extension must actually end the last token (not `note.docx prose`).
-  const last = query.split(/\s+/u).at(-1)!;
+  const last = query.split(UNICODE_WS_SPLIT).at(-1)!;
   return /(^|[/\\])[\w.@-]+\.(ts|tsx|js|jsx|mjs|cjs|rs|py|rb|go|java|kt|swift|c|h|cpp|hpp|cs|php|sh|bash|zsh|sql|md|markdown|json|ya?ml|toml|html|css|scss|vue|svelte)$/i.test(
     last,
   );
+}
+
+/**
+ * The exact document path a query names (basename or full path with a known extension), or null.
+ * Decided on the raw text BEFORE `ftsUnits` tokenization so `checkout-retry.ts` is one lookup,
+ * never three AND-ed terms (CLI twin `exact_path_query` in `kb-local/src/search.rs`).
+ */
+export function exactPathQuery(text: string): string | null {
+  if (!isIdentifierQuery(text)) return null;
+  const trimmed = trimUnicodeWhitespace(text);
+  if (trimmed.length === 0 || [...trimmed].length > 256) return null;
+  const candidate = trimmed.split(UNICODE_WS_SPLIT).at(-1)!;
+  return /(^|[/\\])[\w.@-]+\.[A-Za-z0-9]+$/.test(candidate) ? candidate : null;
 }
 
 /**
@@ -295,7 +314,7 @@ export function ftsUnits(text: string): string[] {
         if (runs.length > 0) units.push(ftsString(runs.join(" ")));
         return;
       }
-      for (const word of part.split(WHITE_SPACE)) {
+      for (const word of part.split(UNICODE_WS_SPLIT)) {
         let runs: string[] = word.match(ALNUM_RUN) ?? [];
         if (dropStopwords) runs = runs.filter((run) => !isStopword(run));
         if (runs.length === 1) units.push(ftsString(runs[0]!));

@@ -10,11 +10,12 @@ const NARROWABLE_KB_IDS: [&str; 2] = crate::mcp::scope::KB_ID_POINTERS;
 
 /// Check the server's advertised input schema against the pinned input schema:
 /// - Exact match (after stripping valid KB-ID `enum` narrowings on [`NARROWABLE_KB_IDS`]).
-/// - Older server compatibility: a closed object schema (`additionalProperties: false`)
-///   that omits one or more *optional* top-level properties from `pinned` (properties not
-///   in `pinned.required`), while keeping every advertised property and all required fields
-///   exact. When an optional property is omitted, root `description` prose may differ (e.g.
-///   `knowledge_structured_search` listing its supported filters) as long as it stays a string.
+/// - Bidirectional optional property compatibility on closed object schemas
+///   (`additionalProperties: false`): keeping `required` exact and every shared property
+///   exact, a server may either omit optional top-level properties from `pinned` (older
+///   server) OR add extra optional top-level properties not in `required` (newer server).
+///   When optional properties differ, root `description` prose may differ (or be
+///   added/omitted) as long as any present description is a string.
 pub fn input_compatible(pinned: &Value, advertised: &Value) -> bool {
     let mut candidate = advertised.clone();
     for pointer in NARROWABLE_KB_IDS {
@@ -53,7 +54,8 @@ pub fn input_compatible(pinned: &Value, advertised: &Value) -> bool {
     };
     if old.get("type") != Some(&Value::String("object".into()))
         || old.get("additionalProperties") != Some(&Value::Bool(false))
-        || old.len() != new.len()
+        || new.get("type") != Some(&Value::String("object".into()))
+        || new.get("additionalProperties") != Some(&Value::Bool(false))
     {
         return false;
     }
@@ -63,14 +65,30 @@ pub fn input_compatible(pinned: &Value, advertised: &Value) -> bool {
     ) else {
         return false;
     };
-    // Only allow omitting optional properties (older server); never adding unknown ones.
-    if server_props.len() >= pinned_props.len() {
-        return false;
-    }
-    let required = old.get("required").and_then(strings);
+    let required = match (old.get("required"), new.get("required")) {
+        (None, None) => None,
+        (Some(before), Some(after)) => {
+            let Some(fields) = strings(before) else {
+                return false;
+            };
+            if strings(after) != Some(fields.clone()) {
+                return false;
+            }
+            Some(fields)
+        }
+        _ => return false,
+    };
     if !server_props
         .iter()
-        .all(|(name, prop)| pinned_props.get(name) == Some(prop))
+        .all(|(name, prop)| match pinned_props.get(name) {
+            Some(pinned_prop) => pinned_prop == prop,
+            None => {
+                prop.is_object()
+                    && !required
+                        .as_ref()
+                        .is_some_and(|fields| fields.contains(name.as_str()))
+            }
+        })
     {
         return false;
     }
@@ -82,17 +100,25 @@ pub fn input_compatible(pinned: &Value, advertised: &Value) -> bool {
     }) {
         return false;
     }
-    old.iter().all(|(key, before)| {
-        let Some(after) = new.get(key) else {
-            return false;
-        };
-        match key.as_str() {
-            "properties" => true,
-            "description" => before.is_string() && after.is_string(),
-            "required" => strings(before).is_some_and(|fields| strings(after) == Some(fields)),
-            _ => before == after,
+    let props_differ = pinned_props.len() != server_props.len()
+        || pinned_props
+            .keys()
+            .any(|name| !server_props.contains_key(name));
+    let key_ok = |key: &str| -> bool {
+        match key {
+            "properties" | "required" => true,
+            "description" => {
+                if props_differ {
+                    old.get(key).is_none_or(Value::is_string)
+                        && new.get(key).is_none_or(Value::is_string)
+                } else {
+                    old.get(key) == new.get(key)
+                }
+            }
+            _ => old.get(key) == new.get(key),
         }
-    })
+    };
+    old.keys().all(|key| key_ok(key)) && new.keys().all(|key| key_ok(key))
 }
 
 /// Check the server's data schema against the pinned schema. The caller checks
@@ -355,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn input_compatible_admits_older_server_missing_optional_kind_and_rejects_drift() {
+    fn input_compatible_admits_bidirectional_optional_properties_and_rejects_drift() {
         for tool in [
             "knowledge_search",
             "knowledge_search_all",
@@ -376,14 +402,42 @@ mod tests {
                     "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before."
                 );
             }
+            // Older server omitting optional `kind`: admitted.
             assert!(
                 input_compatible(pinned, &v1_1_4),
                 "{tool}: new client must admit older server missing optional `kind`"
             );
-            // Adding an unknown property is still rejected.
-            let mut extra = v1_1_4.clone();
-            extra["properties"]["unknown"] = json!({"type": "boolean"});
-            assert!(!input_compatible(pinned, &extra), "{tool}: extra property");
+            // Newer server adding an optional property (and updating description): admitted.
+            assert!(
+                input_compatible(&v1_1_4, pinned),
+                "{tool}: client must admit newer server adding optional `kind`"
+            );
+            let mut future = pinned.clone();
+            future["properties"]["futureFilter"] = json!({"type": "string", "enum": ["a", "b"]});
+            if tool == "knowledge_structured_search" {
+                future["description"] = json!("Updated filter description with futureFilter.");
+            }
+            assert!(
+                input_compatible(pinned, &future),
+                "{tool}: client must admit future server adding optional property"
+            );
+            // Adding a REQUIRED property is rejected.
+            let mut extra_required = future.clone();
+            extra_required["required"]
+                .as_array_mut()
+                .expect("required")
+                .push(json!("futureFilter"));
+            assert!(
+                !input_compatible(pinned, &extra_required),
+                "{tool}: extra required property must be rejected"
+            );
+            // Adding a non-object property schema is rejected.
+            let mut bad_prop = pinned.clone();
+            bad_prop["properties"]["futureFilter"] = json!(true);
+            assert!(
+                !input_compatible(pinned, &bad_prop),
+                "{tool}: non-object property schema must be rejected"
+            );
             // Changing a kept property's schema is still rejected.
             if let Some(limit) = v1_1_4["properties"].get_mut("limit") {
                 limit["maximum"] = json!(999);
@@ -398,5 +452,22 @@ mod tests {
             .expect("properties")
             .remove("query");
         assert!(!input_compatible(pinned, &missing_required));
+        // Opening `additionalProperties` is rejected even when adding an optional property.
+        let mut open = pinned.clone();
+        open["additionalProperties"] = json!(true);
+        open["properties"]["futureFilter"] = json!({"type": "string"});
+        assert!(!input_compatible(pinned, &open));
+        // Description-only drift without optional property differences is rejected.
+        let structured =
+            crate::schema::advertised_input("knowledge_structured_search").expect("input");
+        let mut desc_only = structured.clone();
+        desc_only["description"] = json!("Different prose with identical properties.");
+        assert!(!input_compatible(structured, &desc_only));
+        // Adding `required` to a tool that had none (`knowledge_bases_list`) is rejected.
+        let bases = crate::schema::advertised_input("knowledge_bases_list").expect("input");
+        let mut bases_required = bases.clone();
+        bases_required["properties"]["future"] = json!({"type": "string"});
+        bases_required["required"] = json!(["future"]);
+        assert!(!input_compatible(bases, &bases_required));
     }
 }

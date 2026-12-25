@@ -875,7 +875,7 @@ async fn tools_call_sends_exact_profile_headers_and_envelope() {
     assert_eq!(meta["io.modelcontextprotocol/protocolVersion"], MCP_PROFILE);
     assert_eq!(
         meta["io.modelcontextprotocol/clientCapabilities"],
-        json!({})
+        json!({"experimental": {"kb/additive-inputs": {}}})
     );
     let info = meta["io.modelcontextprotocol/clientInfo"]
         .as_object()

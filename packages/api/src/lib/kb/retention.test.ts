@@ -16,13 +16,9 @@ vi.mock("./generations", async (actual) => {
   return { ...mod, scheduleIndexBuild: (...args: unknown[]) => scheduleBuildMock(...args) };
 });
 
-const {
-  RETENTION,
-  RETENTION_CLASSES,
-  indexFileNeedsKindBackfill,
-  retentionClassesFor,
-  scheduleKindBackfillRebuilds,
-} = await import("./retention");
+const { RETENTION, RETENTION_CLASSES, retentionClassesFor, scheduleKindBackfillRebuilds } =
+  await import("./retention");
+const { indexFileNeedsKindBackfill } = await import("./index-file/reader");
 const { loadSqlite } = await import("./index-file/sqlite");
 const { GENERATION_LEASE_MS, QUERY_DEADLINE_MS, QUERY_SCRUB_MS } = await import(
   "./query-embedding"

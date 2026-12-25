@@ -13,6 +13,7 @@ import {
   bitDimensions,
   calibrationIds,
   chunkTextHash,
+  exactPathQuery,
   float32Bytes,
   ftsMatch,
   ftsUnits,
@@ -361,5 +362,17 @@ describe("isIdentifierQuery", () => {
     expect(isIdentifierQuery("the API (beta)")).toBe(false);
     expect(isIdentifierQuery("foo!bar.ts")).toBe(false);
     expect(isIdentifierQuery("")).toBe(false);
+  });
+
+  it("matches Rust Unicode White_Space rules for \\u0085 (whitespace) and \\uFEFF (not whitespace)", () => {
+    expect(isIdentifierQuery("file.rs\uFEFF")).toBe(false);
+    expect(exactPathQuery("file.rs\uFEFF")).toBeNull();
+    expect(isIdentifierQuery("open\uFEFFfile.rs")).toBe(false);
+    expect(exactPathQuery("open\uFEFFfile.rs")).toBeNull();
+
+    expect(isIdentifierQuery("file.rs\u0085")).toBe(true);
+    expect(exactPathQuery("file.rs\u0085")).toBe("file.rs");
+    expect(isIdentifierQuery("open\u0085file.rs")).toBe(true);
+    expect(exactPathQuery("open\u0085file.rs")).toBe("file.rs");
   });
 });

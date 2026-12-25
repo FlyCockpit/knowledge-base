@@ -304,6 +304,93 @@ describe("browser relevance (never the fused score)", () => {
       keywordRank: null,
     });
   });
+
+  it("preserves per-chunk relevance for non-first chunks in chunk-level searches", async () => {
+    const chunk0: IndexCitationRow = {
+      ...row("a.md", 1),
+      chunkIndex: 0,
+      documentId: "doc-1",
+      snippet: "alpha first chunk",
+    };
+    const chunk1: IndexCitationRow = {
+      ...row("a.md", 2),
+      chunkIndex: 1,
+      documentId: "doc-1",
+      snippet: "alpha second chunk",
+    };
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: 0.25 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2.0 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: -1.0 },
+        ],
+        rows: [chunk0, chunk1],
+        pageKinds: { "a.md": "guide" },
+        exactChunks: [],
+      },
+    });
+    const browser = await searchKnowledgeBaseForBrowser(options, actor, {
+      kbId,
+      query: "alpha",
+      documentId: "doc-1",
+    });
+    expect(browser.results.map((h) => [h.path, h.chunkIndex, h.relevance])).toEqual([
+      ["a.md", 0, { semantic: 0.9, semanticRank: 1, keyword: true, keywordRank: 1 }],
+      ["a.md", 1, { semantic: 0.75, semanticRank: 2, keyword: true, keywordRank: 2 }],
+    ]);
+  });
+
+  it("preserves both arms' evidence when page-level fusion picks a non-first chunk from the other arm", async () => {
+    const a0: IndexCitationRow = {
+      ...row("a.md", 1),
+      chunkIndex: 0,
+      snippet: "alpha overview section",
+    };
+    const a1: IndexCitationRow = {
+      ...row("a.md", 2),
+      chunkIndex: 1,
+      snippet: "alpha specific detail section",
+    };
+    const b0: IndexCitationRow = {
+      ...row("b.md", 3),
+      chunkIndex: 0,
+      snippet: "unrelated gamma delta epsilon topic",
+    };
+    // Lexical ranks a#1 at page-rank 1; semantic ranks b#0 at page-rank 1, then a#0 and a#1.
+    // Page-level fusion selects a#1 as a.md's representative (rank 1 in FTS beats rank 2 in vector),
+    // and a#1 must still keep its real semantic score (1 - 0.25 = 0.75, rank 3) AND keyword match.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 3, path: "b.md", chunkIndex: 0, score: 0.05 },
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.15 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: 0.25 },
+        ],
+        fts: [{ id: 2, path: "a.md", chunkIndex: 1, score: -3.0 }],
+        rows: [a0, a1, b0],
+        pageKinds: { "a.md": "guide", "b.md": "guide" },
+        exactChunks: [],
+      },
+    });
+    const browser = await searchKnowledgeBaseForBrowser(options, actor, {
+      kbId,
+      query: "alpha",
+    });
+    const hitA = browser.results.find((h) => h.path === "a.md");
+    expect(hitA?.chunkIndex).toBe(1);
+    expect(hitA?.relevance).toEqual({
+      semantic: 0.75,
+      semanticRank: 3,
+      keyword: true,
+      keywordRank: 1,
+    });
+  });
 });
 
 describe("hybrid search service", () => {

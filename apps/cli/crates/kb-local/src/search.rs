@@ -2721,5 +2721,20 @@ mod sqlite_control_tests {
         ] {
             assert!(!identifier_query(no), "expected prose: {no}");
         }
+        // Unicode White_Space parity with TS (`\u0085` is White_Space, `\uFEFF` is not).
+        assert!(!identifier_query("file.rs\u{FEFF}"));
+        assert_eq!(exact_path_query("file.rs\u{FEFF}"), None);
+        assert!(!identifier_query("open\u{FEFF}file.rs"));
+        assert_eq!(exact_path_query("open\u{FEFF}file.rs"), None);
+        assert!(identifier_query("file.rs\u{0085}"));
+        assert_eq!(
+            exact_path_query("file.rs\u{0085}").as_deref(),
+            Some("file.rs")
+        );
+        assert!(identifier_query("open\u{0085}file.rs"));
+        assert_eq!(
+            exact_path_query("open\u{0085}file.rs").as_deref(),
+            Some("file.rs")
+        );
     }
 }

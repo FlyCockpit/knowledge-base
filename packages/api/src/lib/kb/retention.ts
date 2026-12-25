@@ -18,7 +18,6 @@ import {
   unlinkIndexFile,
 } from "./index-file/files";
 import { generationFilePath } from "./index-file/format";
-import { loadSqlite, type SqliteDatabase } from "./index-file/sqlite";
 import { KB_LIMITS } from "./limits";
 import { checkoutPinnedSession, type LockQuery } from "./lock";
 import { QUERY_SCRUB_MS } from "./query-embedding";
@@ -84,7 +83,10 @@ export type RetentionOptions = RetentionSweepOptions & {
   openIndexDir?: (path: string) => Promise<AsyncIterable<Dirent> & { close(): Promise<void> }>;
   /** Test seam: maximum KBs backfilled per tick (default KIND_BACKFILL_MAX_PER_TICK). */
   kindBackfillLimit?: number;
-  /** Test seam: inspects an active index file for missing `kind` metadata. */
+  /**
+   * Read-only inspector for active index files lacking `kind` metadata. Injected by the worker
+   * from `./index-file/reader` so main server entries importing `retention.ts` never load SQLite.
+   */
   inspectKindBackfill?: (filePath: string) => boolean;
 };
 
@@ -633,46 +635,18 @@ export function deleteExpiredAuditEvents(options: RetentionSweepOptions): Promis
 }
 
 /**
- * Checks read-only whether an active SQLite index file contains any document written before
- * `kind` metadata existed (`json_type(metadata_json, '$.kind') IS NULL`). Documents with an
- * explicit `"kind": null` (redacted or `SKIPPED_ERROR`) report `json_type = 'null'` (not SQL
- * `NULL`), so they never trigger repeated rebuilds. Unreadable or missing files return `false`
- * (handled by the normal missing-file recovery path).
- */
-export function indexFileNeedsKindBackfill(filePath: string): boolean {
-  let db: SqliteDatabase | null = null;
-  try {
-    const Database = loadSqlite();
-    db = new Database(filePath, { readonly: true, fileMustExist: true });
-    const row = db
-      .prepare(
-        "SELECT EXISTS(SELECT 1 FROM documents WHERE json_type(metadata_json, '$.kind') IS NULL) AS missing",
-      )
-      .get() as { missing?: number } | undefined;
-    return row?.missing === 1;
-  } catch {
-    return false;
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      /* ignore close failure */
-    }
-  }
-}
-
-/**
  * Bounded, idempotent server-side metadata backfill sweep (CLI twin `schedule_kind_rebuilds`):
  * walks ACTIVE KBs whose active COMPLETE generation is already at `desiredEpoch`, inspects the
- * active SQLite file read-only for missing `kind` metadata, and schedules one vector-reusing
- * index build (`scheduleIndexBuild`) per matching KB up to `kindBackfillLimit` per tick. Once
- * scheduled, `desiredEpoch` advances so subsequent ticks never double-schedule the same KB.
+ * active SQLite file read-only for missing `kind` metadata (via `options.inspectKindBackfill`,
+ * supplied by the worker from `./index-file/reader`), and schedules one vector-reusing index build
+ * (`scheduleIndexBuild`) per matching KB up to `kindBackfillLimit` per tick. Once scheduled,
+ * `desiredEpoch` advances so subsequent ticks never double-schedule the same KB.
  */
 export async function scheduleKindBackfillRebuilds(options: RetentionOptions): Promise<number> {
   const maxPerTick = options.kindBackfillLimit ?? KIND_BACKFILL_MAX_PER_TICK;
-  if (maxPerTick <= 0) return 0;
+  const inspect = options.inspectKindBackfill;
+  if (maxPerTick <= 0 || !inspect) return 0;
   const pageSize = options.pageSize ?? RETENTION_PAGE_SIZE;
-  const inspect = options.inspectKindBackfill ?? indexFileNeedsKindBackfill;
   let afterId = "";
   let scheduled = 0;
   for (let page = 1; scheduled < maxPerTick; page++) {

@@ -189,6 +189,20 @@ function readMeta(db: SqliteDatabase, expected: ExpectedIndexMeta): IndexFileMet
 }
 
 /**
+ * Single read-only Database construction allowed in server/worker index reads.
+ * Refuses any handle whose `readonly` flag is not set before any statement runs.
+ */
+function openReadOnlySqlite(path: string): SqliteDatabase {
+  const Database = loadSqlite();
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  if (db.readonly !== true) {
+    db.close();
+    throw unavailable();
+  }
+  return db;
+}
+
+/**
  * The server's only way to open an index file: header check before SQLite sees the file, then a
  * plain-path `readonly` open (no URI, no `immutable`), sqlite-vec, and the `meta` row check.
  * A missing file under an existing index directory reports `fileMissing`.
@@ -201,19 +215,16 @@ export function openIndexReadOnly(indexDir: string, expected: ExpectedIndexMeta)
     throw unavailable();
   }
   checkHeader(path, indexDir);
-  const Database = loadSqlite();
   let db: SqliteDatabase;
   try {
-    db = new Database(path, { readonly: true, fileMustExist: true });
+    db = openReadOnlySqlite(path);
   } catch (error) {
+    if (error instanceof IndexReadError) throw error;
     if (sqliteCode(error) === "SQLITE_CANTOPEN" && existsSync(indexDir))
       throw new IndexReadError("INDEX_UNAVAILABLE", true);
     throw unavailable();
   }
   try {
-    // Runtime enforcement of read-only opens: whatever constructed it, a writable handle is refused
-    // before any statement runs.
-    if (db.readonly !== true) throw unavailable();
     loadVec(db);
     db.pragma("temp_store=MEMORY");
     return { db, meta: readMeta(db, expected), path, closed: false };
@@ -221,6 +232,34 @@ export function openIndexReadOnly(indexDir: string, expected: ExpectedIndexMeta)
     db.close();
     if (error instanceof IndexReadError) throw error;
     throw unavailable();
+  }
+}
+
+/**
+ * Checks read-only whether an active SQLite index file contains any document written before
+ * `kind` metadata existed (`json_type(metadata_json, '$.kind') IS NULL`). Documents with an
+ * explicit `"kind": null` (redacted or `SKIPPED_ERROR`) report `json_type = 'null'` (not SQL
+ * `NULL`), so they never trigger repeated rebuilds. Unreadable or missing files return `false`
+ * (handled by the normal missing-file recovery path).
+ */
+export function indexFileNeedsKindBackfill(filePath: string): boolean {
+  let db: SqliteDatabase | null = null;
+  try {
+    db = openReadOnlySqlite(filePath);
+    const row = db
+      .prepare(
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE json_type(metadata_json, '$.kind') IS NULL) AS missing",
+      )
+      .get() as { missing?: number } | undefined;
+    return row?.missing === 1;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close failure */
+    }
   }
 }
 

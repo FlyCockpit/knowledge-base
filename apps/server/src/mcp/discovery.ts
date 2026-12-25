@@ -75,6 +75,25 @@ export type DiscoveryInputs = {
 
 export type Discovery = { tools: Tool[]; instructions?: string };
 
+export type DiscoveryBuildOptions = {
+  /**
+   * When true (legacy `kb-cli` v1.0.0..v1.1.4 without `experimental["kb/additive-inputs"]`),
+   * emit the exact v1.1.4 `inputSchema` for search tools (omitting optional `kind` and using the
+   * v1.1.4 root description on `knowledge_structured_search`) so legacy strict catalog checks pass.
+   */
+  legacyStrictInputCatalog?: boolean;
+};
+
+/** Exact v1.1.4 (`origin/main`) root `inputSchema.description` for `knowledge_structured_search`. */
+export const LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION =
+  "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.";
+
+const LEGACY_STRICT_OMIT_KIND_TOOLS = new Set<KbToolName>([
+  "knowledge_search",
+  "knowledge_search_all",
+  "knowledge_structured_search",
+]);
+
 type Holder = { bits: ReadonlySet<Permission>; owner: boolean; allowCreate: boolean };
 
 function satisfies(access: KbMinimumAccess, holder: Holder): boolean {
@@ -175,9 +194,16 @@ function toolDefinition(
   name: KbToolName,
   narrowing: Narrowing | null,
   authoringMode: McpAuthoringMode | null,
+  legacyStrictInputCatalog = false,
 ): Tool | null {
   const entry = KB_TOOL_CATALOG[name];
   const inputSchema = structuredClone(advertised.tools[name]) as JsonObject;
+  if (legacyStrictInputCatalog && LEGACY_STRICT_OMIT_KIND_TOOLS.has(name)) {
+    const properties = inputSchema.properties as JsonObject | undefined;
+    if (properties) delete properties.kind;
+    if (name === "knowledge_structured_search")
+      inputSchema.description = LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION;
+  }
   if (
     narrowing !== null &&
     !(
@@ -225,7 +251,10 @@ function toolDefinition(
  * connection could create satisfies is left out (`knowledge_bases_delete`
  * excepted). Output is in catalog order.
  */
-export function buildDiscovery(input: DiscoveryInputs): Discovery {
+export function buildDiscovery(
+  input: DiscoveryInputs,
+  options: DiscoveryBuildOptions = {},
+): Discovery {
   const write = input.scopes.includes("mcp:write");
   const authoringMode = write ? (input.authoringMode ?? null) : null;
   const creatable = input.allowCreate && write && input.toolGroups.includes("kb_admin");
@@ -265,7 +294,12 @@ export function buildDiscovery(input: DiscoveryInputs): Discovery {
         };
   const shown = new Map<KbToolName, Tool>();
   const show = (name: KbToolName) => {
-    const tool = toolDefinition(name, narrowing, authoringMode);
+    const tool = toolDefinition(
+      name,
+      narrowing,
+      authoringMode,
+      options.legacyStrictInputCatalog === true,
+    );
     if (tool) shown.set(name, tool);
   };
   // A tool whose narrowed `kbId` could match no KB is left out, before the
@@ -424,9 +458,10 @@ export function decideDiscovery<T>(steps: {
   recheck: () => Promise<TokenAdmission>;
   /** Test seam: runs after a response is built, before its final recheck. */
   beforeDecision?: () => Promise<void>;
+  options?: DiscoveryBuildOptions;
 }): Promise<T> {
   return decideOnElevationSnapshot({
     ...steps,
-    publish: (inputs) => steps.publish(buildDiscovery(inputs)),
+    publish: (inputs) => steps.publish(buildDiscovery(inputs, steps.options)),
   });
 }

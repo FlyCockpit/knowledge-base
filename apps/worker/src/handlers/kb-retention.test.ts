@@ -35,6 +35,7 @@ describe("handleKbRetentionJob", () => {
     expect(run).toHaveBeenCalledWith("minute", {
       connectionString: "postgres://runtime.invalid/kb",
       indexDir: "/var/lib/knowledge-base/index",
+      inspectKindBackfill: expect.any(Function),
     });
     // Retention only ever receives the index directory, never repos or assets.
     expect(JSON.stringify(run.mock.calls)).not.toMatch(/knowledge-base\/(repos|assets)/);

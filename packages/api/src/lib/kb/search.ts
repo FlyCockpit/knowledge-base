@@ -9,7 +9,7 @@ import { type CitationHit, type CitationSourceRow, projectCitationHit } from "./
 import { IndexFileMissingError, KbDomainError } from "./errors";
 import type { IndexActor } from "./generations";
 import { gitReadOptions, kbBareRepoPath, runGitAsync } from "./git-read";
-import { isIdentifierQuery } from "./index-file/format";
+import { exactPathQuery, isIdentifierQuery } from "./index-file/format";
 import { getIndexReader } from "./index-file/pool";
 import type { HybridTaskResult, IndexCitationRow } from "./index-file/reader";
 import { servedFreshness } from "./index-status";
@@ -179,37 +179,39 @@ export function relevanceCalibration(
     : "unknown";
 }
 
+type ArmHitLike = { path: string; chunkIndex: number; score: number };
+type ArmChunkRank = { rank: number; score: number };
+
+function chunkKey(path: string, chunkIndex: number): string {
+  return `${chunkIndex}\0${path}`;
+}
+
 /**
- * Each fused hit's relevance from the arms that found it. Vector arm scores are cosine
- * distances (vec0 `distance_metric=cosine`, or `vec_distance_cosine` in the int8 rescore), so
- * similarity is 1 − distance, clamped to [-1, 1]. A rank is 1-based within its arm.
+ * Per-chunk arm match map built from raw arm hits BEFORE any page-level deduplication/ranking:
+ * each distinct chunk keeps its best (first) 1-based rank and raw arm score so both chunk-level
+ * searches (`[a#0, a#1]`) and page representatives chosen by the other arm preserve that chunk's
+ * actual semantic score and keyword match.
  */
-export function hitRelevance(
-  arms: { vector: readonly ArmHitLike[]; fts: readonly ArmHitLike[] },
+function indexArmChunks(arm: readonly ArmHitLike[]): Map<string, ArmChunkRank> {
+  const byChunk = new Map<string, ArmChunkRank>();
+  let rank = 0;
+  for (const candidate of arm) {
+    const key = chunkKey(candidate.path, candidate.chunkIndex);
+    if (byChunk.has(key)) continue;
+    rank += 1;
+    byChunk.set(key, { rank, score: candidate.score });
+  }
+  return byChunk;
+}
+
+function hitRelevanceFromIndex(
+  vectorByChunk: ReadonlyMap<string, ArmChunkRank>,
+  ftsByChunk: ReadonlyMap<string, ArmChunkRank>,
   hit: { path: string; chunkIndex: number },
 ): HitRelevance {
-  const find = (arm: readonly ArmHitLike[]) => {
-    const seen = new Set<string>();
-    let rank = 0;
-    // Page-best rank: the best rank any chunk of the hit's page holds in this arm (ties prefer
-    // the returned chunk, i.e. the first key match), so a page cited at its representative
-    // chunk reports the rank the page actually earned there.
-    let pageBest: { rank: number; score: number; chunkIndex: number } | null = null;
-    for (const candidate of arm) {
-      const key = `${candidate.chunkIndex}\0${candidate.path}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      rank += 1;
-      if (candidate.path !== hit.path) continue;
-      if (pageBest === null || rank < pageBest.rank)
-        pageBest = { rank, score: candidate.score, chunkIndex: candidate.chunkIndex };
-    }
-    if (pageBest === null) return null;
-    if (pageBest.chunkIndex !== hit.chunkIndex) return null;
-    return { rank: pageBest.rank, score: pageBest.score };
-  };
-  const vector = find(arms.vector);
-  const fts = find(arms.fts);
+  const key = chunkKey(hit.path, hit.chunkIndex);
+  const vector = vectorByChunk.get(key) ?? null;
+  const fts = ftsByChunk.get(key) ?? null;
   const semantic =
     vector && Number.isFinite(vector.score) ? Math.max(-1, Math.min(1, 1 - vector.score)) : null;
   return {
@@ -219,7 +221,18 @@ export function hitRelevance(
     keywordRank: fts?.rank ?? null,
   };
 }
-type ArmHitLike = { path: string; chunkIndex: number; score: number };
+
+/**
+ * Each fused hit's relevance from the arms that found that exact chunk. Vector arm scores are
+ * cosine distances (vec0 `distance_metric=cosine`, or `vec_distance_cosine` in the int8 rescore),
+ * so similarity is 1 − distance, clamped to [-1, 1]. A rank is 1-based within its arm.
+ */
+export function hitRelevance(
+  arms: { vector: readonly ArmHitLike[]; fts: readonly ArmHitLike[] },
+  hit: { path: string; chunkIndex: number },
+): HitRelevance {
+  return hitRelevanceFromIndex(indexArmChunks(arms.vector), indexArmChunks(arms.fts), hit);
+}
 
 /** Opens the read transaction every index file read runs in. */
 export async function beginIndexRead(q: LockQuery, deadlineAt: number): Promise<void> {
@@ -261,19 +274,6 @@ export function stoppedRead(status: "aborted" | "deadline"): KbDomainError {
   return status === "deadline"
     ? new KbDomainError("DEADLINE_EXCEEDED", "Deadline exceeded")
     : new KbDomainError("CANCELLED", "Cancelled");
-}
-
-/**
- * The exact document path a query names (basename or full path with a known extension), or null.
- * Decided on the raw text BEFORE `ftsUnits` tokenization so `checkout-retry.ts` is one lookup,
- * never three AND-ed terms.
- */
-function exactPathQuery(text: string): string | null {
-  if (!isIdentifierQuery(text)) return null;
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || [...trimmed].length > 256) return null;
-  const candidate = trimmed.split(/\s+/u).at(-1)!;
-  return /(^|[/\\])[\w.@-]+\.[A-Za-z0-9]+$/.test(candidate) ? candidate : null;
 }
 
 /**
@@ -437,6 +437,9 @@ async function readHybrid(
     ]),
   );
   const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
+  // Capture per-chunk arm evidence from the raw arm hits before page-level deduplication/ranking.
+  const vectorByChunk = indexArmChunks(result.vector);
+  const ftsByChunk = indexArmChunks(result.fts);
   // Page-level policy on the FULL bounded candidate list, before any cursor slicing: fuse by
   // page, suppress near-duplicates using each page's representative chunk text, then cut to the
   // page. Depth is independent of the limit.
@@ -492,7 +495,7 @@ async function readHybrid(
   });
   // Row predicates admitted the chunk inside both arms; its projection must still carry the row.
   if (rowFiltered && hits.some((hit) => hit.matchedRow === null)) throw unavailable();
-  const relevance = fused.map((hit) => hitRelevance(result, hit));
+  const relevance = fused.map((hit) => hitRelevanceFromIndex(vectorByChunk, ftsByChunk, hit));
   return {
     hits,
     relevance,

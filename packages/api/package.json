@@ -385,6 +385,9 @@
     "./lib/kb/maintenance": {
       "default": "./src/lib/kb/maintenance.ts"
     },
+    "./lib/kb/index-file/reader": {
+      "default": "./src/lib/kb/index-file/reader.ts"
+    },
     "./lib/kb/index-file/reader-thread": {
       "default": "./src/lib/kb/index-file/reader-thread.ts"
     },
