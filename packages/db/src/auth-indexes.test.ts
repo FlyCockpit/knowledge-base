@@ -24,7 +24,7 @@ function migrationFolders(): string[] {
 describe("auth lookup indexes", () => {
   it("indexes Session(impersonatedBy) and Verification(value) in the schema", () => {
     expect(blocksOf("Session")).toContain("@@index([impersonatedBy])");
-    expect(blocksOf("Verification")).toContain("@@index([value])");
+    expect(blocksOf("Verification")).toContain("@@index([value], type: Hash)");
   });
 
   it("adds both indexes in an additive committed migration", () => {
@@ -35,7 +35,9 @@ describe("auth lookup indexes", () => {
     expect(sql).toContain(
       'CREATE INDEX "session_impersonatedBy_idx" ON "session"("impersonatedBy")',
     );
-    expect(sql).toContain('CREATE INDEX "verification_value_idx" ON "verification"("value")');
+    expect(sql).toContain(
+      'CREATE INDEX "verification_value_idx" ON "verification" USING HASH ("value")',
+    );
     // Additive only: nothing already indexed is dropped or rewritten, and no
     // column changes, so the deploy never rewrites a live auth table.
     expect(sql).not.toMatch(/DROP (INDEX|TABLE|COLUMN)/);

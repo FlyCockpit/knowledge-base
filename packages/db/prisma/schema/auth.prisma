@@ -131,7 +131,10 @@ model Verification {
   @@index([expiresAt])
   // Auth reads a verification row by its token `value` (sign-up, sign-in and
   // the resend endpoint spend it through Better Auth's internal adapter).
-  @@index([value])
+  // Hash rather than B-tree: `@better-auth/oauth-provider` stores OAuth
+  // authorization JSON (up to 16 KB) in `value`, which exceeds PostgreSQL's
+  // ~2704-byte B-tree index entry limit.
+  @@index([value], type: Hash)
   @@map("verification")
 }
 
