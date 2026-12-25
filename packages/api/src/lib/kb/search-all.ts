@@ -289,7 +289,12 @@ export async function searchKnowledgeBases(
       const { result, lexical } = await searchKnowledgeBaseServed(
         { ...options, deadlineAt },
         actor,
-        { kbId, query: input.query, limit: limitPerBase },
+        {
+          kbId,
+          query: input.query,
+          limit: limitPerBase,
+          kind: input.kind,
+        },
         signal,
       );
       return { kind: "searched", result, lexical };

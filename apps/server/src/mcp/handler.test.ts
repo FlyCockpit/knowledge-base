@@ -15,7 +15,13 @@ import { describe, expect, it, vi } from "vitest";
 import pkg from "../../package.json" with { type: "json" };
 import { createAdmissionGate, MCP_REQUEST_DEADLINE_MS } from "./admission";
 import { type BearerAdmission, bindBearerAdmission } from "./context";
-import { type Discovery, type DiscoveryInputs, decideDiscovery } from "./discovery";
+import {
+  type Discovery,
+  type DiscoveryBuildOptions,
+  type DiscoveryInputs,
+  decideDiscovery,
+  LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION,
+} from "./discovery";
 import { createMcpEndpoint } from "./handler";
 
 const actor = (): BearerAdmission => ({
@@ -87,8 +93,17 @@ const inputs = vi.fn(
     kbs: [{ id: "a".repeat(24), name: "Notes", owner: false, bits: ["read"] }],
   }),
 );
-const discover = <T>(actor: BearerAdmission, publish: (d: Discovery) => Promise<T>) =>
-  decideDiscovery({ load: () => inputs(), publish, recheck: () => actor.recheck() });
+const discover = <T>(
+  actor: BearerAdmission,
+  publish: (d: Discovery) => Promise<T>,
+  discoveryOptions?: DiscoveryBuildOptions,
+) =>
+  decideDiscovery({
+    load: () => inputs(),
+    publish,
+    recheck: () => actor.recheck(),
+    options: discoveryOptions,
+  });
 describe("stateless SDK endpoint", () => {
   it("judges every case of the stdio envelope table exactly as `kb mcp` does", async () => {
     // apps/cli validates stdio `_meta` envelopes against this same table.
@@ -317,6 +332,93 @@ describe("stateless SDK endpoint", () => {
     });
     expect((await endpoint.fetch(oversized)).status).toBe(413);
     await endpoint.close();
+  });
+
+  it("serves v1.1.4 inputSchema only to legacy kb-cli without kb/additive-inputs capability", async () => {
+    const endpoint = createMcpEndpoint({
+      admit: async () => actor(),
+      gate: createAdmissionGate(),
+      origin: "https://kb.example.invalid",
+      discover,
+    });
+    const listTools = async (
+      clientInfo: { name: string; version: string },
+      clientCapabilities: Record<string, unknown>,
+    ) => {
+      const res = await endpoint.fetch(
+        request(
+          "tools/list",
+          {},
+          {
+            _meta: {
+              [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+              [CLIENT_INFO_META_KEY]: clientInfo,
+              [CLIENT_CAPABILITIES_META_KEY]: clientCapabilities,
+            },
+          },
+        ),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        error?: unknown;
+        result: {
+          tools: Array<{
+            name: string;
+            inputSchema: { description?: string; properties: Record<string, unknown> };
+          }>;
+        };
+      };
+      expect(body.error).toBeUndefined();
+      return new Map(body.result.tools.map((t) => [t.name, t.inputSchema]));
+    };
+    try {
+      // Legacy kb-cli v1.1.4 with empty capabilities: gets exact v1.1.4 schemas without `kind`.
+      const legacy = await listTools({ name: "kb-cli", version: "1.1.4" }, {});
+      for (const name of [
+        "knowledge_search",
+        "knowledge_search_all",
+        "knowledge_structured_search",
+      ]) {
+        expect(legacy.get(name)?.properties.kind, `legacy ${name}`).toBeUndefined();
+      }
+      expect(legacy.get("knowledge_structured_search")?.description).toBe(
+        LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION,
+      );
+
+      // New kb-cli advertising experimental["kb/additive-inputs"]: gets `kind` and new description.
+      const upgraded = await listTools(
+        { name: "kb-cli", version: "1.1.4" },
+        { experimental: { "kb/additive-inputs": {} } },
+      );
+      for (const name of [
+        "knowledge_search",
+        "knowledge_search_all",
+        "knowledge_structured_search",
+      ]) {
+        expect(upgraded.get(name)?.properties.kind, `upgraded ${name}`).toEqual({
+          type: "string",
+          enum: ["guide", "code"],
+        });
+      }
+      expect(upgraded.get("knowledge_structured_search")?.description).toContain(
+        "kind (guide or code)",
+      );
+
+      // Non-kb-cli clients with empty capabilities still receive `kind`.
+      const other = await listTools({ name: "codex-mcp-client", version: "0.172.0" }, {});
+      for (const name of [
+        "knowledge_search",
+        "knowledge_search_all",
+        "knowledge_structured_search",
+      ]) {
+        expect(other.get(name)?.properties.kind, `other ${name}`).toEqual({
+          type: "string",
+          enum: ["guide", "code"],
+        });
+      }
+    } finally {
+      await endpoint.close();
+    }
   });
 });
 

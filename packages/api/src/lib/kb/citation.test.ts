@@ -16,6 +16,9 @@ const row: CitationSourceRow = {
   startByte: 10,
   endByte: 99,
   snippet: citationSnippet("😀 ".repeat(300).trim()),
+  kind: "guide",
+  displayTitle: "Fixture document",
+  section: ["Fixture section"],
   documentCitations: [{ label: "x", target: "javascript:alert(1)" }],
   assetRefs: [
     { path: ".assets/a.png", hash: `sha256:${"d".repeat(64)}`, size: 3, mime: "image/png" },

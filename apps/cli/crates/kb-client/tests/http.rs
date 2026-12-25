@@ -875,7 +875,7 @@ async fn tools_call_sends_exact_profile_headers_and_envelope() {
     assert_eq!(meta["io.modelcontextprotocol/protocolVersion"], MCP_PROFILE);
     assert_eq!(
         meta["io.modelcontextprotocol/clientCapabilities"],
-        json!({})
+        json!({"experimental": {"kb/additive-inputs": {}}})
     );
     let info = meta["io.modelcontextprotocol/clientInfo"]
         .as_object()
@@ -1905,4 +1905,95 @@ async fn numerical_envelope_equivalence_still_rejects_different_values() {
         .unwrap_err();
     assert_eq!(error, ClientError::MalformedResponse);
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn older_server_without_kind_is_admitted_and_rejects_kind_calls_locally() {
+    use kb_client::ToolName;
+    let mut tools = kb_client::mcp::catalog::catalog().unwrap();
+    let at = row(&tools, "knowledge_search");
+    tools[at]["inputSchema"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kind");
+    let hit_props = tools[at]["outputSchema"]["properties"]["data"]["properties"]["results"]
+        ["items"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["displayTitle", "kind", "section"] {
+        hit_props.remove(field);
+    }
+    let legacy_data = json!({
+        "results": [{
+            "knowledgeBaseId": KB_A,
+            "knowledgeBaseName": "Notes",
+            "path": "guide.md",
+            "documentId": null,
+            "commitSha": "0".repeat(40),
+            "blobSha": "1".repeat(40),
+            "contentHash": format!("sha256:{}", "2".repeat(64)),
+            "chunkIndex": 0,
+            "span": {"startToken": 0, "endToken": 3, "startByte": 0, "endByte": 12},
+            "snippet": "legacy hit",
+            "score": 0.5,
+            "mode": "hybrid",
+            "indexGenerationId": KB_A,
+            "freshness": "current",
+            "documentCitations": [],
+            "assetRefs": [],
+            "matchedRow": null
+        }],
+        "generationId": KB_A,
+        "freshness": "current",
+        "indexedCommitSha": "0".repeat(40),
+        "headSha": "0".repeat(40),
+        "indexNotices": []
+    });
+    let server = mock(move |r, _| {
+        if r.json()["method"] == "tools/list" {
+            rpc_result(r, json!({"resultType": "complete", "tools": tools}))
+        } else {
+            let envelope = json!({"schemaVersion": "kb/1", "data": legacy_data});
+            rpc_result(
+                r,
+                json!({
+                    "resultType": "complete",
+                    "isError": false,
+                    "structuredContent": envelope,
+                    "content": [{"type": "text", "text": envelope.to_string()}]
+                }),
+            )
+        }
+    })
+    .await;
+    let client = server.client(CANARY);
+    let advertised = client.verify_catalog(&fixture_control()).await.unwrap();
+    assert!(!advertised.supports_input_property(ToolName::KnowledgeSearch, "kind"));
+    // Passing `kind` to the older server is refused locally with ZERO HTTP call.
+    let err = client
+        .forward_tool(
+            ToolName::KnowledgeSearch,
+            json!({"kbId": KB_A, "query": "hello", "kind": "guide"}),
+            &fixture_control(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ClientError::Kb(KbError::Protocol(
+            kb_client::error::ProtocolError::InvalidInput(_)
+        ))
+    ));
+    assert_eq!(server.requests().len(), 1, "only tools/list hit the wire");
+    // Without `kind`, forwarding succeeds and validates the legacy output cleanly.
+    let ok = client
+        .forward_tool(
+            ToolName::KnowledgeSearch,
+            json!({"kbId": KB_A, "query": "hello"}),
+            &fixture_control(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok["isError"], json!(false));
+    assert_eq!(server.requests().len(), 2);
 }

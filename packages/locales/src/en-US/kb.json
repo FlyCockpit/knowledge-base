@@ -233,6 +233,12 @@
     "typeLabel": "Type",
     "titleLabel": "Title contains",
     "tagsLabel": "Tags (comma separated)",
+    "kindLabel": "Kind",
+    "kind": {
+      "all": "All",
+      "guide": "Guide",
+      "code": "Code"
+    },
     "queryInvalid": "Use valid Unicode text with at most 1024 characters in the query.",
     "typeInvalid": "Use valid Unicode text with at most 256 characters in the type.",
     "titleInvalid": "Use valid Unicode text with at most 256 characters in the title.",

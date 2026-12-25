@@ -642,11 +642,16 @@ async fn filters_before_eighty_candidate_cap_and_shared_cost_caps() {
         let names = (0..8)
             .map(|m| format!("a{:03}.md", n * 8 + m))
             .collect::<Vec<_>>();
+        // Distinct per-page text: page-level ranking collapses each arm to
+        // one hit per page and near-duplicate suppression drops a page whose
+        // text duplicates an already-kept page, so a reply of N needs N pages
+        // with distinct bodies.
         publish(
             &f,
             names
                 .iter()
-                .map(|p| (p.as_str(), Some("alpha".into())))
+                .enumerate()
+                .map(|(m, name)| (name.as_str(), Some(format!("alpha {n} {m}"))))
                 .collect(),
             &format!("search-many-docs-{n:04}"),
         );

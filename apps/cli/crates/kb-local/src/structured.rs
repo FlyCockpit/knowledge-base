@@ -24,12 +24,188 @@ pub struct StructuredRow {
     pub values: Map<String, Value>,
     pub span: CitationSpan,
 }
+/// A body heading: `b`yte offset of its line, ATX `l`evel 1-6, redacted `t`ext
+/// (TS twin `BodyHeading` in `chunk.ts`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyHeading {
+    pub b: u64,
+    pub l: u8,
+    pub t: String,
+}
+/// Longest heading text, in Unicode scalars (longer headings are cut, not dropped).
+pub const BODY_HEADING_MAX_SCALARS: usize = 120;
+/// Most headings persisted per document; the scan stops there (linear, bounded).
+pub const BODY_HEADINGS_MAX: usize = 512;
+/// Longest list title, in Unicode scalars (TS `DOCUMENT_LIST_TITLE_MAX`).
+pub const DOCUMENT_LIST_TITLE_MAX: usize = 200;
+
+/// Bounded scan of the document's ATX level 1-6 headings outside fenced code
+/// (fence tracking exactly like `extract_table_rows`), in source order with
+/// their line-start byte offsets. Heading text is cut to
+/// [`BODY_HEADING_MAX_SCALARS`] scalars; the stored values are redacted with
+/// the rest of the document metadata. Linear: at most one pass (TS twin
+/// `bodyHeadings` in `chunk.ts`).
+pub fn body_headings(body: &str) -> Vec<BodyHeading> {
+    let mut headings = vec![];
+    let mut fence: Option<(u8, usize)> = None;
+    let mut at = 0usize;
+    let mut lines = vec![];
+    for line in body.split_inclusive('\n') {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+            lines.push((at, &rest[..end]));
+            let tail = &rest[end..];
+            let width = if tail.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(!tail.is_empty())
+            };
+            at += end + width;
+            rest = &tail[width..];
+        }
+    }
+    for (start, text) in lines {
+        let open = marker(text);
+        if let Some((c, n)) = fence {
+            if open.is_some_and(|(m, k, _)| m == c && k >= n) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((c, n, _)) = open {
+            fence = Some((c, n));
+            continue;
+        }
+        // ATX heading: 0-3 leading spaces, 1-6 `#`s, then a space/tab.
+        let content = text.trim_start_matches(' ');
+        if text.len() - content.len() > 3 {
+            continue;
+        }
+        let hash = content.bytes().take_while(|b| *b == b'#').count();
+        if !(1..=6).contains(&hash) {
+            continue;
+        }
+        let rest = &content[hash..];
+        if !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        let label = rest.trim_start_matches([' ', '\t']);
+        let mut label = label.trim_end_matches(['\r', '\n']);
+        // An optional closing sequence: trailing `#`s alone, or after a space.
+        let mut end = label.len();
+        while end > 0 && label.as_bytes()[end - 1] == b'#' {
+            end -= 1;
+        }
+        if end == 0 {
+            label = "";
+        } else if end < label.len()
+            && (label.as_bytes()[end - 1] == b' ' || label.as_bytes()[end - 1] == b'\t')
+        {
+            label = &label[..end];
+        }
+        let label = js_trim(label);
+        if label.is_empty() {
+            continue;
+        }
+        let scalars: Vec<char> = label.chars().collect();
+        headings.push(BodyHeading {
+            b: start as u64,
+            l: hash as u8,
+            t: if scalars.len() <= BODY_HEADING_MAX_SCALARS {
+                label.to_owned()
+            } else {
+                scalars[..BODY_HEADING_MAX_SCALARS - 1]
+                    .iter()
+                    .collect::<String>()
+                    + "…"
+            },
+        });
+        if headings.len() == BODY_HEADINGS_MAX {
+            break;
+        }
+    }
+    headings
+}
+
+/// A document's display title for hit labels: a non-empty front-matter `title`
+/// string, else the body's first ATX level-1 heading (`# Title`, at most three
+/// leading spaces, closing `#`s dropped), trimmed and cut to
+/// [`DOCUMENT_LIST_TITLE_MAX`]. Null when neither exists. Fenced code is
+/// skipped, so a `# comment` in a shell block is never a title (TS twin
+/// `documentListTitle` in `documents-read.ts`).
+pub fn document_list_title(fm: &crate::markdown::YamlMap, body: &str) -> Option<String> {
+    let bound = |text: &str| -> Option<String> {
+        let collapsed = js_squash(text);
+        if collapsed.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = collapsed.chars().collect();
+        Some(if chars.len() <= DOCUMENT_LIST_TITLE_MAX {
+            collapsed
+        } else {
+            chars[..DOCUMENT_LIST_TITLE_MAX - 1]
+                .iter()
+                .collect::<String>()
+                + "…"
+        })
+    };
+    if let Some(crate::markdown::YamlValue::String(title)) = fm.get("title")
+        && let Some(bounded) = bound(title)
+    {
+        return Some(bounded);
+    }
+    let mut fence: Option<(u8, usize)> = None;
+    for line in body.split('\n') {
+        let open = marker(line);
+        if let Some((c, n)) = fence {
+            if open.is_some_and(|(m, k, _)| m == c && k >= n) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((c, n, _)) = open {
+            fence = Some((c, n));
+            continue;
+        }
+        // The text of a level-1 ATX heading line, else none (`atxHeadingText`).
+        let content = line.trim_start_matches(' ');
+        if line.len() - content.len() > 3 {
+            continue;
+        }
+        let rest = match content.strip_prefix('#') {
+            Some(rest) if rest.starts_with([' ', '\t']) || rest.is_empty() => rest,
+            _ => continue,
+        };
+        let mut text = js_trim(rest);
+        let mut end = text.len();
+        while end > 0 && text.as_bytes()[end - 1] == b'#' {
+            end -= 1;
+        }
+        if end == 0 {
+            text = "";
+        } else if end < text.len()
+            && (text.as_bytes()[end - 1] == b' ' || text.as_bytes()[end - 1] == b'\t')
+        {
+            text = js_trim(&text[..end]);
+        }
+        if let Some(title) = bound(text) {
+            return Some(title);
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredDocument {
     pub r#type: Option<String>,
     pub title: Option<String>,
     pub title_folded: Option<String>,
+    pub kind: String,
+    pub display_title: Option<String>,
+    pub headings: Vec<BodyHeading>,
     pub tags: Vec<String>,
     pub timestamp: String,
     pub rows: Vec<StructuredRow>,
@@ -61,6 +237,107 @@ fn invalid() -> StoreError {
 // JS trim includes BOM and excludes NEL; token segmentation uses White_Space.
 fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+/// JS `\s` (WhiteSpace ∪ LineTerminator ∪ BOM): NEL and the other
+/// non-space-separator controls are excluded, BOM is included.
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+/// Collapse JS-`\s` runs to one space and trim (TS `replace(/\s+/g, " ").trim()`).
+fn js_squash(text: &str) -> String {
+    let mut collapsed = String::new();
+    let mut space = false;
+    for c in text.chars() {
+        if js_space(c) {
+            space = !collapsed.is_empty();
+        } else {
+            if space {
+                collapsed.push(' ');
+                space = false;
+            }
+            collapsed.push(c);
+        }
+    }
+    collapsed
+}
+/// Body-only kind fallback over the ORIGINAL Markdown, before chunking: the
+/// share of fenced-code bytes (backtick and tilde fences, tracked exactly like
+/// `extract_table_rows`) among the body's nonblank UTF-8 bytes. >= 0.6 is code,
+/// anything else (including a body with no nonblank bytes) is a guide (TS twin
+/// `kindOfBody` in `structured.ts`).
+pub fn kind_of_body(body: &str) -> &'static str {
+    let mut fenced = 0usize;
+    let mut total = 0usize;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut lines = vec![];
+    for line in body.split_inclusive('\n') {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+            lines.push(&rest[..end]);
+            let tail = &rest[end..];
+            let width = if tail.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(!tail.is_empty())
+            };
+            rest = &tail[width..];
+        }
+    }
+    for text in lines {
+        let mark = marker(text);
+        if let Some((c, n)) = fence {
+            if mark.is_some_and(|(m, k, rest)| m == c && k >= n && js_trim(rest).is_empty()) {
+                fence = None;
+            }
+        } else if let Some((c, n, _)) = mark {
+            fence = Some((c, n));
+        }
+        // Nonblank UTF-8 bytes of the line (TS: `Buffer.byteLength(text.replace(/\s+/g, ""))`
+        // over the same content): `c.len_utf8()` is the byte length of every
+        // non-whitespace scalar, so multibyte prose weighs exactly as it does
+        // on the server and a document's stored kind is the same on both lanes.
+        let bytes = text
+            .chars()
+            .filter(|c| !js_space(*c))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if bytes > 0 {
+            total += bytes;
+        }
+        if fence.is_some() {
+            fenced += bytes;
+        }
+    }
+    if total == 0 {
+        return "guide";
+    }
+    if fenced as f64 / total as f64 >= 0.6 {
+        "code"
+    } else {
+        "guide"
+    }
+}
+/// Front-matter `kind`: NFC-trimmed and lowercased, only guide|code, else None
+/// (TS `declaredKind`).
+fn declared_kind(value: Option<&crate::markdown::YamlValue>) -> Option<String> {
+    match value {
+        Some(crate::markdown::YamlValue::String(s)) => {
+            let kind = normalize(s).to_lowercase();
+            (kind == "guide" || kind == "code").then_some(kind)
+        }
+        _ => None,
+    }
 }
 fn normalize(s: &str) -> String {
     js_trim(&s.nfc().collect::<String>()).to_owned()
@@ -377,6 +654,12 @@ pub fn extract_structured_document(
         r#type: field("type"),
         title_folded: title.as_deref().map(casefold_path_key),
         title,
+        // Explicit front-matter `kind` (case-normalized) wins; otherwise the
+        // body-ratio fallback decides. A document is always resolved here, so
+        // everything stored through this path carries a usable kind.
+        kind: declared_kind(fm.get("kind")).unwrap_or_else(|| kind_of_body(body).to_owned()),
+        display_title: document_list_title(fm, body),
+        headings: body_headings(body),
         tags,
         timestamp: timestamp.into(),
         rows: extract_table_rows(body)?,

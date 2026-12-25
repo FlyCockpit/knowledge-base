@@ -76,6 +76,48 @@ fn shared_numeric_cells_and_raw_filter_transport_match_javascript() {
     }
 }
 #[test]
+fn kind_fallback_counts_utf8_bytes_and_declared_kind_wins_over_body_and_type() {
+    // The ratio runs over nonblank UTF-8 bytes (TS `Buffer.byteLength`), not
+    // scalars: the two cases below flip in opposite directions, so no
+    // denominator quirk can fake a pass — counting scalars (or JS UTF-16 code
+    // units) makes A code / B guide, while the byte rule says A guide / B code.
+    // A multibyte prose body must weigh its real bytes, or the two lanes would
+    // store different kinds for the same document and disagree on filter
+    // membership and the code multiplier.
+    let a = "十个字的说明文档。\n```\nabcdefghijklmno\n```\n";
+    assert_eq!(
+        structured(a).kind,
+        "guide",
+        "9 CJK prose scalars = 27 bytes, 15 ASCII fence bytes: 15/42 < 0.6"
+    );
+    let b = "prose line\n```\n十个字十个字十个字。\n```\n";
+    assert_eq!(
+        structured(b).kind,
+        "code",
+        "10 ASCII prose scalars = 10 bytes, 9 CJK fence scalars = 27 bytes: 27/37 >= 0.6"
+    );
+    // Declared kind beats the body fallback, is NFC-trimmed + lowercased,
+    // only guide|code, and is independent of `type`.
+    assert_eq!(
+        structured("---\nkind: code\n---\nplain prose body").kind,
+        "code"
+    );
+    assert_eq!(
+        structured("---\nkind: Guide\n---\n```\ncode\n```\n").kind,
+        "guide"
+    );
+    assert_eq!(
+        structured("---\ntype: guide\nkind: code\n---\nprose").kind,
+        "code"
+    );
+    // Unknown names and non-strings fall back to the body, never default to guide.
+    assert_eq!(
+        structured("---\nkind: Reference\n---\n```\ncode\n```\n").kind,
+        "code"
+    );
+    assert_eq!(structured("---\nkind: 42\n---\nprose body").kind, "guide");
+}
+#[test]
 fn tags_preserve_first_seen_order_normalization_and_exact_case_at_source_cap() {
     assert!(structured("").tags.is_empty());
     let md = "---\ntags: [\" é \", \"é\", \"É\", \"\\uFEFFé\\uFEFF\", \" \", true, 7, null, \"z\", \"z\"]\n---\n";

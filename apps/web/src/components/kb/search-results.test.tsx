@@ -1,5 +1,6 @@
 import enCommon from "@knowledge-base/locales/src/en-US/common.json";
 import enKb from "@knowledge-base/locales/src/en-US/kb.json";
+import { skipToken } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import type { ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
@@ -8,11 +9,13 @@ import {
   type CitationHitLike,
   citationTarget,
   hasStructuredFilters,
+  hybridSearchInput,
   parseTags,
   RelevanceDetails,
   SearchResultList,
   searchDraftSchema,
   searchView,
+  structuredInput,
 } from "@/components/kb/search-results";
 import { renderWithTestRouter as renderToStaticMarkup } from "@/lib/router-test-utils";
 import type { HitRelevance } from "@/lib/search-relevance";
@@ -32,6 +35,9 @@ const hit: CitationHitLike = {
   chunkIndex: 2,
   span: { startToken: 0, endToken: 10, startByte: 0, endByte: 40 },
   snippet: "install the thing",
+  displayTitle: "Setup guide",
+  kind: "guide",
+  section: ["Setup"],
   score: 0.5,
   mode: "hybrid",
   indexGenerationId: "g".repeat(24),
@@ -341,8 +347,12 @@ describe("structured filters", () => {
     },
   );
   it("any filter switches to the structured service", () => {
-    expect(hasStructuredFilters({ type: "", title: "", tags: "" })).toBe(false);
-    expect(hasStructuredFilters({ type: "note", title: "", tags: "" })).toBe(true);
+    expect(hasStructuredFilters({ type: "", title: "", tags: "", kind: "" })).toBe(false);
+    expect(hasStructuredFilters({ type: "note", title: "", tags: "", kind: "" })).toBe(true);
+    // Kind counts only when there is no query to keep in hybrid search.
+    expect(hasStructuredFilters({ type: "", title: "", tags: "", kind: "code", query: "" })).toBe(
+      true,
+    );
   });
 });
 
@@ -479,5 +489,172 @@ describe("relevance details (the meter's popover)", () => {
     const html = renderDetails(relevance({ semantic: -0.12 }), "external");
     expect(html).toContain("-0.12");
     expect(enKb.search.relevance.explain).toMatch(/0 or less/);
+  });
+});
+
+describe("page title, kind and section labels", () => {
+  const codeHit: CitationHitLike = {
+    ...hit,
+    path: "src/lib/deep/search-index.ts",
+    displayTitle: "Search index internals",
+    kind: "code",
+    section: ["Search", "Ranking"],
+  };
+  it("shows the page's display title with the path below it", () => {
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [codeHit],
+          meta: data,
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).toContain("Search index internals");
+    expect(out).toContain("src/lib/deep/search-index.ts");
+  });
+  it("falls back to the basename when the page has no stored title", () => {
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [{ ...codeHit, displayTitle: null }],
+          meta: data,
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).toContain("search-index.ts");
+  });
+  it("labels the page kind as a pill and the section as one joined breadcrumb line", () => {
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [codeHit],
+          meta: data,
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).toContain(enKb.search.kind.code);
+    expect(out).toContain('data-testid="search-hit-kind"');
+    expect(out).toContain("Search › Ranking");
+    // A legacy page without metadata kind shows no pill and keeps its section label.
+    const legacy = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [{ ...codeHit, kind: null, section: ["Setup"] }],
+          meta: data,
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(legacy).not.toContain('data-testid="search-hit-kind"');
+    expect(legacy).toContain(i18n.t("search.chunk", { index: 3 }));
+  });
+  it("a page with no section shows no section line", () => {
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [{ ...codeHit, section: [] }],
+          meta: data,
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).not.toContain("Search › Ranking");
+  });
+  it("renders a legacy hit whose optional title/kind/section fields are absent without crashing", () => {
+    const { displayTitle: _t, kind: _k, section: _s, ...legacyHit } = codeHit;
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [
+            {
+              ...legacyHit,
+              relevance: { semantic: 0.71, semanticRank: 1, keyword: true, keywordRank: 1 },
+            },
+          ],
+          meta: { ...data, calibration: "embeddinggemma-2-q8_0" },
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).toContain("search-index.ts");
+    expect(out).toContain("how close is this match?");
+  });
+});
+
+describe("kind filter wiring", () => {
+  const draft = { query: "", type: "", title: "", tags: "", kind: "" };
+  it("kind alone browses structured; a query with a kind stays hybrid with the kind", () => {
+    expect(hasStructuredFilters(draft)).toBe(false);
+    expect(hasStructuredFilters({ ...draft, kind: "guide" })).toBe(true);
+    expect(hasStructuredFilters({ ...draft, query: "sourdough", kind: "guide" })).toBe(false);
+    expect(
+      hasStructuredFilters({ ...draft, query: "sourdough", kind: "guide", type: "note" }),
+    ).toBe(true);
+    expect(hybridSearchInput("kb1", { query: "sourdough", kind: "guide" }, false)).toEqual({
+      kbId: "kb1",
+      query: "sourdough",
+      kind: "guide",
+    });
+    expect(hybridSearchInput("kb1", { query: "sourdough", kind: "" }, false)).toEqual({
+      kbId: "kb1",
+      query: "sourdough",
+    });
+    expect(hybridSearchInput("kb1", { query: "sourdough", kind: "code" }, true)).toBe(skipToken);
+    expect(structuredInput("kb1", { ...draft, kind: "code" })).toEqual({
+      kbId: "kb1",
+      kind: "code",
+    });
+    // If other filters force the structured service, the query and kind ride along.
+    expect(structuredInput("kb1", { ...draft, query: "sourdough", kind: "guide" })).toEqual({
+      kbId: "kb1",
+      query: "sourdough",
+      kind: "guide",
+    });
+    expect(structuredInput("kb1", draft)).toEqual({ kbId: "kb1" });
+  });
+  it("the draft schema accepts the kind values the select offers", () => {
+    expect(searchDraftSchema.safeParse({ ...draft, kind: "guide" }).success).toBe(true);
+    expect(searchDraftSchema.safeParse({ ...draft, kind: "code" }).success).toBe(true);
+    expect(searchDraftSchema.safeParse({ ...draft, kind: "" }).success).toBe(true);
+    expect(searchDraftSchema.safeParse({ ...draft, kind: "everything" }).success).toBe(false);
   });
 });

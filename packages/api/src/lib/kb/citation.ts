@@ -24,6 +24,12 @@ export type CitationSourceRow = {
   assetRefs: unknown;
   /** The exact stored table row resolved from this chunk's structured-row references. */
   matchedRow?: unknown;
+  /** The page's stored kind ("guide" | "code"), or null when the metadata has none (legacy). */
+  kind: string | null;
+  /** The page's stored display title, or null when the metadata has none (legacy). */
+  displayTitle: string | null;
+  /** Bounded section breadcrumb (at most 3 stored heading titles) of the chunk's position. */
+  section: string[];
 };
 
 const storedCitations = z.array(docCitationSchema).max(100);
@@ -72,6 +78,11 @@ export function projectCitationHit(
     },
     // Plain text on every transport (MCP included); the span stays exact.
     snippet: row.snippet,
+    // Stored page metadata projected verbatim (already redacted at write time); a legacy page
+    // without metadata kind/title is null so consumers can tell "no kind" from "guide".
+    displayTitle: row.displayTitle,
+    kind: row.kind === "guide" || row.kind === "code" ? row.kind : null,
+    section: row.section,
     score: context.score,
     mode: context.mode ?? "hybrid",
     indexGenerationId: row.generationId,

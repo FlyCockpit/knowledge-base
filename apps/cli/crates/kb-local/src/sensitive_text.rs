@@ -403,6 +403,24 @@ pub fn redact_sensitive_substrings(text: &str) -> String {
     out
 }
 
+/// The safe metadata projection (TS twin `redactForEmbed`): `None` when a
+/// credential pattern refuses the whole text, otherwise the text with every
+/// sealed placeholder replaced by the fixed marker.
+pub fn redact_for_embed(text: &str) -> Option<String> {
+    if contains_known_credential_patterns(text) {
+        return None;
+    }
+    let mut safe = String::with_capacity(text.len());
+    let mut last = 0;
+    for range in crate::markdown::sealed_ranges(text) {
+        safe.push_str(&text[last..range.start]);
+        safe.push_str(SEALED_EMBED_MARKER);
+        last = range.end;
+    }
+    safe.push_str(&text[last..]);
+    Some(safe)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

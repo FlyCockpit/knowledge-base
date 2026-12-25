@@ -10,12 +10,14 @@ import {
   LIVE_JOB_STATES_SQL,
   UNFINISHED_GENERATION_STATES_SQL,
 } from "./build-liveness";
+import { scheduleIndexBuild } from "./generations";
 import {
   fsyncDirectory,
   parseIndexFileName,
   removeGenerationFiles,
   unlinkIndexFile,
 } from "./index-file/files";
+import { generationFilePath } from "./index-file/format";
 import { KB_LIMITS } from "./limits";
 import { checkoutPinnedSession, type LockQuery } from "./lock";
 import { QUERY_SCRUB_MS } from "./query-embedding";
@@ -55,6 +57,8 @@ export const RETENTION_PAGE_SIZE = 100;
 export const INDEX_TEMP_GRACE_MS = 5 * MINUTE;
 /** Directory entries the index reconciler examines per pass. */
 export const INDEX_RECONCILE_ENTRIES = 1000;
+/** Maximum KBs scheduled for kind-metadata backfill per hourly sweep tick. */
+export const KIND_BACKFILL_MAX_PER_TICK = 50;
 
 export type RetentionSweepOptions = {
   connectionString: string;
@@ -77,6 +81,13 @@ export type RetentionOptions = RetentionSweepOptions & {
   indexDirEntryCap?: number;
   /** Test seam: directory opener (counts dirents read). */
   openIndexDir?: (path: string) => Promise<AsyncIterable<Dirent> & { close(): Promise<void> }>;
+  /** Test seam: maximum KBs backfilled per tick (default KIND_BACKFILL_MAX_PER_TICK). */
+  kindBackfillLimit?: number;
+  /**
+   * Read-only inspector for active index files lacking `kind` metadata. Injected by the worker
+   * from `./index-file/reader` so main server entries importing `retention.ts` never load SQLite.
+   */
+  inspectKindBackfill?: (filePath: string) => boolean;
 };
 
 /**
@@ -623,6 +634,91 @@ export function deleteExpiredAuditEvents(options: RetentionSweepOptions): Promis
   );
 }
 
+/**
+ * Bounded, idempotent server-side metadata backfill sweep (CLI twin `schedule_kind_rebuilds`):
+ * walks ACTIVE KBs whose active COMPLETE generation is already at `desiredEpoch`, inspects the
+ * active SQLite file read-only for missing `kind` metadata (via `options.inspectKindBackfill`,
+ * supplied by the worker from `./index-file/reader`), and schedules one vector-reusing index build
+ * (`scheduleIndexBuild`) per matching KB up to `kindBackfillLimit` per tick. Once scheduled,
+ * `desiredEpoch` advances so subsequent ticks never double-schedule the same KB.
+ */
+export async function scheduleKindBackfillRebuilds(options: RetentionOptions): Promise<number> {
+  const maxPerTick = options.kindBackfillLimit ?? KIND_BACKFILL_MAX_PER_TICK;
+  const inspect = options.inspectKindBackfill;
+  if (maxPerTick <= 0 || !inspect) return 0;
+  const pageSize = options.pageSize ?? RETENTION_PAGE_SIZE;
+  let afterId = "";
+  let scheduled = 0;
+  for (let page = 1; scheduled < maxPerTick; page++) {
+    const lease = await checkoutPinnedSession({
+      connectionString: options.connectionString,
+      opId: randomUUID(),
+    });
+    let candidates: Array<{ id: string; generationId: string }>;
+    try {
+      candidates = (
+        await lease.query<{ id: string; generationId: string }>(
+          `SELECT k.id, k."activeGenerationId" AS "generationId"
+             FROM knowledge_base k
+             JOIN index_generation g ON g.id = k."activeGenerationId"
+            WHERE k.state = 'ACTIVE'
+              AND k.id > $1
+              AND g.state = 'COMPLETE'
+              AND g.epoch = k."desiredEpoch"
+            ORDER BY k.id
+            LIMIT $2`,
+          [afterId, pageSize],
+        )
+      ).rows;
+      for (const candidate of candidates) {
+        if (scheduled >= maxPerTick) break;
+        await options.beforeRow?.(candidate.id);
+        let filePath: string;
+        try {
+          filePath = generationFilePath(options.indexDir, candidate.id, candidate.generationId);
+        } catch {
+          continue;
+        }
+        if (!inspect(filePath)) continue;
+        try {
+          const didSchedule = await lease.transaction(async (query) => {
+            const locked = (
+              await query<{ id: string }>(
+                `SELECT k.id
+                   FROM knowledge_base k
+                   JOIN index_generation g ON g.id = k."activeGenerationId"
+                  WHERE k.id = $1
+                    AND k.state = 'ACTIVE'
+                    AND k."activeGenerationId" = $2
+                    AND g.state = 'COMPLETE'
+                    AND g.epoch = k."desiredEpoch"
+                  FOR UPDATE OF k SKIP LOCKED`,
+                [candidate.id, candidate.generationId],
+              )
+            ).rows[0];
+            if (!locked) return false;
+            const built = await scheduleIndexBuild(query, candidate.id);
+            return built !== null;
+          });
+          if (didSchedule) scheduled += 1;
+        } catch (error) {
+          logInternalError("kb.retention-row", error, {
+            sweep: "kind-backfill",
+            rowId: candidate.id,
+          });
+        }
+      }
+    } finally {
+      await lease.close();
+    }
+    if (candidates.length === 0) break;
+    afterId = candidates[candidates.length - 1]!.id;
+    await options.afterPage?.(page);
+    if (candidates.length < pageSize) break;
+  }
+  return scheduled;
+}
+
 export type RetentionSchedule = "minute" | "hourly";
 export type RetentionClassName =
   | "queryData"
@@ -652,7 +748,8 @@ export const RETENTION_CLASSES: Record<
       const { purged } = await purgeRetiredGenerations(options);
       const released = await releaseStaleBuildReservations(options);
       const { removed } = await reconcileIndexFiles(options);
-      return purged + released + removed;
+      const backfilled = await scheduleKindBackfillRebuilds(options);
+      return purged + released + removed + backfilled;
     },
   },
   operationReceipts: {

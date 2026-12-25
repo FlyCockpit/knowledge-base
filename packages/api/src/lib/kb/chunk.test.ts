@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BODY_HEADING_MAX_SCALARS,
+  BODY_HEADINGS_MAX,
+  bodyHeadings,
   CHUNK_OVERLAP,
   CHUNK_WORDS,
   type ChunkedBody,
@@ -102,6 +105,44 @@ describe("source-preserving chunks", () => {
     expect(citationSnippet("😀".repeat(240))).toBe("😀".repeat(240));
     expect(citationSnippet("😀".repeat(241))).toBe(`${"😀".repeat(239)}…`);
     expect(citationSnippet("e\u0301".repeat(121))).toBe(`${"e\u0301".repeat(119)}e…`);
+  });
+});
+
+describe("bodyHeadings", () => {
+  it("scans ATX 1-6 headings outside fenced code with line byte offsets", () => {
+    const body =
+      "# One\n\nprose\n\n#### Deep  four ####\n\n```sh\n#!/bin/sh\n# not a heading\n```\n\n~~~\n# no\n~~~\n## Two\n";
+    expect(bodyHeadings(body)).toEqual([
+      { b: 0, l: 1, t: "One" },
+      // Byte offset of the line start: "# One\n" (6) + "\n" (1) + "prose\n" (6) + "\n" (1).
+      { b: 14, l: 4, t: "Deep  four" },
+      // The `#` lines inside the ``` fence and the tilde block are excluded.
+      { b: body.indexOf("## Two"), l: 2, t: "Two" },
+    ]);
+  });
+  it("requires a space after the hashes and drops only a whole trailing run", () => {
+    // `#nospace` and four-space indented code are not headings; empty ones are dropped.
+    expect(bodyHeadings("#nospace\n    # indented code\n#\n# \n# Kept#\n")).toEqual([
+      // "#nospace\n"(9) + "    # indented code\n"(20) + "#\n"(2) + "# \n"(3).
+      { b: 34, l: 1, t: "Kept#" },
+    ]);
+    expect(bodyHeadings("### Run ###\n")[0]?.t).toBe("Run");
+  });
+  it("cuts heading text to scalars and stops at the document cap", () => {
+    const cut = bodyHeadings(`# ${"é".repeat(300)}\n`);
+    expect(Array.from(cut[0]!.t)).toHaveLength(BODY_HEADING_MAX_SCALARS);
+    expect(cut[0]!.t.endsWith("…")).toBe(true);
+    const many = Array.from({ length: BODY_HEADINGS_MAX + 10 }, (_, i) => `# h${i}\n`).join("");
+    expect(bodyHeadings(many)).toHaveLength(BODY_HEADINGS_MAX);
+  });
+  it("is linear on pathological heading lines", () => {
+    const started = Date.now();
+    // A lone `#` after the hashes stays heading text (GFM), like documentListTitle.
+    expect(bodyHeadings(`#${" ".repeat(200_000)}#${" ".repeat(200_000)}`)).toEqual([
+      { b: 0, l: 1, t: "#" },
+    ]);
+    expect(bodyHeadings(`# ${"x".repeat(200_000)}`)[0]?.l).toBe(1);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
 

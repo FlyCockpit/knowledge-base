@@ -277,6 +277,9 @@ const SEARCH_HIT = {
   chunkIndex: 2,
   span: { startToken: 7, endToken: 19, startByte: 41, endByte: 133 },
   snippet: "Fixture snippet with ünïcödé 😀 text",
+  displayTitle: "Fixture document",
+  kind: "guide",
+  section: ["Fixture section"],
   score: 0.03278688524590164,
   mode: "structured",
   indexGenerationId: FIXTURE_KB_ID,
@@ -537,6 +540,7 @@ function addConformanceCases(base: Record<string, FixtureRow>): KbFixtureCorpus[
   row("knowledge_search_all").validInputVariants.push(
     { label: "all-readable", value: { query: "fixture query" } },
     { label: "query-1024-astral-scalars", value: { ...searchAll, query: "😀".repeat(1024) } },
+    { label: "kind-filter", value: { ...searchAll, kind: "guide" } },
     {
       label: "kb-ids-64",
       value: { ...searchAll, kbIds: Array.from({ length: 64 }, () => FIXTURE_KB_ID) },

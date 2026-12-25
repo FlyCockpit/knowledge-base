@@ -1283,6 +1283,13 @@
           "pattern": "^[a-z0-9]{24,32}$",
           "type": "string"
         },
+        "kind": {
+          "enum": [
+            "guide",
+            "code"
+          ],
+          "type": "string"
+        },
         "limit": {
           "maximum": 20,
           "minimum": 1,
@@ -1316,6 +1323,13 @@
           "minItems": 1,
           "type": "array"
         },
+        "kind": {
+          "enum": [
+            "guide",
+            "code"
+          ],
+          "type": "string"
+        },
         "limitPerBase": {
           "maximum": 10,
           "minimum": 1,
@@ -1334,7 +1348,7 @@
     },
     "knowledge_structured_search": {
       "additionalProperties": false,
-      "description": "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.",
+      "description": "Send at least one filter: query, kind (guide or code), type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before.",
       "properties": {
         "cursor": {
           "anyOf": [
@@ -1349,6 +1363,13 @@
         },
         "kbId": {
           "pattern": "^[a-z0-9]{24,32}$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "guide",
+            "code"
+          ],
           "type": "string"
         },
         "limit": {

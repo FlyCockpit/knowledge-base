@@ -5459,6 +5459,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5468,11 +5469,15 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -5512,6 +5517,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5521,6 +5527,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -5533,6 +5540,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
                 "span": {
                   "endByte": 133,
@@ -5572,6 +5582,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5581,6 +5592,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -5593,6 +5605,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -5655,6 +5670,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5664,6 +5680,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -5674,6 +5691,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -5787,6 +5807,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5796,6 +5817,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -5808,6 +5830,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -5847,6 +5872,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -5856,6 +5882,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -5866,6 +5893,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -6141,6 +6171,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -6150,6 +6181,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -6162,6 +6194,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -6205,6 +6240,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -6214,6 +6250,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -6227,6 +6264,9 @@
                 "path": "docs/guide.md",
                 "rank": 0,
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -6303,6 +6343,17 @@
             ],
             "limitPerBase": 4,
             "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          }
+        },
+        {
+          "label": "kind-filter",
+          "value": {
+            "kbIds": [
+              "abcdefghijklmnopqrstuvwx"
+            ],
+            "kind": "guide",
+            "limitPerBase": 4,
+            "query": "fixture query"
           }
         },
         {
@@ -6430,6 +6481,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -6439,6 +6491,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -6452,6 +6505,9 @@
                 "path": "docs/guide.md",
                 "rank": 1,
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -6774,6 +6830,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -6783,6 +6840,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -6793,6 +6851,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,
@@ -6948,6 +7009,7 @@
                 "chunkIndex": 2,
                 "commitSha": "0000000000000000000000000000000000000000",
                 "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "displayTitle": "Fixture document",
                 "documentCitations": [
                   {
                     "label": "Episode",
@@ -6957,6 +7019,7 @@
                 "documentId": "doc-guide",
                 "freshness": "stale",
                 "indexGenerationId": "abcdefghijklmnopqrstuvwx",
+                "kind": "guide",
                 "knowledgeBaseId": "abcdefghijklmnopqrstuvwx",
                 "knowledgeBaseName": "Fixture knowledge base",
                 "matchedRow": {
@@ -6967,6 +7030,9 @@
                 "mode": "structured",
                 "path": "docs/guide.md",
                 "score": 0.03278688524590164,
+                "section": [
+                  "Fixture section"
+                ],
                 "snippet": "Fixture snippet with ünïcödé 😀 text",
                 "span": {
                   "endByte": 133,

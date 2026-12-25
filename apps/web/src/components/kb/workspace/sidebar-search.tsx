@@ -1,5 +1,12 @@
 import { Button } from "@knowledge-base/ui/components/button";
 import { Input } from "@knowledge-base/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@knowledge-base/ui/components/select";
 import { Skeleton } from "@knowledge-base/ui/components/skeleton";
 import { cn } from "@knowledge-base/ui/lib/utils";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,6 +18,7 @@ import { InlineRetry } from "@/components/inline-retry";
 import { kbDocumentHref } from "@/components/kb/kb-links";
 import { routerClick } from "@/components/kb/kb-list";
 import { type CitationHitLike, searchView } from "@/components/kb/search-results";
+import { StatusPill } from "@/components/status-pill";
 import { useKbAccessLoss } from "@/hooks/use-kb-editor";
 import { headingForSnippet } from "@/lib/kb-workspace/snippet-heading";
 import {
@@ -23,6 +31,16 @@ import { orpc } from "@/utils/orpc";
 
 /** Query length bound of the hybrid search input (Unicode scalars, as the KB home's search). */
 const QUERY_MAX = 1024;
+
+/** The workspace sidebar's hybrid request (kind filter included, nothing before a query). */
+export const sidebarSearchInput = (kbId: string, query: string, kind: "" | "guide" | "code") =>
+  query.trim() === ""
+    ? skipToken
+    : {
+        kbId,
+        query: query.trim(),
+        ...(kind === "guide" || kind === "code" ? { kind } : {}),
+      };
 
 /**
  * Search in the workspace sidebar: the KB's hybrid search (the same request
@@ -44,10 +62,12 @@ export function SidebarSearch({
   const { t } = useTranslation("kb");
   const queryClient = useQueryClient();
   const inputId = useId();
+  const kindId = useId();
   const [draft, setDraft] = useState("");
   const [submitted, setSubmitted] = useState<string | null>(null);
+  const [kind, setKind] = useState<"" | "guide" | "code">("");
   const query = submitted?.trim() ?? "";
-  const input = query !== "" ? { kbId, query } : skipToken;
+  const input = sidebarSearchInput(kbId, query, kind);
   const hybrid = useQuery(orpc.search.hybrid.queryOptions({ input, retry: false }));
   const lost = useKbAccessLoss(kbId, [hybrid.error]);
   const view = searchView({
@@ -110,6 +130,26 @@ export function SidebarSearch({
         >
           <Search aria-hidden className="size-4" />
         </Button>
+        <label htmlFor={kindId} className="sr-only">
+          {t("search.kindLabel")}
+        </label>
+        <Select
+          value={kind}
+          onValueChange={(value) => setKind(value === "guide" || value === "code" ? value : "")}
+        >
+          <SelectTrigger id={kindId} size="touch" className="w-fit shrink-0 gap-1 px-2">
+            <SelectValue>
+              {kind === "" ? t("search.kind.all") : t(`search.kind.${kind}`)}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {(["", "guide", "code"] as const).map((value) => (
+              <SelectItem key={value || "all"} value={value} className="min-h-[44px]">
+                {value === "" ? t("search.kind.all") : t(`search.kind.${value}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </form>
       <div
         className="min-h-0 flex-1 overflow-y-auto overflow-x-clip p-2"
@@ -259,8 +299,11 @@ function SidebarHit({
         className="block min-h-11 space-y-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 truncate font-mono text-sm font-medium" title={hit.path}>
-            {hit.path.slice(slash + 1)}
+          <span
+            className="min-w-0 truncate font-mono text-sm font-medium"
+            title={hit.displayTitle ?? hit.path}
+          >
+            {hit.displayTitle ?? hit.path.slice(slash + 1)}
           </span>
           {band && band.band !== "neutral" && (
             <span
@@ -269,6 +312,24 @@ function SidebarHit({
               data-band={band.band}
             >
               {t(`search.relevance.band.${band.band}`)}
+            </span>
+          )}
+        </span>
+        <span className="flex min-w-0 items-center gap-2">
+          {hit.kind && (
+            <StatusPill
+              tone={hit.kind === "guide" ? "good" : "info"}
+              data-testid="workspace-search-kind"
+            >
+              {t(`search.kind.${hit.kind}`)}
+            </StatusPill>
+          )}
+          {(hit.section?.length ?? 0) > 0 && (
+            <span
+              className="line-clamp-1 min-w-0 flex-1 text-xs text-muted-foreground"
+              title={(hit.section ?? []).join(" › ")}
+            >
+              {(hit.section ?? []).join(" › ")}
             </span>
           )}
         </span>

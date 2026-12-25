@@ -13,6 +13,7 @@ import {
   bitDimensions,
   calibrationIds,
   chunkTextHash,
+  exactPathQuery,
   float32Bytes,
   ftsMatch,
   ftsUnits,
@@ -22,6 +23,7 @@ import {
   indexedRowsForDocument,
   indexPragmas,
   int8Scale,
+  isIdentifierQuery,
   pad8,
   perChunkBytes,
   quantizeInt8,
@@ -328,5 +330,49 @@ describe("byte estimates", () => {
     const chunks = built.expected.chunkCount;
     const estimate = chunks * perChunkBytes(quantization, dims, Buffer.byteLength(`${text} 00 00`));
     expect(statSync(built.path).size).toBeLessThanOrEqual(estimate + 64 * 4096);
+  });
+});
+
+describe("isIdentifierQuery", () => {
+  it("accepts snake_case, inner camelCase, ::, calls and filenames with known extensions", () => {
+    expect(isIdentifierQuery("retry_checkout_payment")).toBe(true);
+    expect(isIdentifierQuery("retryCheckoutPayment")).toBe(true);
+    expect(isIdentifierQuery("err4xx")).toBe(true);
+    expect(isIdentifierQuery("v2Api")).toBe(true);
+    expect(isIdentifierQuery("std::vec::Vec")).toBe(true);
+    expect(isIdentifierQuery("token(id)")).toBe(true);
+    expect(isIdentifierQuery("lookup()")).toBe(true);
+    expect(isIdentifierQuery("fn_call()")).toBe(true);
+    expect(isIdentifierQuery("$foo(1)")).toBe(true);
+    expect(isIdentifierQuery("checkout-retry.ts")).toBe(true);
+    expect(isIdentifierQuery("src/lib/reader.rs")).toBe(true);
+    expect(isIdentifierQuery("how do I fix retry_checkout_payment")).toBe(true);
+  });
+
+  it("rejects ordinary prose, acronyms, .docx, e-mail, spaced parens and hyphenated words", () => {
+    expect(isIdentifierQuery("how often should I water tomato plants")).toBe(false);
+    expect(isIdentifierQuery("what is AI")).toBe(false);
+    expect(isIdentifierQuery("export a JSON file")).toBe(false);
+    expect(isIdentifierQuery("Next.js app router guide")).toBe(false);
+    expect(isIdentifierQuery("send an e-mail to support")).toBe(false);
+    expect(isIdentifierQuery("my-note-without-extension")).toBe(false);
+    expect(isIdentifierQuery('a quoted "phrase of words" here')).toBe(false);
+    expect(isIdentifierQuery("upload the .docx report")).toBe(false);
+    expect(isIdentifierQuery("lookup ()")).toBe(false);
+    expect(isIdentifierQuery("the API (beta)")).toBe(false);
+    expect(isIdentifierQuery("foo!bar.ts")).toBe(false);
+    expect(isIdentifierQuery("")).toBe(false);
+  });
+
+  it("matches Rust Unicode White_Space rules for \\u0085 (whitespace) and \\uFEFF (not whitespace)", () => {
+    expect(isIdentifierQuery("file.rs\uFEFF")).toBe(false);
+    expect(exactPathQuery("file.rs\uFEFF")).toBeNull();
+    expect(isIdentifierQuery("open\uFEFFfile.rs")).toBe(false);
+    expect(exactPathQuery("open\uFEFFfile.rs")).toBeNull();
+
+    expect(isIdentifierQuery("file.rs\u0085")).toBe(true);
+    expect(exactPathQuery("file.rs\u0085")).toBe("file.rs");
+    expect(isIdentifierQuery("open\u0085file.rs")).toBe(true);
+    expect(exactPathQuery("open\u0085file.rs")).toBe("file.rs");
   });
 });

@@ -97,6 +97,9 @@ const hit = (path: string, rowIndex: number): IndexCitationRow => ({
   snippet: "alpha beta",
   documentCitations: [],
   assetRefs: [],
+  kind: null,
+  displayTitle: null,
+  section: [],
 });
 const index = vi.hoisted(() => ({
   activeGenerationId: "g".repeat(24) as string | null,
@@ -386,6 +389,18 @@ describe("queryless structured operation", () => {
     expect(second.items.map((h) => h.path)).toEqual(["b.md"]);
     expect(second.nextCursor).toBeNull();
     expect(read.mock.calls.at(-1)?.[0].task.input.after).toEqual({ path: "a.md", rowIndex: 3 });
+  });
+
+  it("passes kindFilter into queryless structured searches", async () => {
+    for (const kind of ["guide", "code"] as const) {
+      read.mockClear();
+      await structuredSearchKnowledgeBase(options, actor, { kbId, kind });
+      expect(read).toHaveBeenCalledOnce();
+      expect(read.mock.calls[0]?.[0].task).toMatchObject({
+        kind: "queryless",
+        input: { kindFilter: kind },
+      });
+    }
   });
 
   it("rejects a cursor bound to other filters, another actor, or tampering", async () => {

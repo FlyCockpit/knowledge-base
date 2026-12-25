@@ -4,17 +4,54 @@ import { CredentialCapacityError } from "@knowledge-base/api/lib/kb/credential-q
 import { KbAdmissionError } from "@knowledge-base/api/lib/kb/principal";
 import { getKbRuntime, type KbRuntimeConfig } from "@knowledge-base/api/lib/kb/runtime";
 import { logInternalError } from "@knowledge-base/env/log";
-import { classifyInboundRequest, createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  classifyInboundRequest,
+  createMcpHandler,
+  McpServer,
+} from "@modelcontextprotocol/server";
 import pkg from "../../package.json" with { type: "json" };
 import { createAdmissionGate } from "./admission";
 import type { BearerAdmission, BearerAdmitter } from "./context";
-import { type Discovery, decideDiscovery, loadDiscoveryInputs } from "./discovery";
+import {
+  type Discovery,
+  type DiscoveryBuildOptions,
+  decideDiscovery,
+  loadDiscoveryInputs,
+} from "./discovery";
 import { admissionErrorResponse } from "./errors";
 import { bindTools } from "./tools";
 
 const REQUEST_BYTES = 1024 * 1024;
 const MODERN_DISCOVERY_METHODS = new Set(["server/discover", "tools/list"]);
 const LEGACY_DISCOVERY_METHODS = new Set(["initialize", "server/discover", "tools/list"]);
+const ADDITIVE_INPUTS_CAPABILITY = "kb/additive-inputs";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * True for `tools/list` requests from legacy `kb-cli` (v1.0.0..v1.1.4) clients that do not
+ * advertise `experimental["kb/additive-inputs"]` in `clientCapabilities`. Those binaries require
+ * exact v1.1.4 `inputSchema` equality after KB-ID enum narrowing.
+ */
+function isLegacyStrictInputCatalogRequest(body: unknown): boolean {
+  if (!isPlainObject(body) || body.method !== "tools/list") return false;
+  if (!isPlainObject(body.params)) return false;
+  const meta = body.params._meta;
+  if (!isPlainObject(meta)) return false;
+  const clientInfo = meta[CLIENT_INFO_META_KEY];
+  if (!isPlainObject(clientInfo) || clientInfo.name !== "kb-cli") return false;
+  const capabilities = meta[CLIENT_CAPABILITIES_META_KEY];
+  if (isPlainObject(capabilities)) {
+    const experimental = capabilities.experimental;
+    if (isPlainObject(experimental) && isPlainObject(experimental[ADDITIVE_INPUTS_CAPABILITY]))
+      return false;
+  }
+  return true;
+}
 
 function parseJsonBody(bytes: Uint8Array): { ok: true; parsed: unknown } | { ok: false } {
   if (bytes.byteLength === 0) return { ok: false };
@@ -120,6 +157,7 @@ export function createMcpEndpoint(options: {
   discover?: <T>(
     actor: BearerAdmission,
     publish: (discovery: Discovery) => Promise<T>,
+    discoveryOptions?: DiscoveryBuildOptions,
   ) => Promise<T>;
   /** Test seam: runs inside the discovery transaction before each final recheck. */
   beforeDiscoveryDecision?: () => Promise<void>;
@@ -134,7 +172,11 @@ export function createMcpEndpoint(options: {
   // are all still in force at its final recheck.
   const discover =
     options.discover ??
-    (<T>(actor: BearerAdmission, publish: (discovery: Discovery) => Promise<T>) =>
+    (<T>(
+      actor: BearerAdmission,
+      publish: (discovery: Discovery) => Promise<T>,
+      discoveryOptions?: DiscoveryBuildOptions,
+    ) =>
       runtime().coordinator.run({
         opId: randomUUID(),
         kind: "authority",
@@ -145,6 +187,7 @@ export function createMcpEndpoint(options: {
               publish,
               recheck: () => actor.recheck(),
               beforeDecision: options.beforeDiscoveryDecision,
+              options: discoveryOptions,
             }),
           ),
       }));
@@ -286,8 +329,11 @@ export function createMcpEndpoint(options: {
         // finished response are one boundary decision; a failure (a lost
         // admission included) is this endpoint's error response.
         const discovering = isDiscoveryRequest(canonical, parsedBody.parsed);
+        const discoveryOptions: DiscoveryBuildOptions | undefined = discovering
+          ? { legacyStrictInputCatalog: isLegacyStrictInputCatalogRequest(parsedBody.parsed) }
+          : undefined;
         const { response, body } = discovering
-          ? await discover(actor, deliver)
+          ? await discover(actor, deliver, discoveryOptions)
           : await deliver(null);
         if (!discovering) await actor.recheck();
         permit.signal.throwIfAborted();

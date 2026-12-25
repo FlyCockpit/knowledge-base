@@ -9,6 +9,7 @@ import { type CitationHit, type CitationSourceRow, projectCitationHit } from "./
 import { IndexFileMissingError, KbDomainError } from "./errors";
 import type { IndexActor } from "./generations";
 import { gitReadOptions, kbBareRepoPath, runGitAsync } from "./git-read";
+import { exactPathQuery, isIdentifierQuery } from "./index-file/format";
 import { getIndexReader } from "./index-file/pool";
 import type { HybridTaskResult, IndexCitationRow } from "./index-file/reader";
 import { servedFreshness } from "./index-status";
@@ -25,7 +26,15 @@ import {
   withQueryEmbedding,
 } from "./query-embedding";
 import { prepareEmbeddingQuery } from "./redact-for-embed";
-import { type FusedChunk, fuseReciprocalRanks, normalizedRrfScore } from "./rrf";
+import {
+  type FusedChunk,
+  fusePageReciprocalRanks,
+  fuseReciprocalRanks,
+  GUIDE_CANDIDATES_PER_ARM,
+  isPageLevelSearch,
+  normalizedRrfScore,
+  suppressNearDuplicates,
+} from "./rrf";
 import type { NormalizedStructuredFilters, StructuredFilters } from "./structured";
 
 export const SEARCH_DEFAULT_LIMIT = 6;
@@ -64,7 +73,12 @@ function unavailable(): KbDomainError {
   return new KbDomainError("INDEX_UNAVAILABLE", "Index unavailable");
 }
 
-type Filters = { pathPrefix: string | null; documentId: string | null };
+type Filters = {
+  pathPrefix: string | null;
+  documentId: string | null;
+  /** Optional page-kind filter ("guide" | "code"); null/undefined = no kind filter. */
+  kindFilter?: "guide" | "code" | null;
+};
 /** knowledge_structured_search: exact filters inside both arms, then a keyset page of the fusion. */
 export type HybridStructured = {
   filters: NormalizedStructuredFilters;
@@ -165,30 +179,39 @@ export function relevanceCalibration(
     : "unknown";
 }
 
+type ArmHitLike = { path: string; chunkIndex: number; score: number };
+type ArmChunkRank = { rank: number; score: number };
+
+function chunkKey(path: string, chunkIndex: number): string {
+  return `${chunkIndex}\0${path}`;
+}
+
 /**
- * Each fused hit's relevance from the arms that found it. Vector arm scores are cosine
- * distances (vec0 `distance_metric=cosine`, or `vec_distance_cosine` in the int8 rescore), so
- * similarity is 1 − distance, clamped to [-1, 1]. A rank is 1-based within its arm.
+ * Per-chunk arm match map built from raw arm hits BEFORE any page-level deduplication/ranking:
+ * each distinct chunk keeps its best (first) 1-based rank and raw arm score so both chunk-level
+ * searches (`[a#0, a#1]`) and page representatives chosen by the other arm preserve that chunk's
+ * actual semantic score and keyword match.
  */
-export function hitRelevance(
-  arms: { vector: readonly ArmHitLike[]; fts: readonly ArmHitLike[] },
+function indexArmChunks(arm: readonly ArmHitLike[]): Map<string, ArmChunkRank> {
+  const byChunk = new Map<string, ArmChunkRank>();
+  let rank = 0;
+  for (const candidate of arm) {
+    const key = chunkKey(candidate.path, candidate.chunkIndex);
+    if (byChunk.has(key)) continue;
+    rank += 1;
+    byChunk.set(key, { rank, score: candidate.score });
+  }
+  return byChunk;
+}
+
+function hitRelevanceFromIndex(
+  vectorByChunk: ReadonlyMap<string, ArmChunkRank>,
+  ftsByChunk: ReadonlyMap<string, ArmChunkRank>,
   hit: { path: string; chunkIndex: number },
 ): HitRelevance {
-  const find = (arm: readonly ArmHitLike[]) => {
-    const seen = new Set<string>();
-    let rank = 0;
-    for (const candidate of arm) {
-      const key = `${candidate.chunkIndex}\0${candidate.path}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      rank += 1;
-      if (candidate.path === hit.path && candidate.chunkIndex === hit.chunkIndex)
-        return { rank, score: candidate.score };
-    }
-    return null;
-  };
-  const vector = find(arms.vector);
-  const fts = find(arms.fts);
+  const key = chunkKey(hit.path, hit.chunkIndex);
+  const vector = vectorByChunk.get(key) ?? null;
+  const fts = ftsByChunk.get(key) ?? null;
   const semantic =
     vector && Number.isFinite(vector.score) ? Math.max(-1, Math.min(1, 1 - vector.score)) : null;
   return {
@@ -198,7 +221,18 @@ export function hitRelevance(
     keywordRank: fts?.rank ?? null,
   };
 }
-type ArmHitLike = { path: string; chunkIndex: number; score: number };
+
+/**
+ * Each fused hit's relevance from the arms that found that exact chunk. Vector arm scores are
+ * cosine distances (vec0 `distance_metric=cosine`, or `vec_distance_cosine` in the int8 rescore),
+ * so similarity is 1 − distance, clamped to [-1, 1]. A rank is 1-based within its arm.
+ */
+export function hitRelevance(
+  arms: { vector: readonly ArmHitLike[]; fts: readonly ArmHitLike[] },
+  hit: { path: string; chunkIndex: number },
+): HitRelevance {
+  return hitRelevanceFromIndex(indexArmChunks(arms.vector), indexArmChunks(arms.fts), hit);
+}
 
 /** Opens the read transaction every index file read runs in. */
 export async function beginIndexRead(q: LockQuery, deadlineAt: number): Promise<void> {
@@ -242,6 +276,25 @@ export function stoppedRead(status: "aborted" | "deadline"): KbDomainError {
     : new KbDomainError("CANCELLED", "Cancelled");
 }
 
+/**
+ * Representative passage text per fused page for near-duplicate suppression: uses the full chunk
+ * text of each page's selected representative chunk (matching Rust `search.rs`), falling back to
+ * the projected snippet only when a test stub omits `chunkTexts`.
+ */
+function representativePageTexts(
+  fusedPages: readonly FusedChunk[],
+  chunkTexts: Readonly<Record<string, string>> | undefined,
+  byKey: ReadonlyMap<string, IndexCitationRow>,
+): Map<string, string> {
+  const texts = new Map<string, string>();
+  for (const hit of fusedPages) {
+    const key = `${hit.chunkIndex}\0${hit.path}`;
+    const text = chunkTexts?.[key] ?? byKey.get(key)?.snippet;
+    if (text !== undefined) texts.set(hit.path, text);
+  }
+  return texts;
+}
+
 /** Projects one leased-file citation row (reader thread output) for the reply. */
 export function citationSource(
   kbId: string,
@@ -265,6 +318,9 @@ export function citationSource(
     documentCitations: row.documentCitations,
     assetRefs: row.assetRefs,
     matchedRow: row.matchedRow,
+    kind: row.kind,
+    displayTitle: row.displayTitle,
+    section: row.section,
   };
 }
 
@@ -315,6 +371,16 @@ async function readHybrid(
   if (!lexical) await hooks?.beforeArm?.("vector");
   await hooks?.beforeArm?.("fts");
   let result: HybridTaskResult;
+  const identifier = isIdentifierQuery(input.text);
+  const exactPath = exactPathQuery(input.text);
+  const guideReserved =
+    identifier ||
+    exactPath !== null ||
+    input.kindFilter === "code" ||
+    input.pathPrefix !== null ||
+    input.documentId !== null
+      ? 0
+      : GUIDE_CANDIDATES_PER_ARM;
   reading.active = true;
   try {
     const outcome = await getIndexReader().read({
@@ -326,6 +392,9 @@ async function readHybrid(
           filters: structured?.raw ?? null,
           text: input.text,
           vector: lexical ? null : leased.vector,
+          exactPath,
+          kindFilter: input.kindFilter ?? null,
+          guideReserved,
         },
       },
       expected: {
@@ -355,13 +424,59 @@ async function readHybrid(
     throw error;
   }
   await q("COMMIT");
-  const { page: fused, hasMore } = pageAfterHybrid(
-    fuseReciprocalRanks([result.vector, result.fts]),
-    structured?.after ?? null,
-    input.limit,
+  const rowFiltered = structured?.filters.row != null;
+  const pageLevel = isPageLevelSearch({
+    documentId: input.documentId,
+    pathPrefix: input.pathPrefix,
+    rowFiltered,
+  });
+  const kindByPath = new Map<string, "guide" | "code" | null>(
+    Object.entries(result.pageKinds).map(([path, kind]) => [
+      path,
+      kind === "guide" || kind === "code" ? kind : null,
+    ]),
   );
   const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
-  const rowFiltered = structured?.filters.row != null;
+  // Capture per-chunk arm evidence from the raw arm hits before page-level deduplication/ranking.
+  const vectorByChunk = indexArmChunks(result.vector);
+  const ftsByChunk = indexArmChunks(result.fts);
+  // Page-level policy on the FULL bounded candidate list, before any cursor slicing: fuse by
+  // page, suppress near-duplicates using each page's representative chunk text, then cut to the
+  // page. Depth is independent of the limit.
+  const fusedPages = pageLevel
+    ? fusePageReciprocalRanks([result.vector, result.fts], kindByPath, identifier)
+    : fuseReciprocalRanks([result.vector, result.fts]);
+  const fusedFull = pageLevel
+    ? suppressNearDuplicates(
+        fusedPages,
+        representativePageTexts(fusedPages, result.chunkTexts, byKey),
+        kindByPath,
+        identifier,
+      )
+    : fusedPages;
+  // Deterministic exact basename/path hit promoted to #1 (removing any existing entry for the
+  // same page so a page is reliably promoted and never duplicated across chunks). Preserves the
+  // page's fused score when an arm already ranked it (promotion decides order, never a score
+  // bonus), and uses 0 (normalized to 1) only for a starved exact hit neither arm ranked.
+  let ordered: FusedChunk[];
+  if (pageLevel && result.exactChunks.length > 0) {
+    const fusedScoreByPath = new Map(fusedFull.map((hit) => [hit.path, hit.score]));
+    const exactAhead: FusedChunk[] = [];
+    const exactPaths = new Set<string>();
+    for (const chunk of result.exactChunks) {
+      if (exactPaths.has(chunk.path)) continue;
+      exactPaths.add(chunk.path);
+      exactAhead.push({
+        path: chunk.path,
+        chunkIndex: chunk.chunkIndex,
+        score: fusedScoreByPath.get(chunk.path) ?? 0,
+      });
+    }
+    ordered = [...exactAhead, ...fusedFull.filter((hit) => !exactPaths.has(hit.path))];
+  } else {
+    ordered = fusedFull;
+  }
+  const { page: fused, hasMore } = pageAfterHybrid(ordered, structured?.after ?? null, input.limit);
   const hits = fused.map((hit) => {
     const row = byKey.get(`${hit.chunkIndex}\0${hit.path}`);
     if (!row) throw unavailable();
@@ -370,14 +485,17 @@ async function readHybrid(
       generationId: leased.generationId,
       commitSha: generation.commitSha,
       freshness: servedFreshness(leased.index, leased.generationId),
-      score: normalizedRrfScore(hit.score, lexical ? 1 : 2),
+      // The fused score already carries the code-page multiplier (applied once inside
+      // `fusePageReciprocalRanks`); the reply score normalizes the same value, never re-applies
+      // the penalty.
+      score: hit.score === 0 ? 1 : normalizedRrfScore(hit.score, lexical ? 1 : 2),
       matchedRow: rowFiltered ? row.matchedRow : null,
       ...(lexical ? { mode: "lexical" as const } : {}),
     });
   });
   // Row predicates admitted the chunk inside both arms; its projection must still carry the row.
   if (rowFiltered && hits.some((hit) => hit.matchedRow === null)) throw unavailable();
-  const relevance = fused.map((hit) => hitRelevance(result, hit));
+  const relevance = fused.map((hit) => hitRelevanceFromIndex(vectorByChunk, ftsByChunk, hit));
   return {
     hits,
     relevance,
@@ -615,6 +733,7 @@ async function searchKnowledgeBaseRanked(
         limit: input.limit ?? SEARCH_DEFAULT_LIMIT,
         pathPrefix: input.pathPrefix ?? null,
         documentId: input.documentId ?? null,
+        kindFilter: input.kind ?? null,
       },
       stop,
       undefined,

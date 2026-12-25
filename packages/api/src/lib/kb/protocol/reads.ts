@@ -160,6 +160,8 @@ export const kbReadToolSchemas = {
         limit: z.number().int().min(1).max(20).optional(),
         pathPrefix: pathPrefixSchema.optional(),
         documentId: unicodeBoundedString({ min: 1, max: 256, postgresText: true }).optional(),
+        /** Optional page-kind filter (from the index metadata; a legacy page has no kind). */
+        kind: z.enum(["guide", "code"]).optional(),
       }),
     ),
     output: closed({
@@ -177,6 +179,8 @@ export const kbReadToolSchemas = {
       /** Bases to search, in this order; omitted = every base this credential can read. */
       kbIds: z.array(kbIdSchema).min(1).max(SEARCH_ALL_MAX_BASES).optional(),
       limitPerBase: z.number().int().min(1).max(SEARCH_ALL_MAX_PER_BASE).optional(),
+      /** Optional page-kind filter (from the index metadata; a legacy page has no kind). */
+      kind: z.enum(["guide", "code"]).optional(),
     }),
     output: closed({
       /**
@@ -198,6 +202,8 @@ export const kbReadToolSchemas = {
         .merge(
           closed({
             query: unicodeBoundedString({ min: 1, max: 1024, postgresText: true }).optional(),
+            /** Optional page-kind filter (from the index metadata; a legacy page has no kind). */
+            kind: z.enum(["guide", "code"]).optional(),
             type: unicodeBoundedString({ min: 1, max: 256, postgresText: true }).optional(),
             title: unicodeBoundedString({ min: 1, max: 256, postgresText: true }).optional(),
             tags: z
@@ -227,6 +233,8 @@ export const kbReadToolSchemas = {
         .superRefine((value, ctx) => {
           const hasQuery = value.query !== undefined;
           const hasFilter =
+            // A page-kind filter stands alone, like a `type` filter.
+            value.kind !== undefined ||
             value.type !== undefined ||
             value.title !== undefined ||
             (value.tags !== undefined && value.tags.length > 0) ||
@@ -259,6 +267,7 @@ export const kbReadToolSchemas = {
       {
         anyOf: [
           { required: ["query"] },
+          { required: ["kind"] },
           { required: ["type"] },
           { required: ["title"] },
           { properties: { tags: { type: "array", minItems: 1 } }, required: ["tags"] },

@@ -10,6 +10,13 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@knowledge-base/ui/components/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@knowledge-base/ui/components/select";
 import { Skeleton } from "@knowledge-base/ui/components/skeleton";
 import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -123,11 +130,28 @@ export const searchDraftSchema = z.object({
     .string()
     .transform(parseTags)
     .pipe(z.array(scalarField(64)).max(16)),
+  /** "" means every page; otherwise the page kind from the index metadata. */
+  kind: z.enum(["", "guide", "code"]).default(""),
 });
 
-type Filters = { type: string; title: string; tags: string };
-export const hasStructuredFilters = (f: Filters) =>
-  f.type.trim() !== "" || f.title.trim() !== "" || parseTags(f.tags).length > 0;
+type Filters = { type: string; title: string; tags: string; kind: string };
+/**
+ * True when a submitted search needs the structured service. A type, title or
+ * tag filter always does. A page kind does only with no query: kind alone is
+ * browsing pages of one kind, while a query with a kind stays in hybrid search,
+ * which filters by kind and keeps the query's relevance scoring and floor.
+ */
+export const hasStructuredFilters = ({
+  type,
+  title,
+  tags,
+  kind,
+  query = "",
+}: Filters & { query?: string }) =>
+  type.trim() !== "" ||
+  title.trim() !== "" ||
+  parseTags(tags).length > 0 ||
+  (query.trim() === "" && (kind === "guide" || kind === "code"));
 
 const short = (sha: string) => sha.slice(0, 12);
 
@@ -458,6 +482,33 @@ export function RelevanceDetails({
   );
 }
 
+/**
+ * Where in the page this passage sits: the stored section breadcrumb joined for
+ * reading. Nothing for a legacy page (or a page with no headings above it).
+ */
+function SectionLine({ hit }: { hit: CitationHitLike }) {
+  const parts = hit.section ?? [];
+  const section = parts.join(" › ");
+  if (parts.length > 0)
+    return (
+      <span className="block truncate text-xs text-muted-foreground" title={section}>
+        {section}
+      </span>
+    );
+  return null;
+}
+
+/** The page's kind as a small status pill (Guide / Code); nothing for a legacy page. */
+function KindPill({ kind }: { kind: CitationHitLike["kind"] }) {
+  const { t } = useTranslation("kb");
+  if (kind !== "guide" && kind !== "code") return null;
+  return (
+    <StatusPill tone={kind === "guide" ? "good" : "info"} data-testid="search-hit-kind">
+      {t(`search.kind.${kind}`)}
+    </StatusPill>
+  );
+}
+
 function SearchHitRow({
   lang,
   kbId,
@@ -494,8 +545,12 @@ function SearchHitRow({
         className="-mx-2 block min-h-[44px] space-y-1.5 rounded-md px-2 py-1 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="block truncate font-mono text-sm font-medium text-primary">
+          {hit.displayTitle ?? hit.path.slice(hit.path.lastIndexOf("/") + 1)}
+        </span>
+        <span className="block truncate font-mono text-xs text-muted-foreground" title={hit.path}>
           {hit.path}
         </span>
+        <SectionLine hit={hit} />
         <span className="line-clamp-3 block text-sm break-words" data-testid="search-snippet">
           {highlightSnippet(hit.snippet, terms).map((part, at) =>
             part.match ? (
@@ -515,7 +570,8 @@ function SearchHitRow({
         {hit.relevance && (
           <RelevanceMeter relevance={hit.relevance} calibration={view.calibration} />
         )}
-        <span>{t("search.chunk", { index: hit.chunkIndex + 1 })}</span>
+        <KindPill kind={hit.kind} />
+        {hit.kind == null && <span>{t("search.chunk", { index: hit.chunkIndex + 1 })}</span>}
         <span
           title={t("search.citedAt", { sha: short(hit.commitSha) })}
           data-testid="search-version"
@@ -529,7 +585,10 @@ function SearchHitRow({
 
 type Submitted = { query: string } & Filters;
 
-/** Per-KB search: hybrid for a plain query, the structured service when filters are set. */
+/**
+ * Per-KB search: hybrid for a query (optionally filtered by page kind), the
+ * structured service for type/title/tag filters or kind-only browsing.
+ */
 export function SearchPanel({
   lang,
   kbId,
@@ -544,14 +603,18 @@ export function SearchPanel({
   const typeId = useId();
   const titleId = useId();
   const tagsId = useId();
-  const [draft, setDraft] = useState<Submitted>({ query: "", type: "", title: "", tags: "" });
+  const kindId = useId();
+  const [draft, setDraft] = useState<Submitted>({
+    query: "",
+    type: "",
+    title: "",
+    tags: "",
+    kind: "",
+  });
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const [invalid, setInvalid] = useState<ReadonlySet<keyof Submitted>>(new Set());
   const structured = submitted !== null && hasStructuredFilters(submitted);
-  const hybridInput =
-    submitted && !structured && submitted.query.trim() !== ""
-      ? { kbId, query: submitted.query.trim() }
-      : skipToken;
+  const hybridInput = submitted ? hybridSearchInput(kbId, submitted, structured) : skipToken;
   const hybrid = useQuery(orpc.search.hybrid.queryOptions({ input: hybridInput, retry: false }));
   const structuredBase = submitted && structured ? structuredInput(kbId, submitted) : null;
   const paged = useInfiniteQuery(
@@ -605,7 +668,13 @@ export function SearchPanel({
           if (!validated.success) {
             for (const issue of validated.error.issues) {
               const field = issue.path[0];
-              if (field === "query" || field === "type" || field === "title" || field === "tags")
+              if (
+                field === "query" ||
+                field === "type" ||
+                field === "title" ||
+                field === "tags" ||
+                field === "kind"
+              )
                 fields.add(field);
             }
           }
@@ -637,8 +706,30 @@ export function SearchPanel({
             </p>
           )}
         </div>
-        <fieldset className="grid min-w-0 gap-3 sm:grid-cols-3">
+        <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <legend className="mb-2 text-sm font-medium">{t("search.filters")}</legend>
+          <div className="min-w-0 space-y-2">
+            <Label htmlFor={kindId}>{t("search.kindLabel")}</Label>
+            <Select
+              value={draft.kind}
+              onValueChange={(value) =>
+                setDraft({ ...draft, kind: value === "guide" || value === "code" ? value : "" })
+              }
+            >
+              <SelectTrigger id={kindId} className="w-full">
+                <SelectValue>
+                  {draft.kind === "" ? t("search.kind.all") : t(`search.kind.${draft.kind}`)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {(["", "guide", "code"] as const).map((value) => (
+                  <SelectItem key={value || "all"} value={value} className="min-h-[44px]">
+                    {value === "" ? t("search.kind.all") : t(`search.kind.${value}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           {(
             [
               [typeId, "type", "search.typeLabel"],
@@ -686,7 +777,30 @@ export function SearchPanel({
   );
 }
 
-function structuredInput(kbId: string, submitted: Submitted) {
+/** The page-kind filter the wire carries (a legacy page has no kind). */
+export type SearchKindFilter = "guide" | "code";
+
+/** The KB home's hybrid request for a submitted plain search (kind filter included). */
+export const hybridSearchInput = (
+  kbId: string,
+  submitted: {
+    query: string;
+    kind?: string;
+  },
+  structured: boolean,
+): { kbId: string; query: string; kind?: SearchKindFilter } | typeof skipToken =>
+  !structured && submitted.query.trim() !== ""
+    ? {
+        kbId,
+        query: submitted.query.trim(),
+        ...(submitted.kind === "guide" || submitted.kind === "code"
+          ? { kind: submitted.kind }
+          : {}),
+      }
+    : skipToken;
+
+/** The KB home's structured request for a submitted filtered search. */
+export function structuredInput(kbId: string, submitted: Submitted) {
   const tags = parseTags(submitted.tags);
   return {
     kbId,
@@ -694,5 +808,6 @@ function structuredInput(kbId: string, submitted: Submitted) {
     ...(submitted.type.trim() ? { type: submitted.type.trim() } : {}),
     ...(submitted.title.trim() ? { title: submitted.title.trim() } : {}),
     ...(tags.length > 0 ? { tags } : {}),
+    ...(submitted.kind !== "" ? { kind: submitted.kind as "guide" | "code" } : {}),
   };
 }

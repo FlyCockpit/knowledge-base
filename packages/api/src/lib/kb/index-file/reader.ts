@@ -25,6 +25,7 @@ import {
   type IndexedRow,
   type IndexQuantization,
   int8Bytes,
+  isIdentifierQuery,
   isIndexQuantization,
   lexicalCoverageFloor,
   quantizeInt8,
@@ -188,6 +189,20 @@ function readMeta(db: SqliteDatabase, expected: ExpectedIndexMeta): IndexFileMet
 }
 
 /**
+ * Single read-only Database construction allowed in server/worker index reads.
+ * Refuses any handle whose `readonly` flag is not set before any statement runs.
+ */
+function openReadOnlySqlite(path: string): SqliteDatabase {
+  const Database = loadSqlite();
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  if (db.readonly !== true) {
+    db.close();
+    throw unavailable();
+  }
+  return db;
+}
+
+/**
  * The server's only way to open an index file: header check before SQLite sees the file, then a
  * plain-path `readonly` open (no URI, no `immutable`), sqlite-vec, and the `meta` row check.
  * A missing file under an existing index directory reports `fileMissing`.
@@ -200,19 +215,16 @@ export function openIndexReadOnly(indexDir: string, expected: ExpectedIndexMeta)
     throw unavailable();
   }
   checkHeader(path, indexDir);
-  const Database = loadSqlite();
   let db: SqliteDatabase;
   try {
-    db = new Database(path, { readonly: true, fileMustExist: true });
+    db = openReadOnlySqlite(path);
   } catch (error) {
+    if (error instanceof IndexReadError) throw error;
     if (sqliteCode(error) === "SQLITE_CANTOPEN" && existsSync(indexDir))
       throw new IndexReadError("INDEX_UNAVAILABLE", true);
     throw unavailable();
   }
   try {
-    // Runtime enforcement of read-only opens: whatever constructed it, a writable handle is refused
-    // before any statement runs.
-    if (db.readonly !== true) throw unavailable();
     loadVec(db);
     db.pragma("temp_store=MEMORY");
     return { db, meta: readMeta(db, expected), path, closed: false };
@@ -220,6 +232,34 @@ export function openIndexReadOnly(indexDir: string, expected: ExpectedIndexMeta)
     db.close();
     if (error instanceof IndexReadError) throw error;
     throw unavailable();
+  }
+}
+
+/**
+ * Checks read-only whether an active SQLite index file contains any document written before
+ * `kind` metadata existed (`json_type(metadata_json, '$.kind') IS NULL`). Documents with an
+ * explicit `"kind": null` (redacted or `SKIPPED_ERROR`) report `json_type = 'null'` (not SQL
+ * `NULL`), so they never trigger repeated rebuilds. Unreadable or missing files return `false`
+ * (handled by the normal missing-file recovery path).
+ */
+export function indexFileNeedsKindBackfill(filePath: string): boolean {
+  let db: SqliteDatabase | null = null;
+  try {
+    db = openReadOnlySqlite(filePath);
+    const row = db
+      .prepare(
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE json_type(metadata_json, '$.kind') IS NULL) AS missing",
+      )
+      .get() as { missing?: number } | undefined;
+    return row?.missing === 1;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close failure */
+    }
   }
 }
 
@@ -271,12 +311,20 @@ export type IndexCitationRow = {
   assetRefs: unknown;
   rowIndex: number;
   matchedRow: Record<string, Scalar> | null;
+  /** The page's stored kind ("guide" | "code"), or null when the metadata has none (legacy). */
+  kind: string | null;
+  /** The page's stored display title, or null when the metadata has none (legacy). */
+  displayTitle: string | null;
+  /** Bounded section breadcrumb (at most 3 stored heading titles) of the chunk's position. */
+  section: string[];
 };
 
 export type EligibilityInput = {
   pathPrefix: string | null;
   documentId: string | null;
   filters: StructuredFilters | null;
+  /** Optional page-kind filter ("guide" | "code"): only documents of that kind are eligible. */
+  kindFilter?: "guide" | "code" | null;
 };
 
 export type Eligibility = {
@@ -285,6 +333,12 @@ export type Eligibility = {
   /** Structured row conditions restrict chunks to those intersecting a matched row. */
   rowFiltered: boolean;
   chunks: number;
+  /** Path→kind for every kind-known document seen while building the temp state (may be absent). */
+  kindByPath: Map<string, string>;
+  /** Ids of chunks of kind=guide documents (the reserved guide arm's membership test). */
+  guideIds: number[];
+  /** Path→kind for every document in the file (page-level fusion + suppression inputs). */
+  pageKindByPath: Map<string, string>;
 };
 
 function decodeJson<T>(raw: unknown): T {
@@ -324,8 +378,61 @@ export function prepareEligible(
     input.always === true ||
     input.pathPrefix !== null ||
     input.documentId !== null ||
+    input.kindFilter != null ||
     (filters !== null && Object.values(filters).some((value) => value !== undefined));
-  if (!filtered) return { filtered: false, rowFiltered: false, chunks: -1 };
+  const kindByPath = new Map<string, string>();
+  const pageKindByPath = new Map<string, string>();
+  const guideIds: number[] = [];
+  let work = 0;
+  const tick = (rows = 1) => {
+    const before = Math.floor(work / ROW_CHECK_INTERVAL);
+    work += rows;
+    if (Math.floor(work / ROW_CHECK_INTERVAL) !== before) ctl.check();
+  };
+  if (!filtered) {
+    // The default (unfiltered) hybrid lane still runs the page-level policy: the reserved guide
+    // arm needs the guide chunk ids and fusion/suppression need every page's kind. The arms stay
+    // unfiltered (`filtered: false`); only the metadata and the guide chunks' ids are scanned.
+    const documentBatch = db.prepare(
+      "SELECT path,metadata_json AS metadata FROM documents WHERE path > @after ORDER BY path LIMIT @limit",
+    );
+    const guideChunks = db.prepare("SELECT id FROM chunks WHERE path=? ORDER BY id");
+    let after = "";
+    for (;;) {
+      ctl.check();
+      const documents = documentBatch.all({
+        limit: DOCUMENT_BATCH,
+        after,
+      }) as Array<{ path: string; metadata: string }>;
+      if (documents.length === 0) break;
+      after = documents.at(-1)!.path;
+      for (const document of documents) {
+        ctl.check();
+        let documentKind: string | null = null;
+        try {
+          const raw = (JSON.parse(document.metadata) as { kind?: unknown }).kind;
+          if (raw === "guide" || raw === "code") documentKind = raw;
+        } catch {
+          documentKind = null;
+        }
+        pageKindByPath.set(document.path, documentKind ?? "");
+        if (documentKind !== null) kindByPath.set(document.path, documentKind);
+        if (documentKind !== "guide") continue;
+        for (const chunk of guideChunks.all(document.path) as Array<{ id: number }>) {
+          guideIds.push(chunk.id);
+          tick();
+        }
+      }
+    }
+    return {
+      filtered: false,
+      rowFiltered: false,
+      chunks: -1,
+      kindByPath,
+      guideIds,
+      pageKindByPath,
+    };
+  }
   ctl.check();
   // matched_rows carries each row's first intersecting chunk (queryless pages read it through
   // the primary key); row_links is keyed by chunk for the per-hit matched-row lookup.
@@ -361,12 +468,6 @@ export function prepareEligible(
   );
   const addLink = db.prepare("INSERT INTO temp.row_links(chunk_id,row_index,path) VALUES(?,?,?)");
   let chunks = 0;
-  let work = 0;
-  const tick = (rows = 1) => {
-    const before = Math.floor(work / ROW_CHECK_INTERVAL);
-    work += rows;
-    if (Math.floor(work / ROW_CHECK_INTERVAL) !== before) ctl.check();
-  };
   let afterPath: string | null = null;
   for (;;) {
     ctl.check();
@@ -385,6 +486,20 @@ export function prepareEligible(
     for (const document of documents) {
       ctl.check();
       tick();
+      // `kind` is stored resolved by the writer (structured.extractStructuredDocument); a
+      // document without it stays unknown. It is collected for every scanned document.
+      let documentKind: string | null = null;
+      try {
+        const raw = (JSON.parse(document.metadata) as { kind?: unknown }).kind;
+        if (raw === "guide" || raw === "code") documentKind = raw;
+      } catch {
+        documentKind = null;
+      }
+      pageKindByPath.set(document.path, documentKind ?? "");
+      if (documentKind !== null) kindByPath.set(document.path, documentKind);
+      // A kind filter admits only documents whose metadata kind matches; a legacy document
+      // without a stored kind matches neither guide nor code.
+      if (input.kindFilter != null && documentKind !== input.kindFilter) continue;
       if (metadataFilters) {
         const doc: StructuredDocument = {
           ...decodeJson<Omit<StructuredDocument, "rows">>(document.metadata),
@@ -430,6 +545,7 @@ export function prepareEligible(
           if (rowFiltered && first === last) continue;
           addChunk.run(chunk.id);
           chunks += 1;
+          if (documentKind === "guide") guideIds.push(chunk.id);
           tick();
           if (documentFirst === undefined || chunk.id < documentFirst) documentFirst = chunk.id;
           if (rowFiltered) {
@@ -459,7 +575,7 @@ export function prepareEligible(
     if (documents.length < DOCUMENT_BATCH) break;
   }
   ctl.check();
-  return { filtered: true, rowFiltered, chunks };
+  return { filtered: true, rowFiltered, chunks, kindByPath, guideIds, pageKindByPath };
 }
 
 type Scored = { id: number; path: string; chunkIndex: number; score: number };
@@ -468,12 +584,34 @@ function byScoreThenId(a: Scored, b: Scored): number {
   return a.score - b.score || a.id - b.id;
 }
 
-const ELIGIBLE = " AND {col} IN (SELECT id FROM temp.eligible)";
+/**
+ * Fills the guide-only eligibility table (`temp.eligible_guide`) from the guide chunk ids the
+ * eligibility pass collected and runs `run` with the table in scope. The task's
+ * ROLLBACK is the outer boundary: every temp table of the request (this one included) is
+ * discarded with it, so a run inside one task only ever needs its rows cleared first — the same
+ * pattern as `temp.fts_coverage`.
+ */
+function withGuideEligible(
+  db: SqliteDatabase,
+  eligibility: Eligibility,
+  run: () => ArmHit[],
+): ArmHit[] {
+  if (eligibility.guideIds.length === 0) return [];
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS temp.eligible_guide(id INTEGER PRIMARY KEY)");
+  // Bounded by eligibility.guideIds (guide documents only); cleared per run, dropped by ROLLBACK.
+  db.prepare("DELETE FROM temp.eligible_guide WHERE id IS NOT NULL").run();
+  const insert = db.prepare("INSERT INTO temp.eligible_guide(id) VALUES(?)");
+  for (const id of eligibility.guideIds) insert.run(id);
+  return run();
+}
 
 /**
  * Vector arm. int8: per-slice vec0 KNN (`k = 128`), merged by (distance, id) — id order
  * is (path, chunk_index) order — and cut to `limit`. binary_int8_rescore: per-slice hamming to a
- * global K(n), then int8 cosine rescore of those candidates.
+ * global K(n), then int8 cosine rescore of those candidates. With `guideLimit` > 0 a second,
+ * guide-only bounded run restricted to `temp.eligible_guide` (see `withGuideEligible`) is
+ * prepended; both runs respect the same slice preselection (`VEC0_SLICE_K` per vec0 slice,
+ * `rescoreK(n)` over the run's own candidate pool), so the reserved slots never widen a scan.
  */
 export function vectorArm(
   db: SqliteDatabase,
@@ -484,6 +622,8 @@ export function vectorArm(
   limit = HYBRID_CANDIDATES_PER_ARM,
   /** Hamming slice size (tests only; vec0 slices are the stored partition key). */
   hammingSliceRows = SLICE_ROWS,
+  /** Reserved guide-only run depth (0 ⇒ off). Requires `temp.eligible_guide` in scope. */
+  guideLimit = 0,
 ): ArmHit[] {
   // A lexical-only file has no vector arm; callers pass no query vector for it.
   if (meta.dimensions === null || meta.quantization === null) throw unavailable();
@@ -493,55 +633,72 @@ export function vectorArm(
   } catch {
     throw unavailable();
   }
-  const filter = (col: string) => (eligibility.filtered ? ELIGIBLE.replace("{col}", col) : "");
-  const merged: Scored[] = [];
-  if (meta.quantization === "binary_int8_rescore") {
-    const n = eligibility.filtered ? eligibility.chunks : meta.chunkCount;
-    const k = rescoreK(n);
-    const bits = Buffer.from(binaryBits(unit));
-    const hamming = db.prepare(
-      `SELECT b.id AS id, vec_distance_hamming(vec_bit(b.b), vec_bit(?)) AS score FROM chunk_bits b WHERE b.id BETWEEN ? AND ?${filter("b.id")} ORDER BY score, b.id LIMIT ?`,
-    );
-    for (const [first, last] of sliceBounds(meta.chunkCount, hammingSliceRows)) {
+  const run = (guideOnly: boolean, depth: number): ArmHit[] => {
+    // Membership test: the reserved run is restricted to guide chunks; the general run is
+    // restricted to the eligibility temp table only when one exists (`filtered`). On the default
+    // unfiltered lane there is no temp table, so the general run scans the file and the reserved
+    // run still consults `temp.eligible_guide` — gating it on `filtered` would silently re-run
+    // the general query instead of recovering starved guides.
+    const table = guideOnly ? "temp.eligible_guide" : "temp.eligible";
+    const restrict = guideOnly || eligibility.filtered;
+    const filter = (col: string) => (restrict ? ` AND ${col} IN (SELECT id FROM ${table})` : "");
+    if (meta.quantization === "binary_int8_rescore") {
+      const n = restrict
+        ? guideOnly
+          ? eligibility.guideIds.length
+          : eligibility.chunks
+        : meta.chunkCount;
+      const k = rescoreK(n);
+      const bits = Buffer.from(binaryBits(unit));
+      const hamming = db.prepare(
+        `SELECT b.id AS id, vec_distance_hamming(vec_bit(b.b), vec_bit(?)) AS score FROM chunk_bits b WHERE b.id BETWEEN ? AND ?${filter("b.id")} ORDER BY score, b.id LIMIT ?`,
+      );
+      const merged: Scored[] = [];
+      for (const [first, last] of sliceBounds(meta.chunkCount, hammingSliceRows)) {
+        ctl.check();
+        merged.push(...(hamming.all(bits, first, last, k) as Scored[]));
+      }
       ctl.check();
-      merged.push(...(hamming.all(bits, first, last, k) as Scored[]));
+      const candidates = merged
+        .sort(byScoreThenId)
+        .slice(0, k)
+        .map((row) => row.id);
+      if (candidates.length === 0 || meta.int8Scale === null) return [];
+      return db
+        .prepare(
+          `WITH ranked AS MATERIALIZED (
+            SELECT i.id AS id, vec_distance_cosine(vec_int8(i.e), vec_int8(?)) AS score
+            FROM chunk_int8 i WHERE i.id IN (SELECT value FROM json_each(?))
+            ORDER BY score, i.id LIMIT ?
+          )
+          SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex, r.score AS score
+          FROM ranked r JOIN chunks c ON c.id = r.id ORDER BY r.score, r.id`,
+        )
+        .all(
+          int8Bytes(quantizeInt8(unit, meta.int8Scale!)),
+          JSON.stringify(candidates),
+          depth,
+        ) as ArmHit[];
+    }
+    if (meta.int8Scale === null) throw unavailable();
+    const queryVector = int8Bytes(quantizeInt8(unit, meta.int8Scale));
+    const knn = db.prepare(
+      `SELECT v.rowid AS id, c.path AS path, c.chunk_index AS chunkIndex, v.distance AS score
+      FROM chunk_vec v JOIN chunks c ON c.id = v.rowid
+      WHERE v.embedding MATCH vec_int8(?) AND v.k = ? AND v.slice = ?${filter("v.rowid")}`,
+    );
+    const merged: Scored[] = [];
+    const slices = sliceBounds(meta.chunkCount, SLICE_ROWS).length;
+    for (let slice = 0; slice < slices; slice++) {
+      ctl.check();
+      merged.push(...(knn.all(queryVector, BigInt(VEC0_SLICE_K), BigInt(slice)) as Scored[]));
     }
     ctl.check();
-    const candidates = merged
-      .sort(byScoreThenId)
-      .slice(0, k)
-      .map((row) => row.id);
-    if (candidates.length === 0 || meta.int8Scale === null) return [];
-    return db
-      .prepare(
-        `WITH ranked AS MATERIALIZED (
-          SELECT i.id AS id, vec_distance_cosine(vec_int8(i.e), vec_int8(?)) AS score
-          FROM chunk_int8 i WHERE i.id IN (SELECT value FROM json_each(?))
-          ORDER BY score, i.id LIMIT ?
-        )
-        SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex, r.score AS score
-        FROM ranked r JOIN chunks c ON c.id = r.id ORDER BY r.score, r.id`,
-      )
-      .all(
-        int8Bytes(quantizeInt8(unit, meta.int8Scale)),
-        JSON.stringify(candidates),
-        limit,
-      ) as ArmHit[];
-  }
-  if (meta.int8Scale === null) throw unavailable();
-  const queryVector = int8Bytes(quantizeInt8(unit, meta.int8Scale));
-  const knn = db.prepare(
-    `SELECT v.rowid AS id, c.path AS path, c.chunk_index AS chunkIndex, v.distance AS score
-    FROM chunk_vec v JOIN chunks c ON c.id = v.rowid
-    WHERE v.embedding MATCH vec_int8(?) AND v.k = ? AND v.slice = ?${filter("v.rowid")}`,
-  );
-  const slices = sliceBounds(meta.chunkCount, SLICE_ROWS).length;
-  for (let slice = 0; slice < slices; slice++) {
-    ctl.check();
-    merged.push(...(knn.all(queryVector, BigInt(VEC0_SLICE_K), BigInt(slice)) as Scored[]));
-  }
-  ctl.check();
-  return merged.sort(byScoreThenId).slice(0, limit);
+    return merged.sort(byScoreThenId).slice(0, depth);
+  };
+  const hits = run(false, limit);
+  if (guideLimit <= 0) return hits;
+  return withGuideEligible(db, eligibility, () => run(true, guideLimit)).concat(hits);
 }
 
 /**
@@ -549,7 +706,9 @@ export function vectorArm(
  * query's units (`ftsUnits`) and rank by the number of distinct units they match, then bm25,
  * then id, so an all-units match ranks above any partial one. Both passes run per
  * 262,144-row slice (`rowid BETWEEN`); bm25 statistics are table-global, so merging the slices'
- * winners by (coverage, bm25, id) and cutting to `limit` is exact up to ties.
+ * winners by (coverage, bm25, id) and cutting to `limit` is exact up to ties. The reserved
+ * guide-only pass is restricted to `temp.eligible_guide` even on the unfiltered lane (see
+ * `vectorArm`).
  */
 export function ftsArm(
   db: SqliteDatabase,
@@ -560,6 +719,8 @@ export function ftsArm(
   limit = HYBRID_CANDIDATES_PER_ARM,
   sliceRows = FTS_SLICE_ROWS,
   hybrid = false,
+  /** Reserved guide-only run depth (0 ⇒ off). Requires `temp.eligible_guide` in scope. */
+  guideLimit = 0,
 ): ArmHit[] {
   const units = ftsUnits(text);
   if (units.length === 0) return [];
@@ -589,28 +750,40 @@ export function ftsArm(
   // drives from temp.eligible and runs one FTS lookup per eligible id (≈1000× slower).
   // IDs have (path,chunk_index) order in v1 files. Rank before joining chunks so a common
   // term reads metadata only for the bounded winners, not every matching chunk's text page.
-  const statement = db.prepare(
-    `WITH ranked AS MATERIALIZED (
-    SELECT chunk_fts.rowid AS id, bm25(chunk_fts) AS score, ${counted ? "v.n" : "1"} AS coverage
-    FROM chunk_fts${counted ? " JOIN temp.fts_coverage v ON v.id = chunk_fts.rowid" : ""}
-    WHERE chunk_fts MATCH ? AND chunk_fts.rowid BETWEEN ? AND ?${counted ? " AND v.n >= ?" : ""}${eligibility.filtered ? ELIGIBLE.replace("{col}", "+chunk_fts.rowid") : ""}
-    ORDER BY coverage DESC, score, chunk_fts.rowid LIMIT ?
-    )
-    SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex, r.score AS score, r.coverage AS coverage
-    FROM ranked r JOIN chunks c ON c.id = r.id ORDER BY r.coverage DESC, r.score, r.id`,
-  );
+  const statement = (table: string | null) =>
+    db.prepare(
+      `WITH ranked AS MATERIALIZED (
+      SELECT chunk_fts.rowid AS id, bm25(chunk_fts) AS score, ${counted ? "v.n" : "1"} AS coverage
+      FROM chunk_fts${counted ? " JOIN temp.fts_coverage v ON v.id = chunk_fts.rowid" : ""}
+      WHERE chunk_fts MATCH ? AND chunk_fts.rowid BETWEEN ? AND ?${counted ? " AND v.n >= ?" : ""}${table ? ` AND +chunk_fts.rowid IN (SELECT id FROM ${table})` : ""}
+      ORDER BY coverage DESC, score, chunk_fts.rowid LIMIT ?
+      )
+      SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex, r.score AS score, r.coverage AS coverage
+      FROM ranked r JOIN chunks c ON c.id = r.id ORDER BY r.coverage DESC, r.score, r.id`,
+    );
   const query = ftsMatch(units);
-  const merged: Array<Scored & { coverage: number }> = [];
-  for (const [first, last] of slices) {
+  // Membership table per run: the reserved guide pass is always restricted to
+  // `temp.eligible_guide` (even on the unfiltered lane); the general pass consults
+  // `temp.eligible` only when an eligibility temp table actually exists.
+  const run = (table: string | null, depth: number): ArmHit[] => {
+    const merged: Array<Scored & { coverage: number }> = [];
+    const prepared = statement(table);
+    for (const [first, last] of slices) {
+      ctl.check();
+      const args = counted ? [query, first, last, floor, depth] : [query, first, last, depth];
+      merged.push(...(prepared.all(...args) as Array<Scored & { coverage: number }>));
+    }
     ctl.check();
-    const args = counted ? [query, first, last, floor, limit] : [query, first, last, limit];
-    merged.push(...(statement.all(...args) as Array<Scored & { coverage: number }>));
-  }
-  ctl.check();
-  return merged
-    .sort((a, b) => b.coverage - a.coverage || byScoreThenId(a, b))
-    .slice(0, limit)
-    .map(({ id, path, chunkIndex, score }) => ({ id, path, chunkIndex, score }));
+    return merged
+      .sort((a, b) => b.coverage - a.coverage || byScoreThenId(a, b))
+      .slice(0, depth)
+      .map(({ id, path, chunkIndex, score }) => ({ id, path, chunkIndex, score }));
+  };
+  const hits = run(eligibility.filtered ? "temp.eligible" : null, limit);
+  if (guideLimit <= 0) return hits;
+  return withGuideEligible(db, eligibility, () => run("temp.eligible_guide", guideLimit)).concat(
+    hits,
+  );
 }
 
 type ChunkRow = {
@@ -626,6 +799,7 @@ type ChunkRow = {
   blobSha: string;
   contentHash: string;
   source: string;
+  metadata: string;
 };
 
 type StoredSource = {
@@ -634,6 +808,47 @@ type StoredSource = {
   assetRefs?: unknown;
 };
 
+/** Stored document metadata fields the citation projection reads (all optional, redacted). */
+type DocumentMeta = { kind?: unknown; displayTitle?: unknown; headings?: unknown };
+
+/**
+ * Section breadcrumb of a chunk: the stored body headings whose byte offset is <= the chunk's
+ * start (the last one at each distinct level, deepest first, at most 3 levels), from the
+ * document's redacted metadata. A heading inside a fenced code block is never stored, and the
+ * values are already redacted at write time. Legacy documents without headings get an empty list.
+ */
+function sectionOf(metaJson: string, startByte: number): string[] {
+  let headings: unknown;
+  try {
+    headings = (JSON.parse(metaJson) as DocumentMeta).headings;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(headings)) return [];
+  const atOrBefore = headings.filter(
+    (heading): heading is { b?: unknown; t?: unknown } =>
+      typeof heading === "object" &&
+      heading !== null &&
+      typeof (heading as { b?: unknown }).b === "number" &&
+      (heading as { b: number }).b <= startByte &&
+      typeof (heading as { t?: unknown }).t === "string" &&
+      (heading as { t: string }).t.length > 0,
+  );
+  const trail: Array<{ level: number; title: string }> = [];
+  for (const heading of atOrBefore) {
+    const level: number =
+      typeof (heading as { l?: unknown }).l === "number" ? (heading as { l: number }).l : 1;
+    const title: string = (heading as { t: string }).t;
+    const last = trail.at(-1);
+    if (last && last.level === level) trail[trail.length - 1] = { level, title };
+    else if (last && last.level > level) {
+      while (trail.length > 0 && trail.at(-1)!.level >= level) trail.pop();
+      trail.push({ level, title });
+    } else trail.push({ level, title });
+  }
+  return trail.slice(-3).map((entry) => entry.title);
+}
+
 function citationRow(
   meta: IndexFileMeta,
   chunk: ChunkRow,
@@ -641,6 +856,18 @@ function citationRow(
 ): IndexCitationRow {
   const source = decodeJson<StoredSource>(chunk.source);
   if (source.commitSha !== meta.commitSha) throw unavailable();
+  let documentMeta: DocumentMeta = {};
+  try {
+    documentMeta = JSON.parse(chunk.metadata) as DocumentMeta;
+  } catch {
+    documentMeta = {};
+  }
+  const kind =
+    documentMeta.kind === "guide" || documentMeta.kind === "code" ? documentMeta.kind : null;
+  const displayTitle =
+    typeof documentMeta.displayTitle === "string" && documentMeta.displayTitle.length > 0
+      ? documentMeta.displayTitle
+      : null;
   return {
     id: chunk.id,
     path: chunk.path,
@@ -660,12 +887,16 @@ function citationRow(
     assetRefs: source.assetRefs,
     rowIndex: row?.rowIndex ?? -1,
     matchedRow: row?.values ?? null,
+    kind,
+    displayTitle,
+    section: sectionOf(chunk.metadata, chunk.startByte),
   };
 }
 
 const CHUNK_SELECT = `SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex, c.start_token AS startToken,
   c.end_token AS endToken, c.start_byte AS startByte, c.end_byte AS endByte, c.snippet AS snippet,
-  d.document_id AS documentId, d.blob_sha AS blobSha, d.content_hash AS contentHash, d.source_json AS source
+  d.document_id AS documentId, d.blob_sha AS blobSha, d.content_hash AS contentHash, d.source_json AS source,
+  d.metadata_json AS metadata
   FROM chunks c JOIN documents d ON d.path = c.path`;
 
 /**
@@ -701,6 +932,12 @@ export type HybridTaskInput = EligibilityInput & {
   text: string;
   /** Raw query embedding; null ⇒ lexical-only. */
   vector: number[] | null;
+  /** Exact basename/path query: injects the first chunk of the exact path, skips reserved slots. */
+  exactPath: string | null;
+  /** Optional kind filter ("guide" | "code"); null ⇒ no kind filter. */
+  kindFilter: "guide" | "code" | null;
+  /** Reserved guide-arm depth (0 or identifier query ⇒ off). */
+  guideReserved: number;
 };
 
 export type HybridTaskResult = {
@@ -708,6 +945,12 @@ export type HybridTaskResult = {
   fts: ArmHit[];
   /** Citation rows of every candidate in either arm (fusion runs on the main thread). */
   rows: IndexCitationRow[];
+  /** Page kinds of every document ("" = unknown/legacy); page fusion + suppression inputs. */
+  pageKinds: Record<string, string>;
+  /** First chunk id per exact-path hit (deterministic basename/path lookup), when matched. */
+  exactChunks: Array<{ path: string; chunkIndex: number }>;
+  /** Full chunk text keyed by `${chunkIndex}\0${path}` for candidate chunks (near-duplicate suppression). */
+  chunkTexts?: Record<string, string>;
 };
 
 export function readHybridTask(
@@ -717,8 +960,30 @@ export function readHybridTask(
 ): HybridTaskResult {
   return runTask(handle, (db) => {
     const eligibility = prepareEligible(db, input, ctl);
-    if (eligibility.filtered && eligibility.chunks === 0) return { vector: [], fts: [], rows: [] };
-    const vector = input.vector ? vectorArm(db, handle.meta, input.vector, eligibility, ctl) : [];
+    if (eligibility.filtered && eligibility.chunks === 0)
+      return { vector: [], fts: [], rows: [], pageKinds: {}, exactChunks: [], chunkTexts: {} };
+    // Reserved guide slots: off for identifier/symbol/exact queries, code kind filters, and
+    // chunk-level (pathPrefix/documentId) searches — matching Rust `search.rs`.
+    const guideReserved =
+      isIdentifierQuery(input.text) ||
+      input.exactPath != null ||
+      input.kindFilter === "code" ||
+      input.pathPrefix !== null ||
+      input.documentId !== null
+        ? 0
+        : (input.guideReserved ?? 0);
+    const vector = input.vector
+      ? vectorArm(
+          db,
+          handle.meta,
+          input.vector,
+          eligibility,
+          ctl,
+          HYBRID_CANDIDATES_PER_ARM,
+          SLICE_ROWS,
+          guideReserved,
+        )
+      : [];
     const fts = ftsArm(
       db,
       handle.meta,
@@ -728,9 +993,66 @@ export function readHybridTask(
       HYBRID_CANDIDATES_PER_ARM,
       FTS_SLICE_ROWS,
       input.vector !== null,
+      guideReserved,
     );
+    // Deterministic exact basename/path hit: matches exact path, `<path>.md`, or a nested
+    // basename (`%/<path>` / `%/<path>.md`) with deterministic tie-breaking (exact full path
+    // first, then shortest path, then lexicographical path, then lowest chunk_index). Gated on
+    // `!eligibility.filtered` so ANY active filter (kind, pathPrefix, documentId, type, title,
+    // tags, timestamp, structured rows) prevents an excluded document from ever being injected.
+    let exactChunks: Array<{ path: string; chunkIndex: number }> = [];
+    let exactHitId: number | null = null;
+    if (input.exactPath != null && !eligibility.filtered) {
+      const normalized = input.exactPath.replaceAll("\\", "/");
+      const hit = db
+        .prepare(
+          `SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex
+           FROM chunks c JOIN documents d ON d.path = c.path
+           WHERE (
+             c.path = @p
+             OR c.path = @p || '.md'
+             OR substr(c.path, -(length(@p) + 1)) = '/' || @p
+             OR substr(c.path, -(length(@p) + 4)) = '/' || @p || '.md'
+           )
+           ORDER BY
+             CASE
+               WHEN c.path = @p THEN 0
+               WHEN c.path = @p || '.md' THEN 1
+               WHEN substr(c.path, -(length(@p) + 1)) = '/' || @p THEN 2
+               ELSE 3
+             END,
+             length(c.path),
+             c.path,
+             c.chunk_index
+           LIMIT 1`,
+        )
+        .get({ p: normalized }) as { id: number; path: string; chunkIndex: number } | undefined;
+      if (hit) {
+        exactChunks = [{ path: hit.path, chunkIndex: hit.chunkIndex }];
+        exactHitId = hit.id;
+      }
+    }
     const ids = [...new Set([...vector, ...fts].map((hit) => hit.id))];
-    return { vector, fts, rows: projectChunks(db, handle.meta, ids, eligibility, ctl) };
+    if (exactHitId !== null && !ids.includes(exactHitId)) ids.push(exactHitId);
+    const rows = projectChunks(db, handle.meta, ids, eligibility, ctl);
+    const chunkTexts: Record<string, string> = {};
+    if (ids.length > 0) {
+      ctl.check();
+      const textRows = db
+        .prepare(
+          "SELECT path, chunk_index AS chunkIndex, text FROM chunks WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(ids)) as Array<{ path: string; chunkIndex: number; text: string }>;
+      for (const row of textRows) chunkTexts[`${row.chunkIndex}\0${row.path}`] = row.text;
+    }
+    return {
+      vector,
+      fts,
+      rows,
+      pageKinds: Object.fromEntries(eligibility.pageKindByPath),
+      exactChunks,
+      chunkTexts,
+    };
   });
 }
 

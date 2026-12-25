@@ -439,7 +439,15 @@ describe("empty indexes", () => {
             },
             NO_STOP,
           );
-          expect(hybrid).toEqual({ vector: [], fts: [], rows: [] });
+          // The unfiltered lane still scans page-kind metadata (page fusion + suppression
+          // inputs); each scanned page appears with kind "" when its metadata has none.
+          expect(hybrid.vector).toEqual([]);
+          expect(hybrid.fts).toEqual([]);
+          expect(hybrid.rows).toEqual([]);
+          expect(hybrid.exactChunks).toEqual([]);
+          expect(new Set(Object.keys(hybrid.pageKinds))).toEqual(
+            new Set(documents.map((document) => document.path)),
+          );
           expect(
             readQuerylessTask(
               handle,

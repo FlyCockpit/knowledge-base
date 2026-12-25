@@ -16,6 +16,7 @@ import {
   type DiscoveryInputs,
   type DiscoveryKb,
   decideDiscovery,
+  LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION,
   loadDiscoveryInputs,
   quoteKbName,
 } from "./discovery";
@@ -85,7 +86,8 @@ describe("scoped tools/list", () => {
       );
       expect(names(inputs({ kbs }))).toContain("knowledge_bases_list");
       expect(tool?.inputSchema).toEqual(advertised.tools.knowledge_search_all);
-      expect(JSON.stringify(tool?.inputSchema)).not.toContain('"enum"');
+      const kbIdsSchema = (tool?.inputSchema as unknown as Schema | undefined)?.properties.kbIds;
+      expect(JSON.stringify(kbIdsSchema)).not.toContain('"enum"');
     }
   });
 
@@ -582,5 +584,43 @@ describe("write modes in tools/list", () => {
     expect(names({ ...full("dream"), scopes: ["mcp:read"] })).toEqual(
       names({ ...full(null), scopes: ["mcp:read"] }),
     );
+  });
+});
+
+describe("legacy strict input catalog compatibility (v1.1.4 kb-cli)", () => {
+  it("omits optional kind and restores v1.1.4 structured search description while preserving kbId narrowing", () => {
+    const standard = buildDiscovery(inputs());
+    const legacy = buildDiscovery(inputs(), { legacyStrictInputCatalog: true });
+    for (const name of [
+      "knowledge_search",
+      "knowledge_search_all",
+      "knowledge_structured_search",
+    ] as const) {
+      const stdSchema = standard.tools.find((t) => t.name === name)?.inputSchema as Record<
+        string,
+        unknown
+      >;
+      const legSchema = legacy.tools.find((t) => t.name === name)?.inputSchema as Record<
+        string,
+        unknown
+      >;
+      expect((stdSchema.properties as Record<string, unknown>).kind).toEqual({
+        type: "string",
+        enum: ["guide", "code"],
+      });
+      expect((legSchema.properties as Record<string, unknown>).kind).toBeUndefined();
+      // Expected legacy schema is exact advertised schema minus `kind` (plus kbId narrowing when applicable).
+      const expected = structuredClone(advertised.tools[name]) as Record<string, unknown>;
+      delete (expected.properties as Record<string, unknown>).kind;
+      if (name !== "knowledge_search_all") {
+        ((expected.properties as Record<string, unknown>).kbId as Record<string, unknown>).enum = [
+          id(1),
+        ];
+      }
+      if (name === "knowledge_structured_search") {
+        expected.description = LEGACY_STRUCTURED_SEARCH_INPUT_DESCRIPTION;
+      }
+      expect(legSchema).toEqual(expected);
+    }
   });
 });

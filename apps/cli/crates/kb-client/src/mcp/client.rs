@@ -229,6 +229,13 @@ impl McpClient {
             .ok_or(ClientError::IncompatibleCatalog)
     }
 
+    fn verified_input(&self, name: ToolName) -> Option<Value> {
+        self.verified
+            .get()
+            .and_then(|list| list.server_input(name))
+            .cloned()
+    }
+
     /// Agent forwarding only: schema-check a known tool and preserve the exact
     /// validated CallToolResult, including warnings/ciphertext/domain errors.
     /// One attempt; an unknown outcome never generates a replacement key.
@@ -241,7 +248,18 @@ impl McpClient {
         ctl.run(async {
             // N7: fail closed before transport without a verified tool binding.
             let server = self.verified_output(name)?;
-            let arguments = ctl.cpu(move || Ok(name.check_input(arguments)?)).await?;
+            let server_input = self.verified_input(name);
+            let arguments = ctl
+                .cpu(move || {
+                    let checked = name.check_input(arguments)?;
+                    if let Some(ref input_schema) = server_input {
+                        protocol::check_server_input(input_schema, &checked)
+                            .map_err(crate::error::ProtocolError::InvalidInput)
+                            .map_err(KbError::Protocol)?;
+                    }
+                    Ok(checked)
+                })
+                .await?;
             self.exchange(
                 Method::ToolsCall(name),
                 Some(arguments),
@@ -307,6 +325,11 @@ impl McpClient {
         arguments: Value,
         ctl: &CallControl,
     ) -> Result<T::Output, ClientError> {
+        if let Some(server_input) = self.verified_input(T::NAME) {
+            protocol::check_server_input(&server_input, &arguments)
+                .map_err(crate::error::ProtocolError::InvalidInput)
+                .map_err(KbError::Protocol)?;
+        }
         let server = self
             .verified
             .get()

@@ -598,7 +598,7 @@ impl Store {
                 return Err(StoreError::QuotaExceeded("index chunks".into()));
             }
             let meta = &source.structured;
-            let metadata = serde_json::json!({"type":meta.r#type,"title":meta.title,"titleFolded":meta.title_folded,"tags":meta.tags,"timestamp":meta.timestamp});
+            let metadata = metadata_json(meta);
             let cite = serde_json::json!({"commitSha":rev,"blobSha":doc.blob_sha,"contentHash":doc.content_hash,"documentId":doc.document_id,"documentCitations":doc.document_citations,"assetRefs":doc.asset_refs});
             // Check emitted keys/decoded cells as well as complete source
             // rows; headers and JSON escapes can hide a credential from
@@ -1271,6 +1271,39 @@ impl FileFault {
     }
 }
 
+/// Redacted metadata projection (TS twin `metadataJson` in `index-build.ts`):
+/// `{type,title,titleFolded,kind,displayTitle,headings,tags,timestamp}`. A
+/// credential pattern anywhere in the JSON (headings included) refuses the
+/// whole projection: the fallback stores no values (null title/kind and no
+/// headings), so a secret can never enter the index metadata.
+fn metadata_json(meta: &crate::structured::StructuredDocument) -> String {
+    let full = serde_json::json!({
+        "type": meta.r#type,
+        "title": meta.title,
+        "titleFolded": meta.title_folded,
+        "kind": meta.kind,
+        "displayTitle": meta.display_title,
+        "headings": meta.headings,
+        "tags": meta.tags,
+        "timestamp": meta.timestamp,
+    });
+    match crate::sensitive_text::redact_for_embed(full.to_string().as_str()) {
+        // Redaction only ever replaced sealed placeholders with a fixed
+        // marker, so the shape is still this object; store the redacted text.
+        Some(safe) => safe,
+        None => serde_json::json!({
+            "type": null,
+            "title": null,
+            "titleFolded": null,
+            "kind": null,
+            "displayTitle": null,
+            "headings": [],
+            "tags": [],
+            "timestamp": meta.timestamp,
+        })
+        .to_string(),
+    }
+}
 /// Record a document the build could not convert as `SKIPPED_ERROR` with zero
 /// retained windows. The document is still accounted in `documents`, so a
 /// complete build's counts match its file, but it never looks indexed.
@@ -1282,7 +1315,9 @@ fn write_skipped_document(
     rev: &Sha,
     stamp: &str,
 ) -> Result<(), StoreError> {
-    let metadata = serde_json::json!({"type": null, "title": null, "titleFolded": null, "tags": [], "timestamp": stamp});
+    // No kind on a skipped document: it never looks indexed, and a legacy
+    // "no stored kind" is exactly the state a rebuild sweep re-indexes.
+    let metadata = serde_json::json!({"type": null, "title": null, "titleFolded": null, "kind": null, "displayTitle": null, "headings": [], "tags": [], "timestamp": stamp});
     let cite = serde_json::json!({"commitSha": rev, "blobSha": blob_sha, "contentHash": content_hash, "documentId": null, "documentCitations": [], "assetRefs": []});
     tx.execute(
         "INSERT INTO documents VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",

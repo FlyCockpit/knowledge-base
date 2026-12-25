@@ -221,6 +221,10 @@ name = "structured_search"
 path = "tests/search/structured_search.rs"
 
 [[test]]
+name = "structured_ranking"
+path = "tests/search/structured_ranking.rs"
+
+[[test]]
 name = "model_download"
 path = "tests/embedding/model_download.rs"
 

@@ -67,22 +67,29 @@ const actor = { principal: { kind: "browser" as const, userId: "reader" } };
 const row = (path: string, id: number): IndexCitationRow => ({
   id,
   path,
+  // Distinct per-page text: near-duplicate suppression drops a page whose text overlaps an
+  // already-kept page's, and this fixture's two pages are unrelated.
+  snippet: path === "a.md" ? "alpha beta" : "gamma delta epsilon",
   chunkIndex: 0,
   documentId: null,
   commitSha,
   blobSha: "b".repeat(40),
   contentHash: `sha256:${"c".repeat(64)}`,
   span: { startToken: 0, endToken: 2, startByte: 0, endByte: 9 },
-  snippet: "alpha beta",
   documentCitations: [],
   assetRefs: [],
   rowIndex: -1,
   matchedRow: null,
+  kind: null,
+  displayTitle: null,
+  section: [],
 });
 const hybrid: HybridTaskResult = {
   vector: [{ id: 2, path: "b.md", chunkIndex: 0, score: 0.1 }],
   fts: [{ id: 1, path: "a.md", chunkIndex: 0, score: -1.5 }],
   rows: [row("a.md", 1), row("b.md", 2)],
+  pageKinds: {},
+  exactChunks: [],
 };
 const generation = {
   dimensions: 2,
@@ -297,6 +304,93 @@ describe("browser relevance (never the fused score)", () => {
       keywordRank: null,
     });
   });
+
+  it("preserves per-chunk relevance for non-first chunks in chunk-level searches", async () => {
+    const chunk0: IndexCitationRow = {
+      ...row("a.md", 1),
+      chunkIndex: 0,
+      documentId: "doc-1",
+      snippet: "alpha first chunk",
+    };
+    const chunk1: IndexCitationRow = {
+      ...row("a.md", 2),
+      chunkIndex: 1,
+      documentId: "doc-1",
+      snippet: "alpha second chunk",
+    };
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: 0.25 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2.0 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: -1.0 },
+        ],
+        rows: [chunk0, chunk1],
+        pageKinds: { "a.md": "guide" },
+        exactChunks: [],
+      },
+    });
+    const browser = await searchKnowledgeBaseForBrowser(options, actor, {
+      kbId,
+      query: "alpha",
+      documentId: "doc-1",
+    });
+    expect(browser.results.map((h) => [h.path, h.chunkIndex, h.relevance])).toEqual([
+      ["a.md", 0, { semantic: 0.9, semanticRank: 1, keyword: true, keywordRank: 1 }],
+      ["a.md", 1, { semantic: 0.75, semanticRank: 2, keyword: true, keywordRank: 2 }],
+    ]);
+  });
+
+  it("preserves both arms' evidence when page-level fusion picks a non-first chunk from the other arm", async () => {
+    const a0: IndexCitationRow = {
+      ...row("a.md", 1),
+      chunkIndex: 0,
+      snippet: "alpha overview section",
+    };
+    const a1: IndexCitationRow = {
+      ...row("a.md", 2),
+      chunkIndex: 1,
+      snippet: "alpha specific detail section",
+    };
+    const b0: IndexCitationRow = {
+      ...row("b.md", 3),
+      chunkIndex: 0,
+      snippet: "unrelated gamma delta epsilon topic",
+    };
+    // Lexical ranks a#1 at page-rank 1; semantic ranks b#0 at page-rank 1, then a#0 and a#1.
+    // Page-level fusion selects a#1 as a.md's representative (rank 1 in FTS beats rank 2 in vector),
+    // and a#1 must still keep its real semantic score (1 - 0.25 = 0.75, rank 3) AND keyword match.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 3, path: "b.md", chunkIndex: 0, score: 0.05 },
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.15 },
+          { id: 2, path: "a.md", chunkIndex: 1, score: 0.25 },
+        ],
+        fts: [{ id: 2, path: "a.md", chunkIndex: 1, score: -3.0 }],
+        rows: [a0, a1, b0],
+        pageKinds: { "a.md": "guide", "b.md": "guide" },
+        exactChunks: [],
+      },
+    });
+    const browser = await searchKnowledgeBaseForBrowser(options, actor, {
+      kbId,
+      query: "alpha",
+    });
+    const hitA = browser.results.find((h) => h.path === "a.md");
+    expect(hitA?.chunkIndex).toBe(1);
+    expect(hitA?.relevance).toEqual({
+      semantic: 0.75,
+      semanticRank: 3,
+      keyword: true,
+      keywordRank: 1,
+    });
+  });
 });
 
 describe("hybrid search service", () => {
@@ -311,7 +405,7 @@ describe("hybrid search service", () => {
     expect(result.results.map((h) => [h.path, h.score, h.mode, h.snippet])).toEqual([
       // First of one arm, absent from the other: half the two-arm maximum.
       ["a.md", 0.5, "hybrid", "alpha beta"],
-      ["b.md", 0.5, "hybrid", "alpha beta"],
+      ["b.md", 0.5, "hybrid", "gamma delta epsilon"],
     ]);
     const sql = statements();
     expect(sql).toContain("BEGIN ISOLATION LEVEL REPEATABLE READ");
@@ -332,6 +426,9 @@ describe("hybrid search service", () => {
           filters: null,
           text: "alpha",
           vector: [0.6, 0.8],
+          exactPath: null,
+          kindFilter: null,
+          guideReserved: 40,
         },
       },
       expected: {
@@ -413,6 +510,89 @@ describe("hybrid search service", () => {
   it("honors an explicit limit after fusion", async () => {
     const result = await searchKnowledgeBase(options, actor, { kbId, query: "alpha", limit: 1 });
     expect(result.results).toHaveLength(1);
+  });
+
+  it("disables guide reservations for identifier and symbol queries", async () => {
+    for (const query of ["retry_checkout_payment", "retryCheckoutPayment", "foo()"]) {
+      read.mockClear();
+      await searchKnowledgeBase(options, actor, { kbId, query });
+      expect(read.mock.calls[0]![0].task.input.guideReserved, query).toBe(0);
+    }
+  });
+
+  it("promotes an exact hit to #1 without duplicating the page across chunks", async () => {
+    // Case 1: exact page already ranked #2 via chunk 0 -> promoted to #1, still 1 entry.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "code/retry.ts.md", chunkIndex: 0, score: 0.2 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2 },
+          { id: 2, path: "code/retry.ts.md", chunkIndex: 0, score: -1 },
+        ],
+        rows: [row("a.md", 1), row("code/retry.ts.md", 2)],
+        pageKinds: { "a.md": "guide", "code/retry.ts.md": "code" },
+        exactChunks: [{ path: "code/retry.ts.md", chunkIndex: 0 }],
+      },
+    });
+    const case1 = await searchKnowledgeBase(options, actor, { kbId, query: "retry.ts" });
+    expect(case1.results.map((hit) => `${hit.path}#${hit.chunkIndex}`)).toEqual([
+      "code/retry.ts.md#0",
+      "a.md#0",
+    ]);
+
+    // Case 2: exact page already ranked #2 via chunk 1 -> promoted to #1 via chunk 0, chunk 1 dropped.
+    const chunk1Row = { ...row("code/retry.ts.md", 3), chunkIndex: 1 };
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 3, path: "code/retry.ts.md", chunkIndex: 1, score: 0.2 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2 },
+          { id: 3, path: "code/retry.ts.md", chunkIndex: 1, score: -1 },
+        ],
+        rows: [row("a.md", 1), row("code/retry.ts.md", 2), chunk1Row],
+        pageKinds: { "a.md": "guide", "code/retry.ts.md": "code" },
+        exactChunks: [{ path: "code/retry.ts.md", chunkIndex: 0 }],
+      },
+    });
+    const case2 = await searchKnowledgeBase(options, actor, { kbId, query: "retry.ts" });
+    expect(case2.results.map((hit) => `${hit.path}#${hit.chunkIndex}`)).toEqual([
+      "code/retry.ts.md#0",
+      "a.md#0",
+    ]);
+  });
+
+  it("uses full representative chunkTexts for near-duplicate suppression", async () => {
+    // Both rows have short distinct snippets, but their full representative chunkTexts are identical.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "b.md", chunkIndex: 0, score: 0.2 },
+        ],
+        fts: [],
+        rows: [
+          { ...row("a.md", 1), snippet: "short snippet a" },
+          { ...row("b.md", 2), snippet: "completely different snippet b" },
+        ],
+        pageKinds: { "a.md": "guide", "b.md": "guide" },
+        exactChunks: [],
+        chunkTexts: {
+          "0\0a.md": "replace the furnace filter every ninety days because the blower struggles",
+          "0\0b.md": "replace the furnace filter every ninety days because the blower struggles",
+        },
+      },
+    });
+    const deduped = await searchKnowledgeBase(options, actor, { kbId, query: "furnace filter" });
+    expect(deduped.results.map((hit) => hit.path)).toEqual(["a.md"]);
   });
 
   it("maps a stopped read to its deadline or cancellation code", async () => {

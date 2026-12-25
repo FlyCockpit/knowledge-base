@@ -18,7 +18,7 @@ import { Client } from "pg";
 import { recordAuditEvent } from "./audit";
 import { runLockedOperation } from "./authority-lock";
 import { LIVE_JOB_STATES, UNFINISHED_GENERATION_STATES } from "./build-liveness";
-import { fitChunksToContext } from "./chunk";
+import { BODY_HEADINGS_MAX, type BodyHeading, fitChunksToContext } from "./chunk";
 import { convertSource, InvalidSourceSnapshotError, UnsupportedMediaError } from "./converter";
 import { EmbeddingInputTooLongError } from "./embed-client";
 import type { Embedder } from "./embedder";
@@ -64,6 +64,7 @@ import { KbAdmissionError } from "./principal";
 import { releaseQuota, reserveQuota, statfsDiskMeter } from "./quota";
 import { redactForEmbed } from "./redact-for-embed";
 import { comparePaths } from "./rrf";
+import type { PageKind } from "./structured";
 
 /** Pass-1 initial estimate: four times the largest admitted Markdown tree. */
 export const INDEX_TEXT_RESERVATION_BYTES = 4 * KB_TREE_LIMITS.maxTreeBytes;
@@ -220,11 +221,14 @@ async function readBuildGit(
   });
 }
 
-/** `{type,title,titleFolded,tags,timestamp}`; a redaction refusal stores no metadata values. */
+/** `{type,title,titleFolded,kind,displayTitle,headings,tags,timestamp}`; a redaction refusal stores no values. */
 function metadataJson(structured: {
   type: string | null;
   title: string | null;
   titleFolded: string | null;
+  kind: PageKind | null;
+  displayTitle: string | null;
+  headings: BodyHeading[];
   tags: string[];
   timestamp: string;
 }): Record<string, unknown> {
@@ -232,6 +236,9 @@ function metadataJson(structured: {
     type: structured.type,
     title: structured.title,
     titleFolded: structured.titleFolded,
+    kind: structured.kind,
+    displayTitle: structured.displayTitle,
+    headings: structured.headings.slice(0, BODY_HEADINGS_MAX),
     tags: structured.tags,
     timestamp: structured.timestamp,
   };
@@ -243,7 +250,16 @@ function metadataJson(structured: {
       /* redaction changed the JSON shape: fall through */
     }
   }
-  return { type: null, title: null, titleFolded: null, tags: [], timestamp: metadata.timestamp };
+  return {
+    type: null,
+    title: null,
+    titleFolded: null,
+    kind: null,
+    displayTitle: null,
+    headings: [],
+    tags: [],
+    timestamp: metadata.timestamp,
+  };
 }
 
 function redactedJson(value: unknown, empty: unknown): unknown {
@@ -1033,6 +1049,9 @@ export async function buildAttempt(
               type: null,
               title: null,
               titleFolded: null,
+              kind: null,
+              displayTitle: null,
+              headings: [],
               tags: [],
               timestamp: stamp,
             }),
@@ -1085,7 +1104,10 @@ export async function buildAttempt(
             documentCitations: redactedJson(doc.source.documentCitations, []),
             assetRefs: doc.source.assetRefs,
           },
-          metadata: metadataJson(doc.structured),
+          metadata: metadataJson({
+            ...doc.structured,
+            headings: doc.structured.headings,
+          }),
           rows:
             doc.state === "INDEXED"
               ? indexedRowsForDocument(doc.source.body, doc.structured.rows)
