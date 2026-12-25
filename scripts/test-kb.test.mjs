@@ -82,6 +82,47 @@ describe("test-kb runner", () => {
     assert.match(smoke, /arch: arm64\n(?:\s+#.*\n)*\s+runner: ubuntu-26\.04-arm/);
     assert.match(smoke, /name: qwen-evidence-\$\{\{ matrix\.arch \}\}/);
     assert.match(smoke, /name: gemma-evidence-\$\{\{ matrix\.arch \}\}/);
+    // The Rust legs keep their native runners (the x86_64-apple-darwin leg must
+    // execute its tests and parity references on real x86_64, not a cross-compile).
+    const rustSmoke = workflow.slice(
+      workflow.indexOf("  rust-smoke:"),
+      workflow.indexOf("  required:"),
+    );
+    assert.match(rustSmoke, /runner: macos-15-intel\n\s+target: x86_64-apple-darwin/);
+    assert.match(rustSmoke, /runner: macos-latest\n\s+target: aarch64-apple-darwin/);
+    // Homebrew LLVM only where a bottle exists (Apple Silicon): Homebrew LLVM has
+    // no Intel macOS bottle (release.yml), so the single unconditional
+    // `if: runner.os == 'macOS'` brew step source-built LLVM on Intel and burned
+    // the 60m job timeout. The Intel leg uses the runner image's preinstalled
+    // CMake and Xcode libclang instead (same split as cli-ci.yml `targets` and
+    // release.yml).
+    assert.match(
+      rustSmoke,
+      /- name: macOS CPU prerequisites \(Apple Silicon\)\n {8}if: runner\.os == 'macOS' && runner\.arch == 'ARM64'\n {8}env:\n {10}HOMEBREW_NO_AUTO_UPDATE: 1\n {10}HOMEBREW_NO_INSTALL_CLEANUP: 1\n {8}timeout-minutes: 10\n {8}run: \|\n {10}brew install llvm cmake\n {10}echo "LIBCLANG_PATH=\$\(brew --prefix llvm\)\/lib" >> "\$GITHUB_ENV"/,
+    );
+    assert.equal([...rustSmoke.matchAll(/brew install llvm cmake/g)].length, 1);
+    const intelPrerequisites =
+      /- name: macOS CPU prerequisites \(Intel[^\n]*\n([\s\S]*?)(?=\n {6}- |\n {6}# )/.exec(
+        rustSmoke,
+      )?.[1];
+    assert.ok(intelPrerequisites);
+    assert.match(
+      intelPrerequisites,
+      /if: runner\.os == 'macOS' && runner\.arch == 'X64'\n {8}shell: bash\n {8}timeout-minutes: 10\n {8}run: \|\n {10}clang="\$\(xcrun --find clang\)"\n {10}libclang="\$\(cd "\$\{clang%\/\*}\/\.\.\/lib" && pwd\)"/,
+    );
+    assert.match(
+      intelPrerequisites,
+      /test -r "\$libclang\/libclang\.dylib"\n {10}cmake --version\n {10}echo "LIBCLANG_PATH=\$libclang" >> "\$GITHUB_ENV"/,
+    );
+    assert.doesNotMatch(intelPrerequisites, /brew/);
+    // Every macOS prerequisites step is architecture-gated and bounded, so an
+    // unconditional (Intel source-building) step cannot regress silently.
+    for (const step of rustSmoke
+      .split("\n      - name: ")
+      .filter((step) => step.startsWith("macOS CPU prerequisites"))) {
+      assert.match(step, /if: runner\.os == 'macOS' && runner\.arch == '(ARM64|X64)'/);
+      assert.match(step, /timeout-minutes: 10/);
+    }
     // No cross-run or alternate-repository artifact selector can supply evidence.
     assert.doesNotMatch(required, /run-id:|repository:|github-token:/);
     assert.match(required, /pattern: "\*-evidence-\*"/);
