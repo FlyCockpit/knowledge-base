@@ -324,12 +324,12 @@ function SidebarHit({
               {t(`search.kind.${hit.kind}`)}
             </StatusPill>
           )}
-          {hit.section.length > 0 && (
+          {(hit.section?.length ?? 0) > 0 && (
             <span
               className="line-clamp-1 min-w-0 flex-1 text-xs text-muted-foreground"
-              title={hit.section.join(" › ")}
+              title={(hit.section ?? []).join(" › ")}
             >
-              {hit.section.join(" › ")}
+              {(hit.section ?? []).join(" › ")}
             </span>
           )}
         </span>

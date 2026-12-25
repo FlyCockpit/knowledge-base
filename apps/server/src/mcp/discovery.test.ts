@@ -85,7 +85,8 @@ describe("scoped tools/list", () => {
       );
       expect(names(inputs({ kbs }))).toContain("knowledge_bases_list");
       expect(tool?.inputSchema).toEqual(advertised.tools.knowledge_search_all);
-      expect(JSON.stringify(tool?.inputSchema)).not.toContain('"enum"');
+      const kbIdsSchema = (tool?.inputSchema as unknown as Schema | undefined)?.properties.kbIds;
+      expect(JSON.stringify(kbIdsSchema)).not.toContain('"enum"');
     }
   });
 

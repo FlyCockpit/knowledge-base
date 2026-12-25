@@ -25,6 +25,7 @@ import {
   type IndexedRow,
   type IndexQuantization,
   int8Bytes,
+  isIdentifierQuery,
   isIndexQuantization,
   lexicalCoverageFloor,
   quantizeInt8,
@@ -805,9 +806,8 @@ function sectionOf(metaJson: string, startByte: number): string[] {
       while (trail.length > 0 && trail.at(-1)!.level >= level) trail.pop();
       trail.push({ level, title });
     } else trail.push({ level, title });
-    if (trail.length > 3) trail.shift();
   }
-  return trail.map((entry) => entry.title);
+  return trail.slice(-3).map((entry) => entry.title);
 }
 
 function citationRow(
@@ -910,6 +910,8 @@ export type HybridTaskResult = {
   pageKinds: Record<string, string>;
   /** First chunk id per exact-path hit (deterministic basename/path lookup), when matched. */
   exactChunks: Array<{ path: string; chunkIndex: number }>;
+  /** Full chunk text keyed by `${chunkIndex}\0${path}` for candidate chunks (near-duplicate suppression). */
+  chunkTexts?: Record<string, string>;
 };
 
 export function readHybridTask(
@@ -920,10 +922,17 @@ export function readHybridTask(
   return runTask(handle, (db) => {
     const eligibility = prepareEligible(db, input, ctl);
     if (eligibility.filtered && eligibility.chunks === 0)
-      return { vector: [], fts: [], rows: [], pageKinds: {}, exactChunks: [] };
-    // Reserved guide slots: off for identifier/exact queries and when the filter asks for code.
+      return { vector: [], fts: [], rows: [], pageKinds: {}, exactChunks: [], chunkTexts: {} };
+    // Reserved guide slots: off for identifier/symbol/exact queries, code kind filters, and
+    // chunk-level (pathPrefix/documentId) searches — matching Rust `search.rs`.
     const guideReserved =
-      input.exactPath != null || input.kindFilter === "code" ? 0 : input.guideReserved;
+      isIdentifierQuery(input.text) ||
+      input.exactPath != null ||
+      input.kindFilter === "code" ||
+      input.pathPrefix !== null ||
+      input.documentId !== null
+        ? 0
+        : input.guideReserved;
     const vector = input.vector
       ? vectorArm(
           db,
@@ -947,43 +956,55 @@ export function readHybridTask(
       input.vector !== null,
       guideReserved,
     );
-    // Deterministic exact basename/path hit: the exact document's first chunk, injected ahead
-    // of both arms' results in the reader so every transport sees it identically. The stored
-    // path carries the `.md` codec suffix of the indexed source, so the raw query token matches
-    // either the exact stored path or its `.md`-suffixed form. Any active filter (kind, path
-    // prefix, document id, structured metadata) gates the injection: an exact hit outside the
-    // requested set must never ride ahead of the filtered results.
+    // Deterministic exact basename/path hit: matches exact path, `<path>.md`, or a nested
+    // basename (`%/<path>` / `%/<path>.md`) with deterministic tie-breaking (exact full path
+    // first, then shortest path, then lexicographical path, then lowest chunk_index). Gated on
+    // `!eligibility.filtered` so ANY active filter (kind, pathPrefix, documentId, type, title,
+    // tags, timestamp, structured rows) prevents an excluded document from ever being injected.
     let exactChunks: Array<{ path: string; chunkIndex: number }> = [];
-    if (
-      input.exactPath !== null &&
-      input.kindFilter == null &&
-      input.pathPrefix === null &&
-      input.documentId === null &&
-      !eligibility.rowFiltered
-    ) {
+    let exactHitId: number | null = null;
+    if (input.exactPath !== null && !eligibility.filtered) {
+      const normalized = input.exactPath.replaceAll("\\", "/");
       const hit = db
         .prepare(
-          "SELECT c.path AS path, c.chunk_index AS chunkIndex FROM chunks c JOIN documents d ON d.path = c.path WHERE (c.path = @p OR c.path = @p || '.md') ORDER BY c.chunk_index LIMIT 1",
+          `SELECT c.id AS id, c.path AS path, c.chunk_index AS chunkIndex
+           FROM chunks c JOIN documents d ON d.path = c.path
+           WHERE (
+             c.path = @p
+             OR c.path = @p || '.md'
+             OR substr(c.path, -(length(@p) + 1)) = '/' || @p
+             OR substr(c.path, -(length(@p) + 4)) = '/' || @p || '.md'
+           )
+           ORDER BY
+             CASE
+               WHEN c.path = @p THEN 0
+               WHEN c.path = @p || '.md' THEN 1
+               WHEN substr(c.path, -(length(@p) + 1)) = '/' || @p THEN 2
+               ELSE 3
+             END,
+             length(c.path),
+             c.path,
+             c.chunk_index
+           LIMIT 1`,
         )
-        .get({ p: input.exactPath }) as { path: string; chunkIndex: number } | undefined;
-      if (hit) exactChunks = [{ path: hit.path, chunkIndex: hit.chunkIndex }];
+        .get({ p: normalized }) as { id: number; path: string; chunkIndex: number } | undefined;
+      if (hit) {
+        exactChunks = [{ path: hit.path, chunkIndex: hit.chunkIndex }];
+        exactHitId = hit.id;
+      }
     }
     const ids = [...new Set([...vector, ...fts].map((hit) => hit.id))];
+    if (exactHitId !== null && !ids.includes(exactHitId)) ids.push(exactHitId);
     const rows = projectChunks(db, handle.meta, ids, eligibility, ctl);
-    if (exactChunks.length > 0) {
-      const missing = exactChunks.filter(
-        (chunk) =>
-          !rows.some((row) => row.path === chunk.path && row.chunkIndex === chunk.chunkIndex),
-      );
-      if (missing.length > 0) {
-        const exactId = db
-          .prepare(
-            "SELECT c.id AS id FROM chunks c WHERE c.path = @p OR c.path = @p || '.md' ORDER BY c.chunk_index LIMIT 1",
-          )
-          .get({ p: missing[0]!.path }) as { id: number } | undefined;
-        if (!exactId) throw unavailable();
-        rows.push(...projectChunks(db, handle.meta, [exactId.id], eligibility, ctl));
-      }
+    const chunkTexts: Record<string, string> = {};
+    if (ids.length > 0) {
+      ctl.check();
+      const textRows = db
+        .prepare(
+          "SELECT path, chunk_index AS chunkIndex, text FROM chunks WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(ids)) as Array<{ path: string; chunkIndex: number; text: string }>;
+      for (const row of textRows) chunkTexts[`${row.chunkIndex}\0${row.path}`] = row.text;
     }
     return {
       vector,
@@ -991,6 +1012,7 @@ export function readHybridTask(
       rows,
       pageKinds: Object.fromEntries(eligibility.pageKindByPath),
       exactChunks,
+      chunkTexts,
     };
   });
 }

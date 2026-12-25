@@ -89,12 +89,24 @@ describe("page-level fusion", () => {
       ]),
       false,
     );
-    // Page ranks in arm 1 (vector): guide 1, code 2. Arm 2 (fts): code 1, guide 2.
-    // Guide 1/61 + 1/62; code 1/62 + 1/61 — the guide wins the tie by path bytes (guide < code),
-    // with no boost, and the returned chunk is the page's best single-arm chunk (vector rank 1).
+    // Page ranks in arm 1 (vector): code 1, guide 2. Arm 2 (fts): guide 1, code 2.
+    // Guide 1/61 + 1/62; code (1/61 + 1/62) * 0.85 — the guide wins cleanly.
     expect(fused[0]).toEqual({ path: "guide/b.md", chunkIndex: 0, score: 1 / 61 + 1 / 62 });
     expect(fused[1]!.path).toBe("code/a.ts.md");
     expect(fused[1]!.chunkIndex).toBe(0);
+  });
+
+  it("reranks distinct pages 1..n per arm instead of retaining chunk ranks", () => {
+    // [a#0, a#1, b#0] must give page b page-rank 2 (1/62), NOT chunk-rank 3 (1/63).
+    const fused = fusePageReciprocalRanks(
+      [[k("a.md", 0), k("a.md", 1), k("b.md", 0)]],
+      new Map(),
+      false,
+    );
+    expect(fused).toEqual([
+      { path: "a.md", chunkIndex: 0, score: 1 / 61 },
+      { path: "b.md", chunkIndex: 0, score: 1 / 62 },
+    ]);
   });
 
   it("multiplies a code page by the gentle penalty and never boosts a guide above 1", () => {
@@ -193,6 +205,30 @@ describe("near-duplicate suppression", () => {
     expect(suppressNearDuplicates(kept, texts, kinds, false).map((hit) => hit.path)).toEqual([
       "code.md",
       "guide.md",
+    ]);
+  });
+
+  it("emits only true 5-word shingles (never 1..4-word suffixes that cause false duplicates)", () => {
+    const kept = hits(["a.md", "b.md"]);
+    // Only the last 3 words overlap: true 5-word shingle overlap is 0.0, never 3/5 = 0.6.
+    const texts = new Map([
+      ["a.md", "alpha beta shared final words"],
+      ["b.md", "gamma delta shared final words"],
+    ]);
+    expect(suppressNearDuplicates(kept, texts, new Map(), false).map((hit) => hit.path)).toEqual([
+      "a.md",
+      "b.md",
+    ]);
+  });
+
+  it("splits underscores identically to Rust alphanumeric tokenization", () => {
+    const kept = hits(["a.md", "b.md"]);
+    const texts = new Map([
+      ["a.md", "foo_bar baz qux quux corge"],
+      ["b.md", "foo bar baz qux quux corge"],
+    ]);
+    expect(suppressNearDuplicates(kept, texts, new Map(), false).map((hit) => hit.path)).toEqual([
+      "a.md",
     ]);
   });
 });

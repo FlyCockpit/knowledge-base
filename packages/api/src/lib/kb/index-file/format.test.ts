@@ -337,14 +337,18 @@ describe("isIdentifierQuery", () => {
     expect(isIdentifierQuery("retry_checkout_payment")).toBe(true);
     expect(isIdentifierQuery("retryCheckoutPayment")).toBe(true);
     expect(isIdentifierQuery("err4xx")).toBe(true);
+    expect(isIdentifierQuery("v2Api")).toBe(true);
     expect(isIdentifierQuery("std::vec::Vec")).toBe(true);
     expect(isIdentifierQuery("token(id)")).toBe(true);
+    expect(isIdentifierQuery("lookup()")).toBe(true);
+    expect(isIdentifierQuery("fn_call()")).toBe(true);
+    expect(isIdentifierQuery("$foo(1)")).toBe(true);
     expect(isIdentifierQuery("checkout-retry.ts")).toBe(true);
     expect(isIdentifierQuery("src/lib/reader.rs")).toBe(true);
     expect(isIdentifierQuery("how do I fix retry_checkout_payment")).toBe(true);
   });
 
-  it("rejects ordinary prose, acronyms, .docx, e-mail and hyphenated words", () => {
+  it("rejects ordinary prose, acronyms, .docx, e-mail, spaced parens and hyphenated words", () => {
     expect(isIdentifierQuery("how often should I water tomato plants")).toBe(false);
     expect(isIdentifierQuery("what is AI")).toBe(false);
     expect(isIdentifierQuery("export a JSON file")).toBe(false);
@@ -353,6 +357,9 @@ describe("isIdentifierQuery", () => {
     expect(isIdentifierQuery("my-note-without-extension")).toBe(false);
     expect(isIdentifierQuery('a quoted "phrase of words" here')).toBe(false);
     expect(isIdentifierQuery("upload the .docx report")).toBe(false);
+    expect(isIdentifierQuery("lookup ()")).toBe(false);
+    expect(isIdentifierQuery("the API (beta)")).toBe(false);
+    expect(isIdentifierQuery("foo!bar.ts")).toBe(false);
     expect(isIdentifierQuery("")).toBe(false);
   });
 });

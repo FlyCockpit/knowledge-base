@@ -425,6 +425,89 @@ describe("hybrid search service", () => {
     expect(result.results).toHaveLength(1);
   });
 
+  it("disables guide reservations for identifier and symbol queries", async () => {
+    for (const query of ["retry_checkout_payment", "retryCheckoutPayment", "foo()"]) {
+      read.mockClear();
+      await searchKnowledgeBase(options, actor, { kbId, query });
+      expect(read.mock.calls[0]![0].task.input.guideReserved, query).toBe(0);
+    }
+  });
+
+  it("promotes an exact hit to #1 without duplicating the page across chunks", async () => {
+    // Case 1: exact page already ranked #2 via chunk 0 -> promoted to #1, still 1 entry.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "code/retry.ts.md", chunkIndex: 0, score: 0.2 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2 },
+          { id: 2, path: "code/retry.ts.md", chunkIndex: 0, score: -1 },
+        ],
+        rows: [row("a.md", 1), row("code/retry.ts.md", 2)],
+        pageKinds: { "a.md": "guide", "code/retry.ts.md": "code" },
+        exactChunks: [{ path: "code/retry.ts.md", chunkIndex: 0 }],
+      },
+    });
+    const case1 = await searchKnowledgeBase(options, actor, { kbId, query: "retry.ts" });
+    expect(case1.results.map((hit) => `${hit.path}#${hit.chunkIndex}`)).toEqual([
+      "code/retry.ts.md#0",
+      "a.md#0",
+    ]);
+
+    // Case 2: exact page already ranked #2 via chunk 1 -> promoted to #1 via chunk 0, chunk 1 dropped.
+    const chunk1Row = { ...row("code/retry.ts.md", 3), chunkIndex: 1 };
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 3, path: "code/retry.ts.md", chunkIndex: 1, score: 0.2 },
+        ],
+        fts: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: -2 },
+          { id: 3, path: "code/retry.ts.md", chunkIndex: 1, score: -1 },
+        ],
+        rows: [row("a.md", 1), row("code/retry.ts.md", 2), chunk1Row],
+        pageKinds: { "a.md": "guide", "code/retry.ts.md": "code" },
+        exactChunks: [{ path: "code/retry.ts.md", chunkIndex: 0 }],
+      },
+    });
+    const case2 = await searchKnowledgeBase(options, actor, { kbId, query: "retry.ts" });
+    expect(case2.results.map((hit) => `${hit.path}#${hit.chunkIndex}`)).toEqual([
+      "code/retry.ts.md#0",
+      "a.md#0",
+    ]);
+  });
+
+  it("uses full representative chunkTexts for near-duplicate suppression", async () => {
+    // Both rows have short distinct snippets, but their full representative chunkTexts are identical.
+    read.mockResolvedValueOnce({
+      status: "ok",
+      result: {
+        vector: [
+          { id: 1, path: "a.md", chunkIndex: 0, score: 0.1 },
+          { id: 2, path: "b.md", chunkIndex: 0, score: 0.2 },
+        ],
+        fts: [],
+        rows: [
+          { ...row("a.md", 1), snippet: "short snippet a" },
+          { ...row("b.md", 2), snippet: "completely different snippet b" },
+        ],
+        pageKinds: { "a.md": "guide", "b.md": "guide" },
+        exactChunks: [],
+        chunkTexts: {
+          "0\0a.md": "replace the furnace filter every ninety days because the blower struggles",
+          "0\0b.md": "replace the furnace filter every ninety days because the blower struggles",
+        },
+      },
+    });
+    const deduped = await searchKnowledgeBase(options, actor, { kbId, query: "furnace filter" });
+    expect(deduped.results.map((hit) => hit.path)).toEqual(["a.md"]);
+  });
+
   it("maps a stopped read to its deadline or cancellation code", async () => {
     read.mockResolvedValue({ status: "deadline" });
     await expect(

@@ -493,8 +493,14 @@ describe("hybrid search and immutable citations", () => {
     );
     const long = `---\nid: long-doc\ncitations:\n  - label: Data\n    target: "data:text/html,x"\n---\n${words.join("  ")}\n`;
     const f = await fixture({ "long/ü.md": long, "plain.md": "alpha\n" });
-    const result = await hits(f, "naïve");
-    const cited = result.results.filter((h) => h.path === "long/ü.md");
+    // Unfiltered search collapses to one passage per page (page-level RRF).
+    const pageResult = await hits(f, "naïve");
+    expect(pageResult.results.filter((h) => h.path === "long/ü.md")).toHaveLength(1);
+    // A documentId-scoped search keeps chunk-level fusion, returning every matching window.
+    const rawScoped = await search(f, { query: "naïve", documentId: "long-doc" });
+    if (rawScoped instanceof Error) throw rawScoped;
+    const scoped = rawScoped as Awaited<ReturnType<typeof searchKnowledgeBase>>;
+    const cited = scoped.results.filter((h) => h.path === "long/ü.md");
     expect(cited.map((h) => h.chunkIndex).sort()).toEqual([0, 1]);
     const source = await tx((q) =>
       readDocumentAtRevision({

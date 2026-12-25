@@ -122,6 +122,7 @@ pub struct Store {
     pub(crate) index_quantization: Cell<crate::index_format::IndexQuantization>,
     pub(crate) response_limit: Cell<usize>,
     pub(crate) pending_index_recovery: Cell<bool>,
+    pub(crate) pending_kind_rebuild_sweep: Cell<bool>,
     /// Explicitly frozen test clock (seconds) for cursor expiry.
     clock_for_tests: Cell<Option<u64>>,
     /// The native embedding runtime this handle pins built-in profiles to:
@@ -549,6 +550,7 @@ impl Store {
             ),
             response_limit: Cell::new(crate::limits::RESPONSE_MAX_BYTES),
             pending_index_recovery: Cell::new(true),
+            pending_kind_rebuild_sweep: Cell::new(true),
             clock_for_tests: Cell::new(None),
             runtime_identity: Cell::new(crate::model_catalog::runtime_identity()),
             runtime_reconcile: std::cell::RefCell::new(RuntimeReconcile::new(launched)),
@@ -574,6 +576,7 @@ impl Store {
             // kind existed gets one vector-reusing rebuild (bounded, once per
             // open per KB until the metadata is present).
             store.schedule_kind_rebuilds()?;
+            store.pending_kind_rebuild_sweep.set(false);
             store.pending_index_recovery.set(false);
             drop(guard);
         }
@@ -809,6 +812,10 @@ impl Store {
         self.recover(&guard)?;
         self.reconcile_builtin_runtime(&guard)?;
         self.recover_completed_indexes(&guard)?;
+        if self.pending_kind_rebuild_sweep.get() {
+            self.schedule_kind_rebuilds()?;
+            self.pending_kind_rebuild_sweep.set(false);
+        }
         self.pending_index_recovery.set(false);
         Ok(guard)
     }
@@ -823,6 +830,10 @@ impl Store {
         self.recover(&guard)?;
         self.reconcile_builtin_runtime(&guard)?;
         self.recover_completed_indexes(&guard)?;
+        if self.pending_kind_rebuild_sweep.get() {
+            self.schedule_kind_rebuilds()?;
+            self.pending_kind_rebuild_sweep.set(false);
+        }
         self.pending_index_recovery.set(false);
         Ok(Some(guard))
     }

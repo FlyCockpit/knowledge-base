@@ -593,6 +593,31 @@ describe("page title, kind and section labels", () => {
     );
     expect(out).not.toContain("Search › Ranking");
   });
+  it("renders a legacy hit whose optional title/kind/section fields are absent without crashing", () => {
+    const { displayTitle: _t, kind: _k, section: _s, ...legacyHit } = codeHit;
+    const out = html(
+      <SearchResultList
+        lang="en-US"
+        kbId={KB}
+        view={searchView({
+          enabled: true,
+          isPending: false,
+          isError: false,
+          error: null,
+          hits: [
+            {
+              ...legacyHit,
+              relevance: { semantic: 0.71, semanticRank: 1, keyword: true, keywordRank: 1 },
+            },
+          ],
+          meta: { ...data, calibration: "embeddinggemma-2-q8_0" },
+        })}
+        onRetry={() => {}}
+      />,
+    );
+    expect(out).toContain("search-index.ts");
+    expect(out).toContain("how close is this match?");
+  });
 });
 
 describe("kind filter wiring", () => {

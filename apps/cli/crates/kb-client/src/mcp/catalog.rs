@@ -56,7 +56,8 @@ pub struct Advertised {
     /// with the write mode's refusal (as the server would) rather than as
     /// unknown tools. Catalog order.
     hidden: Vec<ToolName>,
-    /// N7: verified outputs survive all discovery narrowing/hiding.
+    /// N7: verified inputs and outputs survive all discovery narrowing/hiding.
+    inputs: Vec<(ToolName, Value)>,
     outputs: Vec<(ToolName, Value)>,
 }
 /// A connection over several servers: every listed tool takes a required
@@ -98,6 +99,7 @@ impl PartialEq for Advertised {
             && self.scope == other.scope
             && self.routing == other.routing
             && self.hidden == other.hidden
+            && self.inputs == other.inputs
             && self.outputs == other.outputs
     }
 }
@@ -114,6 +116,11 @@ impl Advertised {
     ) -> Result<Self, schema::SchemaViolation> {
         let (names, tools) = scoped_rows(&scope, authority)?;
         Ok(Self {
+            inputs: names
+                .iter()
+                .copied()
+                .zip(tools.iter().map(|row| row["inputSchema"].clone()))
+                .collect(),
             outputs: names
                 .iter()
                 .copied()
@@ -153,6 +160,11 @@ impl Advertised {
     pub(crate) fn from_rows(rows: Vec<(ToolName, Value)>) -> Self {
         let (names, tools): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         Self {
+            inputs: names
+                .iter()
+                .copied()
+                .zip(tools.iter().map(|row| row["inputSchema"].clone()))
+                .collect(),
             outputs: names
                 .iter()
                 .copied()
@@ -166,6 +178,21 @@ impl Advertised {
             routing: None,
             hidden: Vec::new(),
         }
+    }
+    /// The verified input schema originally listed for this tool, even if hidden.
+    pub fn server_input(&self, name: ToolName) -> Option<&Value> {
+        self.inputs
+            .iter()
+            .find(|(tool, _)| *tool == name)
+            .map(|(_, schema)| schema)
+    }
+    /// Whether the server's admitted input schema for `name` declares top-level
+    /// property `property` (used to gate optional input evolution against older servers).
+    pub fn supports_input_property(&self, name: ToolName, property: &str) -> bool {
+        self.server_input(name)
+            .and_then(|schema| schema.get("properties"))
+            .and_then(Value::as_object)
+            .is_some_and(|props| props.contains_key(property))
     }
     /// The verified envelope originally listed for this tool, even if hidden.
     pub fn server_output(&self, name: ToolName) -> Option<&Value> {

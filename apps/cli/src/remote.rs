@@ -721,8 +721,8 @@ fn route(
 
 /// The per-server `knowledge_search_all` arguments: the shared query, the
 /// per-base limit each server was sent, the optional page-kind filter of the
-/// federated input (`kind`; a server without it just ignores the key) and the
-/// kbIds this server has shown.
+/// federated input (`kind`, sent only to servers whose admitted schema
+/// declares it) and the kbIds this server has shown.
 fn search_all_arguments(
     query: &Value,
     limit: u64,
@@ -811,7 +811,12 @@ fn search_everywhere(
             }
             Member::Up(up) => up,
         };
-        if !lists(up) {
+        if !lists(up)
+            || (input.get("kind").is_some()
+                && !up
+                    .advertised
+                    .supports_input_property(ToolName::KnowledgeSearchAll, "kind"))
+        {
             parts.push(Part {
                 label: up.label.clone(),
                 sent: None,

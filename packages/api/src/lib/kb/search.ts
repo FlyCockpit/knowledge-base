@@ -271,25 +271,28 @@ export function stoppedRead(status: "aborted" | "deadline"): KbDomainError {
 function exactPathQuery(text: string): string | null {
   if (!isIdentifierQuery(text)) return null;
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > 256) return null;
+  if (trimmed.length === 0 || [...trimmed].length > 256) return null;
   const candidate = trimmed.split(/\s+/u).at(-1)!;
   return /(^|[/\\])[\w.@-]+\.[A-Za-z0-9]+$/.test(candidate) ? candidate : null;
 }
 
 /**
- * Citation text per page (chunk texts concatenated in chunk order), the near-duplicate
- * suppression input. Bounded: only rows the reader already projected (the fused candidates).
+ * Representative passage text per fused page for near-duplicate suppression: uses the full chunk
+ * text of each page's selected representative chunk (matching Rust `search.rs`), falling back to
+ * the projected snippet only when a test stub omits `chunkTexts`.
  */
-function pageTexts(rows: readonly IndexCitationRow[]): Map<string, string> {
-  const texts = new Map<string, { text: string; end: number }>();
-  for (const row of rows) {
-    const prior = texts.get(row.path);
-    if (prior && prior.end <= row.span.startByte) {
-      prior.text += ` ${row.snippet}`;
-      prior.end = row.span.endByte;
-    } else if (!prior) texts.set(row.path, { text: row.snippet, end: row.span.endByte });
+function representativePageTexts(
+  fusedPages: readonly FusedChunk[],
+  chunkTexts: Readonly<Record<string, string>> | undefined,
+  byKey: ReadonlyMap<string, IndexCitationRow>,
+): Map<string, string> {
+  const texts = new Map<string, string>();
+  for (const hit of fusedPages) {
+    const key = `${hit.chunkIndex}\0${hit.path}`;
+    const text = chunkTexts?.[key] ?? byKey.get(key)?.snippet;
+    if (text !== undefined) texts.set(hit.path, text);
   }
-  return new Map([...texts].map(([path, entry]) => [path, entry.text]));
+  return texts;
 }
 
 /** Projects one leased-file citation row (reader thread output) for the reply. */
@@ -368,6 +371,16 @@ async function readHybrid(
   if (!lexical) await hooks?.beforeArm?.("vector");
   await hooks?.beforeArm?.("fts");
   let result: HybridTaskResult;
+  const identifier = isIdentifierQuery(input.text);
+  const exactPath = exactPathQuery(input.text);
+  const guideReserved =
+    identifier ||
+    exactPath !== null ||
+    input.kindFilter === "code" ||
+    input.pathPrefix !== null ||
+    input.documentId !== null
+      ? 0
+      : GUIDE_CANDIDATES_PER_ARM;
   reading.active = true;
   try {
     const outcome = await getIndexReader().read({
@@ -379,9 +392,9 @@ async function readHybrid(
           filters: structured?.raw ?? null,
           text: input.text,
           vector: lexical ? null : leased.vector,
-          exactPath: exactPathQuery(input.text),
+          exactPath,
           kindFilter: input.kindFilter ?? null,
-          guideReserved: GUIDE_CANDIDATES_PER_ARM,
+          guideReserved,
         },
       },
       expected: {
@@ -423,29 +436,44 @@ async function readHybrid(
       kind === "guide" || kind === "code" ? kind : null,
     ]),
   );
-  const identifier = isIdentifierQuery(input.text);
+  const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
   // Page-level policy on the FULL bounded candidate list, before any cursor slicing: fuse by
-  // page, suppress near-duplicates, then cut to the page. Depth is independent of the limit.
+  // page, suppress near-duplicates using each page's representative chunk text, then cut to the
+  // page. Depth is independent of the limit.
+  const fusedPages = pageLevel
+    ? fusePageReciprocalRanks([result.vector, result.fts], kindByPath, identifier)
+    : fuseReciprocalRanks([result.vector, result.fts]);
   const fusedFull = pageLevel
     ? suppressNearDuplicates(
-        fusePageReciprocalRanks([result.vector, result.fts], kindByPath, identifier),
-        pageTexts(result.rows),
+        fusedPages,
+        representativePageTexts(fusedPages, result.chunkTexts, byKey),
         kindByPath,
         identifier,
       )
-    : fuseReciprocalRanks([result.vector, result.fts]);
-  // Deterministic exact basename/path hit ahead of the fused order (identifier queries only).
-  const exactAhead: FusedChunk[] = [];
-  if (result.exactChunks.length > 0) {
-    const fusedKeys = new Set(fusedFull.map((hit) => `${hit.chunkIndex}\0${hit.path}`));
+    : fusedPages;
+  // Deterministic exact basename/path hit promoted to #1 (removing any existing entry for the
+  // same page so a page is reliably promoted and never duplicated across chunks). Preserves the
+  // page's fused score when an arm already ranked it (promotion decides order, never a score
+  // bonus), and uses 0 (normalized to 1) only for a starved exact hit neither arm ranked.
+  let ordered: FusedChunk[];
+  if (pageLevel && result.exactChunks.length > 0) {
+    const fusedScoreByPath = new Map(fusedFull.map((hit) => [hit.path, hit.score]));
+    const exactAhead: FusedChunk[] = [];
+    const exactPaths = new Set<string>();
     for (const chunk of result.exactChunks) {
-      if (fusedKeys.has(`${chunk.chunkIndex}\0${chunk.path}`)) continue;
-      exactAhead.push({ path: chunk.path, chunkIndex: chunk.chunkIndex, score: 0 });
+      if (exactPaths.has(chunk.path)) continue;
+      exactPaths.add(chunk.path);
+      exactAhead.push({
+        path: chunk.path,
+        chunkIndex: chunk.chunkIndex,
+        score: fusedScoreByPath.get(chunk.path) ?? 0,
+      });
     }
+    ordered = [...exactAhead, ...fusedFull.filter((hit) => !exactPaths.has(hit.path))];
+  } else {
+    ordered = fusedFull;
   }
-  const ordered = [...exactAhead, ...fusedFull];
   const { page: fused, hasMore } = pageAfterHybrid(ordered, structured?.after ?? null, input.limit);
-  const byKey = new Map(result.rows.map((row) => [`${row.chunkIndex}\0${row.path}`, row]));
   const hits = fused.map((hit) => {
     const row = byKey.get(`${hit.chunkIndex}\0${hit.path}`);
     if (!row) throw unavailable();

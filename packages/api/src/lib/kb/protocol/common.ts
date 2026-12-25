@@ -640,12 +640,12 @@ export const citationHitSchema = closed({
   chunkIndex: safeIntSchema.min(0),
   span: citationSpanSchema,
   snippet: citationSnippetSchema,
-  /** The page's display title from the index metadata (null for a legacy page). */
-  displayTitle: unicodeBoundedString({ max: 256 }).nullable(),
-  /** The page's kind (null for a legacy page whose metadata has none). */
-  kind: pageKindSchema,
-  /** Bounded section breadcrumb of the chunk's position (at most 3 heading titles). */
-  section: citationSectionSchema,
+  /** The page's display title from the index metadata (null for a legacy page; optional on the wire for additive compatibility). */
+  displayTitle: unicodeBoundedString({ max: 256 }).nullable().optional(),
+  /** The page's kind (null for a legacy page whose metadata has none; optional on the wire for additive compatibility). */
+  kind: pageKindSchema.optional(),
+  /** Bounded section breadcrumb of the chunk's position (at most 3 heading titles; optional on the wire for additive compatibility). */
+  section: citationSectionSchema.optional(),
   score: z.number().finite(),
   mode: z.enum(["hybrid", "structured", "lexical"]),
   indexGenerationId: kbIdSchema,

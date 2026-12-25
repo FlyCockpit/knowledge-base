@@ -247,21 +247,22 @@ const isStopword = (run: string) => STOPWORDS.has(run.toLowerCase());
  */
 export function isIdentifierQuery(raw: string): boolean {
   const query = raw.trim();
-  if (query.length === 0 || query.length > 1024) return false;
+  if (query.length === 0 || [...query].length > 1024) return false;
   if (query.includes("::")) return true;
-  // `token(...)` call shape: a run of identifier characters followed by a parenthesized group.
-  if (/[A-Za-z0-9_$]\s*\([^()]*\)/.test(query)) return true;
+  // `token(...)` call shape: an identifier character immediately followed by `(...)` (no space,
+  // so prose parentheticals like `the API (beta)` or `lookup ()` are never treated as calls).
+  if (/[A-Za-z0-9_$]\([^()]*\)/.test(query)) return true;
   const wordRun = /[A-Za-z0-9_$]+/gu;
   for (const match of query.matchAll(wordRun)) {
     const run = match[0];
-    // Inner camelCase: a lowercase letter directly followed by an uppercase one, or a digit
-    // boundary inside a word (`err4xx`). A leading run of capitals followed by lowercase
+    // Inner camelCase: a lowercase letter or digit directly followed by an uppercase letter, or a
+    // digit boundary inside a word (`err4xx`). A leading run of capitals followed by lowercase
     // (AI, JSON) is an acronym, not an identifier.
     if (/[a-z0-9][A-Z]/.test(run) || /[a-zA-Z][0-9]/.test(run)) return true;
     if (run.includes("_") && run.length > 1) return true;
   }
   // A filename/path with a known (code or document) extension: `README.md`, `checkout-retry.ts`,
-  // `nested/dir/file.rs`. The extension must actually start the token (not `note.docx prose`).
+  // `nested/dir/file.rs`. The extension must actually end the last token (not `note.docx prose`).
   const last = query.split(/\s+/u).at(-1)!;
   return /(^|[/\\])[\w.@-]+\.(ts|tsx|js|jsx|mjs|cjs|rs|py|rb|go|java|kt|swift|c|h|cpp|hpp|cs|php|sh|bash|zsh|sql|md|markdown|json|ya?ml|toml|html|css|scss|vue|svelte)$/i.test(
     last,

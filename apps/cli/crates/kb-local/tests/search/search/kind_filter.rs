@@ -351,3 +351,248 @@ async fn structured_search_kind_filter_excludes_the_other_kind() {
         }
     }
 }
+
+#[tokio::test]
+async fn null_kind_redacted_or_skipped_doc_does_not_break_searches() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        vec![
+            (
+                "guide.md",
+                Some("---\nkind: guide\ntitle: Normal guide\n---\nalpha normal searchable content.\n".into()),
+            ),
+            (
+                "redacted.md",
+                // A secret pattern in metadata triggers metadata_json's fallback with `"kind": null`.
+                Some("---\ntitle: sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\n---\nalpha document with redacted metadata.\n".into()),
+            ),
+        ],
+        "null-kind-publish-001",
+    );
+    ready(&f).await;
+
+    // Unfiltered search must succeed (never INDEX_UNAVAILABLE on `"kind": null`).
+    let unfiltered = f
+        .store
+        .search_generation(
+            &f.store.owner(),
+            input(&f, json!({"query": "alpha", "limit": 10})),
+            &SearchControl::default(),
+            async |_, _| Ok(vec![1., 1.]),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("unfiltered search must not fail on null kind metadata");
+    assert!(
+        unfiltered
+            .results
+            .iter()
+            .any(|h| h.path.as_str() == "guide.md")
+    );
+
+    // Explicit kind filters exclude the `"kind": null` document.
+    for kind in ["guide", "code"] {
+        let filtered = f
+            .store
+            .search_generation(
+                &f.store.owner(),
+                input(&f, json!({"query": "alpha", "kind": kind, "limit": 10})),
+                &SearchControl::default(),
+                async |_, _| Ok(vec![1., 1.]),
+                &mut |_| Ok(()),
+            )
+            .await
+            .expect("kind-filtered search");
+        assert!(
+            filtered
+                .results
+                .iter()
+                .all(|h| h.path.as_str() != "redacted.md"),
+            "redacted null-kind doc must never match kind={kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn queryless_structured_search_filters_by_kind() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        DOCUMENTS
+            .iter()
+            .map(|(p, s)| (*p, Some(s.to_string())))
+            .collect(),
+        "queryless-kind-publish-001",
+    );
+    ready(&f).await;
+
+    let guides = f
+        .store
+        .structured_search_generation(
+            &f.store.owner(),
+            structured(&f, json!({"kind": "guide", "limit": 20})),
+            &SearchControl::default(),
+            async |_, _| panic!("queryless search never embeds"),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("queryless kind=guide");
+    let guide_paths: Vec<String> = guides.items.iter().map(|h| h.path.to_string()).collect();
+    assert!(guide_paths.contains(&"setup.md".to_owned()));
+    assert!(guide_paths.contains(&"manual.md".to_owned()));
+    assert!(!guide_paths.contains(&"internals.md".to_owned()));
+    assert!(!guide_paths.contains(&"scripts.md".to_owned()));
+
+    let codes = f
+        .store
+        .structured_search_generation(
+            &f.store.owner(),
+            structured(&f, json!({"kind": "code", "limit": 20})),
+            &SearchControl::default(),
+            async |_, _| panic!("queryless search never embeds"),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("queryless kind=code");
+    let code_paths: Vec<String> = codes.items.iter().map(|h| h.path.to_string()).collect();
+    assert_eq!(code_paths, vec!["internals.md", "scripts.md"]);
+}
+
+#[tokio::test]
+async fn exact_hit_matches_nested_basename_promotes_without_duplicating_and_respects_filters() {
+    let f = Fixture::new(2);
+    let filler = "common ".repeat(380);
+    publish(
+        &f,
+        vec![
+            (
+                "guides/alpha.md",
+                Some("---\nkind: guide\ntype: runbook\n---\nretry target alpha guide.\n".into()),
+            ),
+            (
+                "code/retry.ts.md",
+                Some(format!(
+                    "---\nkind: code\ntype: code\n---\n{filler}\nexport function retrySecondChunk() {{ return 1; }}\n"
+                )),
+            ),
+            (
+                "nested/sub/retry.ts.md",
+                Some("---\nkind: code\ntype: code\n---\ndeep nested retry file.\n".into()),
+            ),
+        ],
+        "exact-nested-publish-001",
+    );
+    ready(&f).await;
+
+    // Nested basename `retry.ts` resolves `code/retry.ts.md` (shortest nested match) to #1
+    // with AT MOST ONE passage for `code/retry.ts.md` even when chunk 1 also matches.
+    let nested = f
+        .store
+        .search_generation(
+            &f.store.owner(),
+            input(
+                &f,
+                json!({"query": "retrySecondChunk retry.ts", "limit": 10}),
+            ),
+            &SearchControl::default(),
+            async |_, _| Ok(vec![1., 1.]),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("nested exact search");
+    assert_eq!(
+        nested.results.first().expect("lead").path.as_str(),
+        "code/retry.ts.md"
+    );
+    assert_eq!(
+        nested
+            .results
+            .iter()
+            .filter(|h| h.path.as_str() == "code/retry.ts.md")
+            .count(),
+        1,
+        "exact hit must never duplicate the page across chunks"
+    );
+
+    // Structured metadata filter (`type: "runbook"`) excludes `code/retry.ts.md` and never
+    // crashes row_links lookup.
+    let filtered = f
+        .store
+        .structured_search_generation(
+            &f.store.owner(),
+            structured(
+                &f,
+                json!({"query": "retry target retry.ts", "type": "runbook", "limit": 10}),
+            ),
+            &SearchControl::default(),
+            async |_, _| Ok(vec![1., 1.]),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("structured metadata filter must not inject or crash on excluded exact doc");
+    assert!(
+        filtered
+            .items
+            .iter()
+            .all(|h| h.path.as_str() != "code/retry.ts.md"),
+        "excluded exact doc leaked past type=runbook filter"
+    );
+}
+
+#[tokio::test]
+async fn contended_open_defers_kind_rebuild_sweep_until_write_lock() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        vec![("guide.md", Some("# Guide\n\nhello world\n".into()))],
+        "contended-kind-sweep-001",
+    );
+    ready(&f).await;
+
+    // Strip `$.kind` from the active generation's SQLite index to simulate a legacy index.
+    let active_id = f
+        .store
+        .kb(&f.kb)
+        .unwrap()
+        .unwrap()
+        .active_generation_id
+        .unwrap();
+    let index_path = f.store.paths().index_file(&f.kb, &active_id);
+    {
+        let conn = rusqlite::Connection::open(&index_path).expect("open active index rw");
+        conn.execute(
+            "UPDATE documents SET metadata_json = json_remove(metadata_json, '$.kind')",
+            [],
+        )
+        .expect("strip kind");
+    }
+    let before_epoch = f.store.kb(&f.kb).unwrap().unwrap().desired_epoch;
+
+    // Hold the store write lock on handle 1 while opening handle 2 (contended open).
+    let held = f.store.lock_write(&[]).expect("hold store lock");
+    let second = kb_local::Store::open(f.store.root()).expect("contended open succeeds");
+    // While lock was held, the sweep could not run yet.
+    assert_eq!(
+        f.store.kb(&f.kb).unwrap().unwrap().desired_epoch,
+        before_epoch
+    );
+    drop(held);
+
+    // Acquiring the write lock on handle 2 runs the deferred kind-rebuild sweep once.
+    let guard = second.lock_write(&[]).expect("deferred write lock");
+    drop(guard);
+    let after_epoch = second.kb(&f.kb).unwrap().unwrap().desired_epoch;
+    assert_eq!(
+        after_epoch,
+        before_epoch + 1,
+        "deferred kind-rebuild sweep must schedule a rebuild after contended open"
+    );
+    // Subsequent locks must not schedule a second rebuild.
+    let guard2 = second.lock_write(&[]).expect("second write lock");
+    drop(guard2);
+    assert_eq!(
+        second.kb(&f.kb).unwrap().unwrap().desired_epoch,
+        after_epoch
+    );
+}

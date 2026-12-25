@@ -69,11 +69,13 @@ fn section_of(meta: &serde_json::Value, start_byte: u64) -> Vec<String> {
             }
             _ => trail.push((level, title.to_owned())),
         }
-        if trail.len() > 3 {
-            trail.remove(0);
-        }
     }
-    trail.into_iter().map(|(_, title)| title).collect()
+    let start = trail.len().saturating_sub(3);
+    trail
+        .into_iter()
+        .skip(start)
+        .map(|(_, title)| title)
+        .collect()
 }
 pub(crate) fn project(
     conn: &Connection,
@@ -134,4 +136,25 @@ pub(crate) fn project(
         asset_refs: s.asset_refs,
         matched_row: row.map(|r| r.row.values.clone()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn section_of_preserves_ancestors_across_deeper_headings() {
+        let meta = json!({
+            "headings": [
+                {"b": 0, "l": 1, "t": "A"},
+                {"b": 10, "l": 2, "t": "B"},
+                {"b": 20, "l": 3, "t": "C"},
+                {"b": 30, "l": 4, "t": "D"},
+                {"b": 60, "l": 2, "t": "E"}
+            ]
+        });
+        assert_eq!(section_of(&meta, 40), vec!["B", "C", "D"]);
+        assert_eq!(section_of(&meta, 80), vec!["A", "E"]);
+    }
 }

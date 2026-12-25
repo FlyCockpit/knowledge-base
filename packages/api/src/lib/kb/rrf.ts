@@ -18,7 +18,7 @@ export const RANKING_POLICY_VERSION = 1;
  */
 export const CODE_PAGE_MULTIPLIER = 0.85;
 /** Near-dupe suppression: shingle overlap (of the smaller set) at or above this is a duplicate. */
-export const NEAR_DUPLICATE_SHINGLE_OVERLAP = 0.6;
+const NEAR_DUPLICATE_SHINGLE_OVERLAP = 0.6;
 
 /**
  * The score a hit carries in replies, in (0, 1]: the fused RRF sum divided by its maximum
@@ -32,19 +32,6 @@ export function normalizedRrfScore(rrf: number, arms: 1 | 2): number {
 
 export type ChunkKey = { path: string; chunkIndex: number };
 export type FusedChunk = ChunkKey & { score: number };
-
-export type FuseOptions = {
-  /**
-   * Page kind per path (from the index documents' metadata). Absent or null means unknown:
-   * no multiplier applies and the page is never guide-reserved eligible. Legacy indexes store
-   * no kind; their pages fuse exactly as before this policy.
-   */
-  kindByPath?: ReadonlyMap<string, PageKind | null>;
-  /** False ⇒ legacy chunk-level fusion (documentId, exact-file and row-filtered searches). */
-  collapsePages?: boolean;
-  /** Identifier/exact queries: the code multiplier is neutralized. */
-  identifierQuery?: boolean;
-};
 
 /** Bytewise UTF-8 order, independent of database collation and JS UTF-16 code units. */
 export function comparePaths(a: string, b: string): number {
@@ -84,14 +71,11 @@ export function fuseReciprocalRanks(arms: readonly (readonly ChunkKey[])[]): Fus
   return [...fused.values()].sort((a, b) => b.score - a.score || compareChunkKeys(a, b));
 }
 
-/** One arm's collapsed page ranking: every distinct page best-first, no per-arm cap. */
-export type PageArm = { chunks: readonly (readonly ChunkKey[])[]; kind: PageKind | null };
-
 type PageState = {
   path: string;
-  /** Best per-arm rank and the chunk holding it; rank ties break by smaller chunkIndex. */
+  /** Best per-arm page rank (1-based over distinct pages in that arm) and its best chunk. */
   armRank: Array<{ rank: number; chunkIndex: number } | null>;
-  /** The representative chunk: best single-arm rank, ties vector arm, then smaller chunkIndex. */
+  /** The representative chunk: best single-arm page rank, ties vector arm, then smaller chunkIndex. */
   best: { arm: number; rank: number; chunkIndex: number } | null;
   /** First pass: max 1/(RRF_K + page rank) per arm, summed. */
   rrf: number;
@@ -108,12 +92,13 @@ function betterRepresentative(a: BestChunk | null, b: BestChunk): boolean {
 
 /**
  * Page-level fusion (the ranking policy of the current `RANKING_POLICY_VERSION`): each arm's
- * chunk ranking is collapsed to its pages (a page's rank is its best chunk's rank there), pages
- * are re-ranked 1..n per arm and fused by page with the same Σ 1/(RRF_K + rank), then a code
- * page's fused score is multiplied by `CODE_PAGE_MULTIPLIER` (identifier queries neutralize it;
- * legacy metadata without a kind is never penalized). The returned chunk of a page is its best
- * single-arm chunk — equal best rank prefers the vector arm, then the smaller chunkIndex — so
- * the citation window is the passage an arm actually ranked, never a fused synthetic.
+ * chunk ranking is collapsed to distinct pages first (keeping each page's best chunk in that
+ * arm) and assigned 1-based page ranks `1..n` per arm, then fused by page with Σ 1/(RRF_K + rank).
+ * A code page's fused score is multiplied by `CODE_PAGE_MULTIPLIER` (identifier queries
+ * neutralize it; legacy metadata without a kind is never penalized). The returned chunk of a
+ * page is its best single-arm chunk — equal best page rank prefers the vector arm, then the
+ * smaller chunkIndex — so the citation window is the passage an arm actually ranked, never a
+ * fused synthetic.
  *
  * `arms` is `[vector, fts]` (or `[fts]` alone); `kindByPath` supplies page kinds. Ties after
  * the multiplier break by path bytes so the order is total and stable.
@@ -125,23 +110,26 @@ export function fusePageReciprocalRanks(
 ): FusedChunk[] {
   const pages = new Map<string, PageState>();
   arms.forEach((arm, armAt) => {
-    const seen = new Set<string>();
-    let rank = 0;
+    const seenPages = new Set<string>();
+    let pageRank = 0;
     for (const candidate of arm) {
-      const chunkKey = `${candidate.chunkIndex}\0${candidate.path}`;
-      if (seen.has(chunkKey)) continue;
-      seen.add(chunkKey);
-      rank += 1;
+      if (seenPages.has(candidate.path)) continue;
+      seenPages.add(candidate.path);
+      pageRank += 1;
       let page = pages.get(candidate.path);
       if (!page) {
         page = { path: candidate.path, armRank: arms.map(() => null), best: null, rrf: 0 };
         pages.set(candidate.path, page);
       }
-      const prior = page.armRank[armAt];
-      if (prior === null || prior === undefined || rank < prior.rank)
-        page.armRank[armAt] = { rank, chunkIndex: candidate.chunkIndex };
-      if (betterRepresentative(page.best, { arm: armAt, rank, chunkIndex: candidate.chunkIndex }))
-        page.best = { arm: armAt, rank, chunkIndex: candidate.chunkIndex };
+      page.armRank[armAt] = { rank: pageRank, chunkIndex: candidate.chunkIndex };
+      if (
+        betterRepresentative(page.best, {
+          arm: armAt,
+          rank: pageRank,
+          chunkIndex: candidate.chunkIndex,
+        })
+      )
+        page.best = { arm: armAt, rank: pageRank, chunkIndex: candidate.chunkIndex };
     }
   });
   for (const page of pages.values())
@@ -158,16 +146,21 @@ export function fusePageReciprocalRanks(
 }
 
 /**
- * Five-word shingles of `text` (lowercase, every `\p{Alphabetic}\p{N}`+ run), as one string set.
- * Windows shorter than five words contribute their whole word list, so a two-line file can still
- * be compared.
+ * Five-word shingles of `text` (lowercase, every `[\p{Alphabetic}\p{N}]+` run — matching Rust
+ * `char::is_alphanumeric()`, splitting on `_`), as one string set. When there are at least 5
+ * words, only true 5-word windows are emitted (never shorter trailing suffixes); a text with
+ * 1..4 words contributes a single shingle of all its words; an empty text produces an empty set.
  */
-export function shingleSet(text: string): Set<string> {
+function shingleSet(text: string): Set<string> {
   const words = [...text.toLowerCase().matchAll(/[\p{Alphabetic}\p{N}]+/gu)].map((m) => m[0]);
   const set = new Set<string>();
-  for (let at = 0; at < words.length; at++) {
-    const end = Math.min(at + 5, words.length);
-    set.add(words.slice(at, end).join(" "));
+  if (words.length === 0) return set;
+  if (words.length < 5) {
+    set.add(words.join(" "));
+    return set;
+  }
+  for (let at = 0; at <= words.length - 5; at++) {
+    set.add(words.slice(at, at + 5).join(" "));
   }
   return set;
 }

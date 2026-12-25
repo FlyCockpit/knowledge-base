@@ -139,52 +139,46 @@ pub enum SearchStage {
 type Ranked = (String, u64, f64);
 /// One best rank per page per arm (page = path), rank1 starts at one.
 /// TS twin `fusePageReciprocalRanks`: each arm's chunk ranking is collapsed to
-/// its pages (a page's rank is its best chunk's rank there), pages re-ranked
-/// 1..n per arm and fused by page with the same `1/(60+rank)`; a code page's
-/// fused score is multiplied by [`CODE_PAGE_MULTIPLIER`] (never boosted for a
-/// guide, legacy metadata without a kind never penalized, identifier queries
-/// neutralize it). The returned chunk of a page is its best single-arm chunk —
-/// equal best rank prefers the vector arm (lower arm position), then the
-/// smaller chunk index — so the citation window is the passage an arm ranked.
+/// distinct pages first (keeping each page's best chunk in that arm) and
+/// assigned 1-based page ranks `1..n` per arm, then fused by page with
+/// `1/(60+rank)`; a code page's fused score is multiplied by
+/// [`CODE_PAGE_MULTIPLIER`] (never boosted for a guide, legacy metadata without
+/// a kind never penalized, identifier queries neutralize it). The returned
+/// chunk of a page is its best single-arm chunk — equal best page rank prefers
+/// the vector arm (lower arm position), then the smaller chunk index — so the
+/// citation window is the passage an arm ranked.
 pub fn fuse_page_ranks(
     arms: &[Vec<(String, u64)>],
     kind_by_path: &BTreeMap<String, String>,
     identifier_query: bool,
 ) -> Vec<Ranked> {
-    // (arm position, rank) -> best chunk index per page; page order per arm.
+    // Per-page best page rank in each arm, plus overall best representative chunk.
     let mut page_ranks: BTreeMap<String, Vec<Option<(usize, u64)>>> = BTreeMap::new();
     let mut best: BTreeMap<String, (usize, usize, u64)> = BTreeMap::new();
     for (arm_at, arm) in arms.iter().enumerate() {
-        let mut seen = BTreeSet::new();
-        let mut rank = 0usize;
+        let mut seen_pages = BTreeSet::new();
+        let mut page_rank = 0usize;
         for (path, index) in arm {
-            if !seen.insert((path.clone(), *index)) {
+            if !seen_pages.insert(path.as_str()) {
                 continue;
             }
-            rank += 1;
+            page_rank += 1;
             let entry = page_ranks.entry(path.clone()).or_default();
             if entry.len() < arms.len() {
                 entry.resize(arms.len(), None);
             }
-            let slot = &mut entry[arm_at];
-            let better = match slot {
-                None => true,
-                Some((prior, _)) => rank < *prior,
-            };
-            if better {
-                *slot = Some((rank, *index));
-            }
+            entry[arm_at] = Some((page_rank, *index));
             let replace = match best.get(path) {
                 None => true,
                 Some((prior_arm, prior_rank, prior_index)) => {
-                    rank < *prior_rank
-                        || (rank == *prior_rank
+                    page_rank < *prior_rank
+                        || (page_rank == *prior_rank
                             && (arm_at < *prior_arm
                                 || (arm_at == *prior_arm && *index < *prior_index)))
                 }
             };
             if replace {
-                best.insert(path.clone(), (arm_at, rank, *index));
+                best.insert(path.clone(), (arm_at, page_rank, *index));
             }
         }
     }
@@ -459,17 +453,25 @@ struct Eligibility {
 }
 
 /// A document's metadata row as a `StructuredDocument` (rows excluded). A
-/// stored document always carries `kind`/`displayTitle`/`headings` (the writer
-/// stores them), but a foreign or older file may not: those fields are
-/// read-only here, so the defaults keep the row decodable.
+/// redacted, skipped or legacy row may have `"kind": null` or omit
+/// `kind`/`displayTitle`/`headings`: `kind` filtering already read the raw
+/// metadata above, so normalizing null/absent fields here keeps the row
+/// decodable without crashing unfiltered searches.
 fn doc_from_metadata(metadata: &serde_json::Value) -> Result<StructuredDocument, StoreError> {
     let mut value = metadata.clone();
     if let Some(object) = value.as_object_mut() {
-        object.entry("kind").or_insert_with(|| json!("guide"));
-        object
-            .entry("displayTitle")
-            .or_insert_with(|| serde_json::Value::Null);
-        object.entry("headings").or_insert_with(|| json!([]));
+        if object.get("kind").is_none_or(serde_json::Value::is_null) {
+            object.insert("kind".into(), json!("guide"));
+        }
+        if object.get("displayTitle").is_none() {
+            object.insert("displayTitle".into(), serde_json::Value::Null);
+        }
+        if object
+            .get("headings")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            object.insert("headings".into(), json!([]));
+        }
     }
     serde_json::from_value(value).map_err(|_| StoreError::IndexUnavailable)
 }
@@ -934,7 +936,7 @@ impl Store {
         query: (&str, Option<Vec<f32>>),
         eligible: &Eligibility,
         guide_reserved: usize,
-        exact_lane: Option<(&str, bool)>,
+        exact_path: Option<&str>,
         page_level: bool,
         ctl: &SearchControl,
         observer: &mut dyn FnMut(SearchStage) -> Result<(), StoreError>,
@@ -979,60 +981,49 @@ impl Store {
         arm(fts);
         let ran = arms.len() as f64;
         // Page-level policy (TS twin): fuse by page over the full bounded
-        // candidate list, then suppress near-duplicate pages. Identifier
-        // queries (snake_case, inner camelCase, `::`, calls, filenames with a
-        // known extension) skip both the penalty and the suppression. A
-        // documentId / pathPrefix / row-filtered search keeps chunk fusion.
+        // candidate list, then suppress near-duplicate pages using each page's
+        // selected representative chunk text. Identifier queries skip both the
+        // penalty and the suppression. A documentId / pathPrefix / row-filtered
+        // search keeps chunk fusion.
         let identifier = identifier_query(text);
         let kinds = if page_level {
             eligible.page_kind_by_path.clone()
         } else {
             BTreeMap::new()
         };
-        let fused_pages = fuse_page_ranks(&arms, &kinds, identifier);
         let fused = if page_level {
-            let paths: Vec<String> = fused_pages.iter().map(|(p, _, _)| p.clone()).collect();
-            load_page_texts(conn, &paths).map_err(GenerationReadError::ReadFailed)?;
-            suppress_near_duplicates(fused_pages, &kinds, identifier)
+            let fused_pages = fuse_page_ranks(&arms, &kinds, identifier);
+            let texts = representative_chunk_texts(conn, &fused_pages, &ids)
+                .map_err(GenerationReadError::ReadFailed)?;
+            suppress_near_duplicates(fused_pages, &texts, &kinds, identifier)
         } else {
             fuse_ranks(&arms)
         };
-        // Deterministic exact basename/path hit ahead of the fused order
-        // (identifier queries only, TS twin): the exact document's first
-        // chunk, injected only when the fusion did not already return it.
-        let fused: Vec<Ranked> = match exact_lane {
-            // The injection is gated on no kind filter (TS `readHybridTask`:
-            // `kindFilter == null`); `page_level` already covers the pathPrefix,
-            // documentId and row-filter gates. The raw text decides, not the
-            // effective one — the structured lane passes its `kindFilter` here
-            // exactly as the plain lane passes `input.kind`.
-            Some((path, allow)) if page_level && allow => {
-                let mut ahead = vec![];
-                let keys = fused
-                    .iter()
-                    .map(|(p, i, _)| (p.clone(), *i))
-                    .collect::<BTreeSet<_>>();
-                for (hit_path, hit_index) in
+        // Deterministic exact basename/path hit promoted to #1 (removing any
+        // existing entry for that page so a page is reliably promoted and never
+        // duplicated across chunks). Preserves the page's fused score when an
+        // arm already ranked it (promotion decides order, never a score bonus),
+        // and uses 0 (normalized to 1) only when neither arm ranked it. Gated on
+        // `!eligible.filtered` so ANY active filter (kind, type, title, tags,
+        // timestamp, pathPrefix, documentId, structured rows) prevents injecting
+        // an excluded document.
+        let fused: Vec<Ranked> = match exact_path {
+            Some(path) if page_level && !eligible.filtered => {
+                if let Some((hit_id, hit_path, hit_index)) =
                     exact_first_chunk(conn, path).map_err(GenerationReadError::ReadFailed)?
                 {
-                    if keys.contains(&(hit_path.clone(), hit_index)) {
-                        continue;
-                    }
-                    // A chunk the arms never ranked has no id yet: the exact
-                    // lookup runs after the arms, so its id is resolved here
-                    // and inserted into the projection map (TS twin projects
-                    // the missing exact chunk even when no arm ranked it —
-                    // precisely the starved-candidate case the deterministic
-                    // lookup exists for).
-                    if let Some(id) = exact_chunk_id(conn, &hit_path, hit_index)
-                        .map_err(GenerationReadError::ReadFailed)?
-                    {
-                        ids.entry((hit_path.clone(), hit_index)).or_insert(id);
-                        ahead.push((hit_path, hit_index, 0.));
-                    }
+                    ids.entry((hit_path.clone(), hit_index)).or_insert(hit_id);
+                    let existing_rrf = fused
+                        .iter()
+                        .find(|(p, _, _)| p == &hit_path)
+                        .map_or(0., |(_, _, rrf)| *rrf);
+                    let mut ordered = Vec::with_capacity(fused.len() + 1);
+                    ordered.push((hit_path.clone(), hit_index, existing_rrf));
+                    ordered.extend(fused.into_iter().filter(|(p, _, _)| p != &hit_path));
+                    ordered
+                } else {
+                    fused
                 }
-                ahead.extend(fused);
-                ahead
             }
             _ => fused,
         };
@@ -1202,12 +1193,7 @@ impl Store {
                     (&text, vector.take()),
                     &eligible,
                     guide_reserved,
-                    exact_path.as_deref().map(|p| {
-                        // Any active filter (kind here; pathPrefix/documentId
-                        // via `page_level`) gates the injection (TS
-                        // `readHybridTask`).
-                        (p, kind_filter.is_none())
-                    }),
+                    exact_path.as_deref(),
                     page_level,
                     ctl,
                     observer,
@@ -1438,11 +1424,15 @@ impl Store {
                     Ok::<_, GenerationReadError>((
                         vector,
                         eligible,
-                        Some((text, guide_reserved, exact_path, kind_filter)),
+                        Some((text, guide_reserved, exact_path)),
                     ))
                 }
                 None => {
-                    prepare_eligible(conn, &filters, None, None, None, ctl, observer)
+                    let kind_filter = input.kind.as_ref().map(|k| match k {
+                        kb_client::types::PageKind::Guide => "guide",
+                        kb_client::types::PageKind::Code => "code",
+                    });
+                    prepare_eligible(conn, &filters, None, None, kind_filter, ctl, observer)
                         .map_err(GenerationReadError::ReadFailed)?;
                     Ok::<_, GenerationReadError>((None, Eligibility::default(), None))
                 }
@@ -1456,21 +1446,14 @@ impl Store {
             let work = (|| {
                 let mut ctx = context(&pin);
                 let mut page = vec![];
-                if let Some((text, guide_reserved, exact_path, kind_filter)) = ranked_lane.as_ref()
-                {
+                if let Some((text, guide_reserved, exact_path)) = ranked_lane.as_ref() {
                     let ranked = self.hybrid(
                         p,
                         &pin,
                         (text, vector.take()),
                         &eligible,
-                        // The reserved guide arms run on every ranked search
-                        // (row-filtered included); the exact-path injection
-                        // uses the same raw query input as the plain lane (TS
-                        // `readHybridTask` computes `exactPath` there too),
-                        // gated on no active filter (kindFilter here;
-                        // row filters via `page_level`).
                         *guide_reserved,
-                        exact_path.as_deref().map(|p| (p, kind_filter.is_none())),
+                        exact_path.as_deref(),
                         filters.structured.as_ref().is_none_or(|c| c.is_empty()),
                         ctl,
                         observer,
@@ -1906,20 +1889,29 @@ pub fn identifier_query(raw: &str) -> bool {
     if query.contains("::") {
         return true;
     }
-    // `token(...)` call shape.
+    // `token(...)` call shape: `[A-Za-z0-9_$]\([^()]*\)` (exact match with TS
+    // `isIdentifierQuery`: no whitespace before `(`, no nested parens inside).
     let bytes = query.as_bytes();
     for at in 1..bytes.len() {
-        if bytes[at] == b'(' && bytes[at - 1].is_ascii_alphanumeric() && query[at..].contains(')') {
+        let prev = bytes[at - 1];
+        if bytes[at] == b'('
+            && (prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$')
+            && bytes[at + 1..]
+                .iter()
+                .take_while(|&&b| b != b'(')
+                .any(|&b| b == b')')
+        {
             return true;
         }
     }
-    for run in query.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+    for run in query.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')) {
         if run.is_empty() {
             continue;
         }
-        let chars: Vec<char> = run.chars().collect();
-        for pair in chars.windows(2) {
-            let inner_camel = pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase();
+        let bytes = run.as_bytes();
+        for pair in bytes.windows(2) {
+            let inner_camel = (pair[0].is_ascii_lowercase() || pair[0].is_ascii_digit())
+                && pair[1].is_ascii_uppercase();
             let digit_boundary = pair[0].is_ascii_alphabetic() && pair[1].is_ascii_digit();
             if inner_camel || digit_boundary {
                 return true;
@@ -1929,12 +1921,16 @@ pub fn identifier_query(raw: &str) -> bool {
             return true;
         }
     }
-    // A last token with a known code/document extension.
+    // A last token with a known code/document extension (TS `/(^|[/\\])[\w.@-]+\.(...)$/i`).
     let last = query.split_whitespace().next_back().unwrap_or("");
     let Some((stem, ext)) = last.rsplit_once('.') else {
         return false;
     };
-    !stem.is_empty()
+    let basename = stem.rsplit(['/', '\\']).next().unwrap_or("");
+    !basename.is_empty()
+        && basename
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
         && KNOWN_EXTENSIONS
             .iter()
             .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1971,77 +1967,109 @@ fn exact_path_query(text: &str) -> Option<String> {
         !stem.is_empty()
             && stem
                 .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
     });
     stem_ok.then(|| candidate.to_owned())
 }
 
-/// The exact document's first chunk (deterministic basename/path lookup): the
-/// stored path carries the `.md` codec suffix of the indexed source, so the
-/// raw query token matches either the exact stored path or its `.md`-suffixed
-/// form (TS twin of the reader's exact-path query).
-fn exact_first_chunk(conn: &Connection, path: &str) -> Result<Vec<(String, u64)>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT c.path,c.chunk_index FROM chunks c JOIN documents d ON d.path=c.path
-         WHERE c.path=?1 OR c.path=?1||'.md' ORDER BY c.chunk_index LIMIT 1",
-    )?;
-    let rows = stmt
-        .query_map([path], |r| {
-            Ok((r.get::<_, String>(0)?, u64::from(r.get::<_, u32>(1)?)))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
-/// The chunk id of an exact hit the arms never ranked (TS twin: `projectChunks`
-/// for the missing id in `readHybridTask`). Resolved by the same
-/// `ORDER BY chunk_index LIMIT 1` lookup as `exact_first_chunk`, so the
-/// injection admits the exact chunk even when neither arm carried it.
-fn exact_chunk_id(conn: &Connection, path: &str, index: u64) -> Result<Option<i64>, StoreError> {
+/// The exact document's first chunk (deterministic basename/path lookup):
+/// matches exact path, `<path>.md`, or nested basenames (`%/<path>` /
+/// `%/<path>.md`) with deterministic tie-breaking (exact path first, then
+/// shortest path, then lexicographical path, then lowest chunk_index)
+/// (TS twin in `index-file/reader.ts`).
+fn exact_first_chunk(
+    conn: &Connection,
+    path: &str,
+) -> Result<Option<(i64, String, u64)>, StoreError> {
+    let normalized = path.replace('\\', "/");
     Ok(conn
         .query_row(
-            "SELECT c.id FROM chunks c WHERE c.path=?1 AND c.chunk_index=?2",
-            params![
-                path,
-                i64::try_from(index).map_err(|_| StoreError::IndexUnavailable)?
-            ],
-            |r| r.get::<_, i64>(0),
+            "SELECT c.id, c.path, c.chunk_index
+             FROM chunks c JOIN documents d ON d.path = c.path
+             WHERE (
+               c.path = ?1
+               OR c.path = ?1 || '.md'
+               OR substr(c.path, -(length(?1) + 1)) = '/' || ?1
+               OR substr(c.path, -(length(?1) + 4)) = '/' || ?1 || '.md'
+             )
+             ORDER BY
+               CASE
+                 WHEN c.path = ?1 THEN 0
+                 WHEN c.path = ?1 || '.md' THEN 1
+                 WHEN substr(c.path, -(length(?1) + 1)) = '/' || ?1 THEN 2
+                 ELSE 3
+               END,
+               length(c.path),
+               c.path,
+               c.chunk_index
+             LIMIT 1",
+            [normalized],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    u64::from(r.get::<_, u32>(2)?),
+                ))
+            },
         )
         .optional()?)
 }
 
-/// Page text per path for the suppression: the chunk texts of the page in
-/// chunk order, joined (bounded by the fused candidates that were projected).
-fn page_texts(conn: &Connection, paths: &[String]) -> Result<BTreeMap<String, String>, StoreError> {
-    let mut texts = BTreeMap::new();
-    let mut stmt =
-        conn.prepare("SELECT path,text FROM chunks WHERE path=?1 ORDER BY start_byte,end_byte")?;
-    for path in paths {
-        let mut rows = stmt.query([path])?;
-        let mut parts: Vec<String> = vec![];
-        while let Some(r) = rows.next()? {
-            let text: String = r.get(1)?;
-            parts.push(text);
+/// Representative chunk text per fused page for near-duplicate suppression:
+/// reads only the selected representative chunk's full `text` for each page in
+/// `fused_pages` (matching TS `representativePageTexts` in `search.ts`).
+fn representative_chunk_texts(
+    conn: &Connection,
+    fused_pages: &[Ranked],
+    ids: &BTreeMap<(String, u64), i64>,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    let mut id_to_path: BTreeMap<i64, String> = BTreeMap::new();
+    let mut chunk_ids: Vec<i64> = Vec::with_capacity(fused_pages.len());
+    for (path, chunk_index, _) in fused_pages {
+        if let Some(&id) = ids.get(&(path.clone(), *chunk_index)) {
+            id_to_path.insert(id, path.clone());
+            chunk_ids.push(id);
         }
-        if !parts.is_empty() {
-            texts.insert(path.clone(), parts.join("\n"));
+    }
+    if chunk_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let json_ids = serde_json::to_string(&chunk_ids).map_err(|_| StoreError::IndexUnavailable)?;
+    let mut stmt =
+        conn.prepare("SELECT id, text FROM chunks WHERE id IN (SELECT value FROM json_each(?1))")?;
+    let mut rows = stmt.query([json_ids])?;
+    let mut texts = BTreeMap::new();
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        let text: String = r.get(1)?;
+        if let Some(path) = id_to_path.get(&id) {
+            texts.insert(path.clone(), text);
         }
     }
     Ok(texts)
 }
 
-/// Five-word shingles of `text` (lowercase alphanumeric runs; a tail shorter
-/// than five words contributes its whole word list — TS twin `shingleSet`).
+/// Five-word shingles of `text` (lowercase Unicode alphanumeric runs — matching
+/// TS `/[\p{Alphabetic}\p{N}]+/gu`, splitting on `_`). When there are at least
+/// 5 words, only true 5-word windows are emitted (never trailing 1..4-word
+/// suffixes); 1..4 words emit a single shingle of all words; empty text emits
+/// an empty set (TS twin `shingleSet`).
 fn shingles(text: &str) -> BTreeSet<String> {
     let lowered = text.to_lowercase();
     let words = lowered
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>();
     let mut set = BTreeSet::new();
-    for at in 0..words.len() {
-        let end = (at + 5).min(words.len());
-        set.insert(words[at..end].join(" "));
+    if words.is_empty() {
+        return set;
+    }
+    if words.len() < 5 {
+        set.insert(words.join(" "));
+        return set;
+    }
+    for at in 0..=(words.len() - 5) {
+        set.insert(words[at..at + 5].join(" "));
     }
     set
 }
@@ -2053,70 +2081,47 @@ fn shingles(text: &str) -> BTreeSet<String> {
 /// identifier/exact queries skip suppression entirely.
 pub fn suppress_near_duplicates(
     hits: Vec<Ranked>,
+    texts: &BTreeMap<String, String>,
     kinds: &BTreeMap<String, String>,
     identifier_query: bool,
 ) -> Vec<Ranked> {
     if identifier_query || hits.len() < 2 {
         return hits;
     }
-    // Page texts are read lazily per path so a non-identifier search with few
-    // fused pages never scans the whole file.
-    PAGE_TEXTS.with(|cell| {
-        let cache = cell.borrow_mut();
-        let mut kept: Vec<Ranked> = vec![];
-        let mut kept_shingles: Vec<Option<BTreeSet<String>>> = vec![];
-        for hit in hits {
-            let kind = kinds.get(&hit.0).map(String::as_str);
-            let text = cache.get(&hit.0).cloned();
-            let mine = text.as_ref().map(|t| shingles(t));
-            let mut duplicate = false;
-            for (at, other) in kept_shingles.iter().enumerate() {
-                let (Some(other), Some(mine)) = (other, &mine) else {
-                    continue;
-                };
-                if other.is_empty() || mine.is_empty() {
-                    continue;
-                }
-                // A code page never suppresses a guide page.
-                if kind == Some("guide")
-                    && kinds.get(&kept[at].0).map(String::as_str) == Some("code")
-                {
-                    continue;
-                }
-                let (small, large) = if other.len() <= mine.len() {
-                    (other, mine)
-                } else {
-                    (mine, other)
-                };
-                let shared = small.iter().filter(|s| large.contains(*s)).count();
-                if (shared as f64) / (small.len() as f64) >= 0.6 {
-                    duplicate = true;
-                    break;
-                }
+    let mut kept: Vec<Ranked> = vec![];
+    let mut kept_shingles: Vec<Option<BTreeSet<String>>> = vec![];
+    for hit in hits {
+        let kind = kinds.get(&hit.0).map(String::as_str);
+        let mine = texts.get(&hit.0).map(|t| shingles(t));
+        let mut duplicate = false;
+        for (at, other) in kept_shingles.iter().enumerate() {
+            let (Some(other), Some(mine)) = (other, &mine) else {
+                continue;
+            };
+            if other.is_empty() || mine.is_empty() {
+                continue;
             }
-            if !duplicate {
-                kept_shingles.push(mine);
-                kept.push(hit);
+            // A code page never suppresses a guide page.
+            if kind == Some("guide") && kinds.get(&kept[at].0).map(String::as_str) == Some("code") {
+                continue;
+            }
+            let (small, large) = if other.len() <= mine.len() {
+                (other, mine)
+            } else {
+                (mine, other)
+            };
+            let shared = small.iter().filter(|s| large.contains(*s)).count();
+            if (shared as f64) / (small.len() as f64) >= 0.6 {
+                duplicate = true;
+                break;
             }
         }
-        kept
-    })
-}
-
-thread_local! {
-    /// Per-search page-text cache for the suppression (the fused candidates of
-    /// the current read); filled by the caller through [`load_page_texts`].
-    static PAGE_TEXTS: std::cell::RefCell<BTreeMap<String, String>> =
-        const { std::cell::RefCell::new(BTreeMap::new()) };
-}
-
-/// Loads the suppression's page texts for `paths` into the per-search cache
-/// (and clears stale entries first).
-fn load_page_texts(conn: &Connection, paths: &[String]) -> Result<(), StoreError> {
-    PAGE_TEXTS.with(|cell| cell.borrow_mut().clear());
-    let texts = page_texts(conn, paths)?;
-    PAGE_TEXTS.with(|cell| *cell.borrow_mut() = texts);
-    Ok(())
+        if !duplicate {
+            kept_shingles.push(mine);
+            kept.push(hit);
+        }
+    }
+    kept
 }
 
 pub fn fts_units(text: &str) -> Vec<String> {
@@ -2606,6 +2611,115 @@ mod sqlite_control_tests {
             );
             assert!(ctl.check().is_err());
             worker.join().expect("join owned cancel worker");
+        }
+    }
+
+    #[test]
+    fn doc_from_metadata_accepts_null_and_absent_kind() {
+        let redacted = json!({
+            "type": null,
+            "title": null,
+            "titleFolded": null,
+            "kind": null,
+            "displayTitle": null,
+            "headings": [],
+            "tags": [],
+            "timestamp": "2026-01-01T00:00:00Z",
+            "rows": []
+        });
+        assert!(doc_from_metadata(&redacted).is_ok());
+
+        let legacy = json!({
+            "type": null,
+            "title": "Legacy",
+            "titleFolded": "legacy",
+            "tags": [],
+            "timestamp": "2026-01-01T00:00:00Z",
+            "rows": []
+        });
+        assert!(doc_from_metadata(&legacy).is_ok());
+    }
+
+    #[test]
+    fn fuse_page_ranks_reranks_distinct_pages_not_chunk_ranks() {
+        let arms = vec![vec![
+            ("a.md".to_owned(), 0),
+            ("a.md".to_owned(), 1),
+            ("b.md".to_owned(), 0),
+        ]];
+        let fused = fuse_page_ranks(&arms, &BTreeMap::new(), false);
+        assert_eq!(fused.len(), 2);
+        assert_eq!(fused[0].0, "a.md");
+        assert!((fused[0].2 - 1. / 61.).abs() < 1e-12);
+        assert_eq!(fused[1].0, "b.md");
+        assert!(
+            (fused[1].2 - 1. / 62.).abs() < 1e-12,
+            "page b must receive page rank 2 (1/62), not chunk rank 3 (1/63): {}",
+            fused[1].2
+        );
+    }
+
+    #[test]
+    fn shingles_emits_only_five_word_windows_and_splits_underscores() {
+        // Shared 3-word tail must produce 0.0 overlap (no 1..4-word trailing suffixes).
+        let hits = vec![("a.md".to_owned(), 0, 0.5), ("b.md".to_owned(), 0, 0.4)];
+        let texts = BTreeMap::from([
+            (
+                "a.md".to_owned(),
+                "alpha beta shared final words".to_owned(),
+            ),
+            (
+                "b.md".to_owned(),
+                "gamma delta shared final words".to_owned(),
+            ),
+        ]);
+        let kept = suppress_near_duplicates(hits.clone(), &texts, &BTreeMap::new(), false);
+        assert_eq!(
+            kept.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            vec!["a.md", "b.md"]
+        );
+
+        // Underscore splitting matches TS alphanumeric tokenization.
+        let underscore_texts = BTreeMap::from([
+            ("a.md".to_owned(), "foo_bar baz qux quux corge".to_owned()),
+            ("b.md".to_owned(), "foo bar baz qux quux corge".to_owned()),
+        ]);
+        let deduped = suppress_near_duplicates(hits, &underscore_texts, &BTreeMap::new(), false);
+        assert_eq!(
+            deduped.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            vec!["a.md"]
+        );
+    }
+
+    #[test]
+    fn identifier_query_matches_ts_rules() {
+        for yes in [
+            "retry_checkout_payment",
+            "retryCheckoutPayment",
+            "err4xx",
+            "v2Api",
+            "std::vec::Vec",
+            "token(id)",
+            "lookup()",
+            "fn_call()",
+            "$foo(1)",
+            "checkout-retry.ts",
+            "src/lib/reader.rs",
+        ] {
+            assert!(identifier_query(yes), "expected identifier: {yes}");
+        }
+        for no in [
+            "how often should I water tomato plants",
+            "what is AI",
+            "export a JSON file",
+            "Next.js app router guide",
+            "send an e-mail to support",
+            "lookup ()",
+            "the API (beta)",
+            "foo!bar.ts",
+            "",
+        ] {
+            assert!(!identifier_query(no), "expected prose: {no}");
         }
     }
 }

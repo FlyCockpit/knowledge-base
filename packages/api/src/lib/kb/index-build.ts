@@ -226,7 +226,7 @@ function metadataJson(structured: {
   type: string | null;
   title: string | null;
   titleFolded: string | null;
-  kind: PageKind;
+  kind: PageKind | null;
   displayTitle: string | null;
   headings: BodyHeading[];
   tags: string[];
@@ -1049,7 +1049,7 @@ export async function buildAttempt(
               type: null,
               title: null,
               titleFolded: null,
-              kind: "guide",
+              kind: null,
               displayTitle: null,
               headings: [],
               tags: [],

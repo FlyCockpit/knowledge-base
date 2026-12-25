@@ -710,6 +710,211 @@ describe("guide-reserved arm and page metadata projection", () => {
       closeIndexHandle(handle);
     }
   });
+
+  it("disables guide reservations for identifier/symbol queries without exactPath", async () => {
+    const { indexDir, expected } = await guideIndex();
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      const vector = testVector(5, 8);
+      for (const query of ["retry_checkout_payment", "retryCheckoutPayment", "foo()"]) {
+        const withBudget = readHybridTask(
+          handle,
+          { ...hybrid(query, vector), exactPath: null, guideReserved: 40 },
+          NO_STOP,
+        );
+        const noBudget = readHybridTask(
+          handle,
+          { ...hybrid(query, vector), exactPath: null, guideReserved: 0 },
+          NO_STOP,
+        );
+        expect(
+          [...withBudget.vector, ...withBudget.fts].map((hit) => `${hit.path}#${hit.chunkIndex}`),
+          query,
+        ).toEqual(
+          [...noBudget.vector, ...noBudget.fts].map((hit) => `${hit.path}#${hit.chunkIndex}`),
+        );
+      }
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("matches nested basenames deterministically and respects all structured/kind filters", async () => {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      dimensions: 8,
+      documents: [
+        {
+          path: "code/retry.ts.md",
+          chunks: ["short nested retry file"],
+          metadata: {
+            type: "code",
+            title: "Short retry",
+            titleFolded: "short retry",
+            kind: "code",
+            displayTitle: "Short retry",
+            headings: [],
+            tags: ["payments"],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "guides/runbook.md",
+          chunks: ["guide runbook about retry.ts"],
+          metadata: {
+            type: "runbook",
+            title: "Runbook",
+            titleFolded: "runbook",
+            kind: "guide",
+            displayTitle: "Runbook",
+            headings: [],
+            tags: ["ops"],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "nested/sub/retry.ts.md",
+          chunks: ["deep retry file"],
+          metadata: {
+            type: "code",
+            title: "Deep retry",
+            titleFolded: "deep retry",
+            kind: "code",
+            displayTitle: "Deep retry",
+            headings: [],
+            tags: ["payments"],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "redacted/secret.md",
+          chunks: ["redacted placeholder"],
+          metadata: {
+            type: null,
+            title: null,
+            titleFolded: null,
+            kind: null,
+            displayTitle: null,
+            headings: [],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          } as never,
+        },
+      ],
+    });
+    const handle = openIndexReadOnly(indexDir, built.expected);
+    try {
+      // Nested basename matches shortest path first (`code/retry.ts.md` over `a/b/retry.ts.md`).
+      const nested = readHybridTask(
+        handle,
+        { ...hybrid("retry.ts", null), exactPath: "retry.ts", guideReserved: 0 },
+        NO_STOP,
+      );
+      expect(nested.exactChunks).toEqual([{ path: "code/retry.ts.md", chunkIndex: 0 }]);
+      // Structured metadata filter (`type: "runbook"`) excludes `code/retry.ts.md` from exact injection.
+      const filteredOut = readHybridTask(
+        handle,
+        {
+          ...hybrid("retry.ts", null),
+          filters: { type: "runbook" },
+          exactPath: "retry.ts",
+          guideReserved: 0,
+        },
+        NO_STOP,
+      );
+      expect(filteredOut.exactChunks).toEqual([]);
+      // Kind filter (`kindFilter: "guide"`) also excludes the code file from exact injection.
+      const guideOnly = readHybridTask(
+        handle,
+        {
+          ...hybrid("retry.ts", null),
+          kindFilter: "guide",
+          exactPath: "retry.ts",
+          guideReserved: 0,
+        },
+        NO_STOP,
+      );
+      expect(guideOnly.exactChunks).toEqual([]);
+      // Queryless structured search filters by kind cleanly and ignores `"kind": null` redacted docs.
+      const querylessGuide = readQuerylessTask(
+        handle,
+        {
+          pathPrefix: null,
+          documentId: null,
+          filters: null,
+          kindFilter: "guide",
+          after: null,
+          limit: 10,
+        },
+        NO_STOP,
+      );
+      expect(querylessGuide.map((row) => row.path)).toEqual(["guides/runbook.md"]);
+      const querylessCode = readQuerylessTask(
+        handle,
+        {
+          pathPrefix: null,
+          documentId: null,
+          filters: null,
+          kindFilter: "code",
+          after: null,
+          limit: 10,
+        },
+        NO_STOP,
+      );
+      expect(querylessCode.map((row) => row.path)).toEqual([
+        "code/retry.ts.md",
+        "nested/sub/retry.ts.md",
+      ]);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("preserves heading ancestors across deeper levels when projecting section breadcrumbs", async () => {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      lexical: true,
+      documents: [
+        {
+          path: "guides/deep.md",
+          chunks: ["chunk under D", "chunk under E"],
+          spans: [
+            { startByte: 40, endByte: 55 },
+            { startByte: 80, endByte: 95 },
+          ],
+          metadata: {
+            type: null,
+            title: "Deep",
+            titleFolded: "deep",
+            kind: "guide",
+            displayTitle: "Deep",
+            headings: [
+              { b: 0, l: 1, t: "A" },
+              { b: 10, l: 2, t: "B" },
+              { b: 20, l: 3, t: "C" },
+              { b: 30, l: 4, t: "D" },
+              { b: 60, l: 2, t: "E" },
+            ],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+    });
+    const handle = openIndexReadOnly(indexDir, built.expected);
+    try {
+      const result = readHybridTask(handle, hybrid("chunk", null), NO_STOP);
+      const byIndex = new Map(result.rows.map((row) => [row.chunkIndex, row.section]));
+      // Under D (stack [A, B, C, D]), the projected breadcrumb keeps the last 3: [B, C, D].
+      expect(byIndex.get(0)).toEqual(["B", "C", "D"]);
+      // Under E (stack pops D, C, B and keeps ancestor A -> [A, E]): A was not discarded!
+      expect(byIndex.get(1)).toEqual(["A", "E"]);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
 });
 
 describe("queryless paging at scale", () => {

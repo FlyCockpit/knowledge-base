@@ -487,8 +487,9 @@ export function RelevanceDetails({
  * reading. Nothing for a legacy page (or a page with no headings above it).
  */
 function SectionLine({ hit }: { hit: CitationHitLike }) {
-  const section = hit.section.join(" › ");
-  if (hit.section.length > 0)
+  const parts = hit.section ?? [];
+  const section = parts.join(" › ");
+  if (parts.length > 0)
     return (
       <span className="block truncate text-xs text-muted-foreground" title={section}>
         {section}

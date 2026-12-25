@@ -468,8 +468,8 @@ fn verify_catalog_with(
         let server = tool
             .get("outputSchema")
             .ok_or(ClientError::IncompatibleCatalog)?;
-        // I2: the existing input check is deliberately unchanged.
-        if !narrowed_input_matches(&pinned, input) {
+        // I2: inputs stay exact (plus KB-ID narrowing) or omit optional properties on older servers.
+        if !compat::input_compatible(&pinned, input) {
             return Err(ClientError::IncompatibleCatalog);
         }
         verify_outer_envelope(&envelope, server)?;
@@ -532,44 +532,31 @@ fn verify_outer_envelope(pinned: &Value, server: &Value) -> Result<(), ClientErr
     Ok(())
 }
 
-/// Where a server may narrow a pinned input schema with a KB-ID `enum`.
-const NARROWABLE_KB_IDS: [&str; 2] = crate::mcp::scope::KB_ID_POINTERS;
-
-/// `advertised` equals `pinned` once each narrowable KB-ID node's added
-/// narrowing is removed. The narrowing is an `enum`: a non-empty list of
-/// distinct values that each satisfy the pinned node's type and pattern (a
-/// server leaves out a tool no KB of the connection qualifies for).
-fn narrowed_input_matches(pinned: &Value, advertised: &Value) -> bool {
-    let mut candidate = advertised.clone();
-    for pointer in NARROWABLE_KB_IDS {
-        let Some(pinned_node) = pinned.pointer(pointer) else {
-            continue;
-        };
-        if pinned_node.get("enum").is_some() {
-            continue;
-        }
-        let Some(Value::Object(node)) = candidate.pointer_mut(pointer) else {
-            continue;
-        };
-        let Some(values) = node.remove("enum") else {
-            continue;
-        };
-        let Value::Array(values) = values else {
-            return false;
-        };
-        if values.is_empty()
-            || !values
-                .iter()
-                .all(|value| crate::schema::conforms(pinned_node, value))
-            || values
-                .iter()
-                .enumerate()
-                .any(|(i, value)| values[..i].contains(value))
-        {
-            return false;
+/// Reject any top-level argument key that the server's admitted input schema
+/// does not declare (e.g. sending `kind` to an older server that predates it).
+/// Does not enforce `kbId` enum narrowing locally (the server's live grant decides).
+pub(crate) fn check_server_input(
+    server_input: &Value,
+    arguments: &Value,
+) -> Result<(), crate::schema::SchemaViolation> {
+    let (Some(args), Some(props)) = (
+        arguments.as_object(),
+        server_input.get("properties").and_then(Value::as_object),
+    ) else {
+        return Ok(());
+    };
+    for key in args.keys() {
+        if !props.contains_key(key) {
+            return Err(crate::schema::SchemaViolation {
+                pointer: format!("/{key}"),
+                keyword: "additionalProperties",
+                member: Some(key.clone()),
+                min: None,
+                max: None,
+            });
         }
     }
-    candidate == *pinned
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1032,5 +1019,50 @@ mod tests {
             assert_eq!(list.server_output(name), Some(&expected));
             assert!(list.tools().as_array().unwrap().is_empty());
         }
+    }
+    #[test]
+    fn compat_matrix_new_cli_admits_v1_1_4_server_and_guards_unsupported_kind() {
+        let mut tools = catalog::catalog().unwrap();
+        for row in tools.as_array_mut().unwrap() {
+            let name = row["name"].as_str().unwrap().to_owned();
+            if matches!(
+                name.as_str(),
+                "knowledge_search" | "knowledge_search_all" | "knowledge_structured_search"
+            ) {
+                row["inputSchema"]["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("kind");
+                if name == "knowledge_structured_search" {
+                    row["inputSchema"]["description"] = json!(
+                        "Send at least one filter: query, type, title, a non-empty tags list, timestamp with after and/or before, or a non-empty structured list. timestamp.after must be earlier than timestamp.before."
+                    );
+                }
+                let list_key = if name == "knowledge_structured_search" {
+                    "items"
+                } else {
+                    "results"
+                };
+                let hit_props = row["outputSchema"]["properties"]["data"]["properties"][list_key]
+                    ["items"]["properties"]
+                    .as_object_mut()
+                    .unwrap();
+                for field in ["displayTitle", "kind", "section"] {
+                    hit_props.remove(field);
+                }
+            }
+        }
+        let verified = verify_catalog(&list(tools)).expect("new CLI admits v1.1.4 server catalog");
+        assert!(!verified.supports_input_property(ToolName::KnowledgeSearch, "kind"));
+        assert!(!verified.supports_input_property(ToolName::KnowledgeSearchAll, "kind"));
+        let server_input = verified.server_input(ToolName::KnowledgeSearch).unwrap();
+        assert!(check_server_input(server_input, &json!({"kbId": A, "query": "hello"})).is_ok());
+        assert!(
+            check_server_input(
+                server_input,
+                &json!({"kbId": A, "query": "hello", "kind": "guide"})
+            )
+            .is_err()
+        );
     }
 }

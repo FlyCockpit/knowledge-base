@@ -238,6 +238,7 @@ async function queryless(
     limit: number;
     filters: NormalizedStructuredFilters;
     raw: StructuredFilters;
+    kind: "guide" | "code" | null;
   },
   binding: ReturnType<typeof cursorBinding>,
   pin: (Pin & { after: RowKey }) | null,
@@ -325,6 +326,7 @@ async function queryless(
             pathPrefix: null,
             documentId: null,
             filters: input.raw,
+            kindFilter: input.kind,
             after: pin ? { path: pin.after.path, rowIndex: pin.after.rowIndex } : null,
             limit: input.limit + 1,
           },
@@ -461,7 +463,7 @@ export async function structuredSearchKnowledgeBase(
           queryless(
             options,
             actor,
-            { kbId: input.kbId, limit, filters, raw: rawFilters },
+            { kbId: input.kbId, limit, filters, raw: rawFilters, kind },
             binding,
             pin && { ...pin, after: decodeRowKey(pin.lastKey) },
             stop,
