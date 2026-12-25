@@ -85,17 +85,6 @@ export type IndexChunkInput = {
   snippet: string;
 };
 
-/**
- * The stored `chunks.context` of one chunk: `chunkContextText` over the document's path, its
- * redacted page metadata (display title / title) and the chunk's section breadcrumb. Never part
- * of `chunk_hash`, so a rebuild of an unchanged body reuses 100% of the stored vectors.
- */
-export type ContextInput = {
-  path: string;
-  metadata: Record<string, unknown>;
-  headings: unknown;
-};
-
 /** The stored vector bytes of an unchanged chunk, copied from a file of the same layout and int8 scale. */
 export type StoredVector = { readonly bits: Buffer | null; readonly int8: Buffer };
 

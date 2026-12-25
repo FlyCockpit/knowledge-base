@@ -389,15 +389,23 @@ export function chunkContextText(
   return parts.join(" ");
 }
 
-/** Path tokens: every non-alphanumeric run splits, then camelCase/digit boundaries split (CLI twin `path_tokens`). */
+const PATH_BOUNDARY =
+  /(?<=[\p{Lowercase}\p{N}])(?=\p{Uppercase})|(?<=\p{Alphabetic})(?=\p{N})|(?<=\p{N})(?=\p{Alphabetic})/u;
+
+/**
+ * Path tokens: every non-alphanumeric run splits, then camelCase/digit boundaries split using
+ * Unicode Derived Core Properties matching Rust's `char::is_lowercase`/`is_uppercase`/`is_alphabetic`
+ * and `char::is_numeric` (CLI twin `path_tokens`). When a run splits into multiple pieces, the
+ * original unsplit run is emitted first alongside its split sub-tokens so identifier queries like
+ * `retryCheckoutPayment2` match directly while split queries like `checkout payment` also match;
+ * plain single-piece words are emitted once.
+ */
 export function splitPathTokens(path: string): string[] {
   const out: string[] = [];
-  for (const run of path.split(/[^[\p{Alphabetic}\p{N}]+/u)) {
-    if (run.length === 0) continue;
-    for (const token of run.split(
-      /(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{L})/u,
-    ))
-      if (token.length > 0) out.push(token);
+  for (const run of path.match(ALNUM_RUN) ?? []) {
+    const pieces = run.split(PATH_BOUNDARY).filter((piece) => piece.length > 0);
+    if (pieces.length > 1) out.push(run);
+    for (const piece of pieces) out.push(piece);
   }
   return out;
 }

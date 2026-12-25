@@ -280,24 +280,10 @@ describe("sectionBreadcrumb / chunkContextText", () => {
     expect(sectionBreadcrumb(undefined, 0)).toEqual([]);
   });
 
-  it("splits paths at separators and camel/digit boundaries", () => {
-    expect(splitPathTokens("guides/ordered-edits.md")).toEqual([
-      "guides",
-      "ordered",
-      "edits",
-      "md",
-    ]);
-    expect(splitPathTokens("src/retryCheckoutPayment.rs")).toEqual([
-      "src",
-      "retry",
-      "Checkout",
-      "Payment",
-      "rs",
-    ]);
-    expect(splitPathTokens("err4xx-handler.ts")).toEqual(["err", "4", "xx", "handler", "ts"]);
-    expect(splitPathTokens("guide.es-MX.md")).toEqual(["guide", "es", "MX", "md"]);
-    expect(splitPathTokens("")).toEqual([]);
-    expect(splitPathTokens("---")).toEqual([]);
+  it("splits paths at separators and camel/digit/Unicode boundaries matching the shared corpus (CLI twin)", () => {
+    expect(ftsCorpus.pathTokens.length).toBeGreaterThan(0);
+    for (const { path, tokens } of ftsCorpus.pathTokens)
+      expect(splitPathTokens(path), path).toEqual(tokens);
   });
 
   it("builds the stored context from title, path tokens and breadcrumb; empty when nothing contributes", () => {

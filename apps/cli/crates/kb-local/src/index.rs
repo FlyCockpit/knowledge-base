@@ -1283,12 +1283,14 @@ impl FileFault {
 
 /// Path tokens of the stored context (TS twin `splitPathTokens` in
 /// `index-file/format.ts`): every non-alphanumeric run splits, then
-/// camelCase and letter/digit boundaries split, so `guides/ordered-edits.md`
-/// contributes `guides ordered edits md` and `retryCheckoutPayment.rs`
-/// contributes `retry Checkout Payment rs`.
+/// camelCase and letter/digit boundaries split. When a run splits into
+/// multiple pieces, the original unsplit run is emitted first alongside its
+/// split sub-tokens so identifier queries like `retryCheckoutPayment2` match
+/// directly while split queries like `checkout payment` also match; plain
+/// single-piece words are emitted once.
 fn path_tokens(path: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    for run in path.split(|c: char| !(char::is_alphanumeric(c) || c.is_alphabetic())) {
+    for run in path.split(|c: char| !c.is_alphanumeric()) {
         if run.is_empty() {
             continue;
         }
@@ -1296,6 +1298,7 @@ fn path_tokens(path: &str) -> Vec<&str> {
         // or a letter/digit boundary: the same split the TS twin does. A split
         // happens *before* `next`, so the new token starts at the next char's
         // byte index and the current char stays in the token before it.
+        let mut pieces = Vec::new();
         let mut start = 0usize;
         let chars: Vec<(usize, char)> = run.char_indices().collect();
         for window in chars.windows(2) {
@@ -1307,14 +1310,18 @@ fn path_tokens(path: &str) -> Vec<&str> {
                 || (current.is_numeric() && next.is_alphabetic());
             if boundary {
                 if start < next_at {
-                    out.push(&run[start..next_at]);
+                    pieces.push(&run[start..next_at]);
                 }
                 start = next_at;
             }
         }
         if start < run.len() {
-            out.push(&run[start..]);
+            pieces.push(&run[start..]);
         }
+        if pieces.len() > 1 {
+            out.push(run);
+        }
+        out.extend(pieces);
     }
     out
 }
@@ -1578,30 +1585,27 @@ mod context_tests {
     use crate::chunk::chunk_body;
 
     /// The byte-for-byte cases of the TS twin (`splitPathTokens` expectations in
-    /// `index-file/format.test.ts`): production `path_tokens` must produce the
-    /// identical context tokens so TS and Rust store (and rank) the same bytes.
+    /// `index-file/format.test.ts` and `fixtures/fts-query.json`): production
+    /// `path_tokens` must produce the identical context tokens so TS and Rust
+    /// store (and rank) the same bytes, including non-ASCII Unicode boundaries.
     #[test]
     fn path_tokens_match_the_ts_splitter_exactly() {
-        assert_eq!(
-            path_tokens("guides/ordered-edits.md"),
-            vec!["guides", "ordered", "edits", "md"]
-        );
-        assert_eq!(
-            path_tokens("src/retryCheckoutPayment.rs"),
-            vec!["src", "retry", "Checkout", "Payment", "rs"]
-        );
-        assert_eq!(
-            path_tokens("err4xx-handler.ts"),
-            vec!["err", "4", "xx", "handler", "ts"]
-        );
-        assert_eq!(
-            path_tokens("guide.es-MX.md"),
-            vec!["guide", "es", "MX", "md"]
-        );
-        assert_eq!(path_tokens("v2api.md"), vec!["v", "2", "api", "md"]);
-        let empty: Vec<&str> = vec![];
-        assert_eq!(path_tokens(""), empty);
-        assert_eq!(path_tokens("---"), empty);
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../packages/api/src/lib/kb/fixtures/fts-query.json"
+        ))
+        .expect("shared corpus");
+        let cases = corpus["pathTokens"].as_array().expect("pathTokens cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let path = case["path"].as_str().expect("path");
+            let expected = case["tokens"]
+                .as_array()
+                .expect("tokens")
+                .iter()
+                .map(|t| t.as_str().expect("token"))
+                .collect::<Vec<_>>();
+            assert_eq!(path_tokens(path), expected, "{path}");
+        }
     }
     #[test]
     fn fitting_scale_output_witness() {

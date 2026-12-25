@@ -34,7 +34,7 @@ import {
   readHybridTask,
   readQuerylessTask,
 } from "./reader";
-import { loadSqlite } from "./sqlite";
+import { loadSqlite, loadVec } from "./sqlite";
 import {
   buildLegacyFormat1Index,
   buildTestIndex,
@@ -543,47 +543,115 @@ describe("format 2 stored context and unchanged reuse keys", () => {
     }
   });
 
-  it("rebuilds with identical chunk_hash and vector bytes (zero re-embedding)", async () => {
+  it("reuses stored sentinel vectors and scale via appendStored across a format 2 rebuild without re-normalizing", async () => {
     const indexDir = tempDir();
-    const documents = [
-      { path: "a.md", chunks: ["alpha body one", "alpha body two"] },
-      { path: "b.md", chunks: ["beta body three"] },
+    const sentinelScale = 0.421337;
+    const sentinelBytes = [
+      Buffer.from(new Int8Array([11, -22, 33, -44, 55, -66, 77, -88]).buffer),
+      Buffer.from(new Int8Array([-13, 29, -37, 41, -53, 61, -71, 83]).buffer),
+      Buffer.from(new Int8Array([97, -89, 73, -67, 59, -47, 43, -31]).buffer),
     ];
-    const first = await buildTestIndex({ indexDir, documents, quantization: "int8" });
-    const firstHashes = (first as unknown as { expected: { chunkCount: number } }).expected
-      .chunkCount;
-    expect(firstHashes).toBe(3);
-    const firstVectors = [1, 2, 3].map((id) => readStoredVector(first.path, id));
-    // A rebuild (new generation, same bodies, richer context) copies the stored vectors
-    // byte for byte: the reuse key never sees the context column.
-    const second = await buildTestIndex({
+    const firstGen = "firstgenfirstgenfirstgen1";
+    const firstWriter = openIndexWriter({
+      ...base,
       indexDir,
-      documents,
-      kbId: TEST_KB_ID,
-      generationId: "rebuildgenrebuildgenrebuild",
+      generationId: firstGen,
+      attempt: 1,
       quantization: "int8",
     });
-    const secondVectors = [1, 2, 3].map((id) => readStoredVector(second.path, id));
-    expect(secondVectors).toEqual(firstVectors);
-    const Database = loadSqlite();
-    const hashes = (path: string) => {
-      const db = new Database(path, { readonly: true });
-      try {
-        return (
-          db.prepare("SELECT id, hex(h) AS hex FROM chunk_hash ORDER BY id").all() as Array<{
+    firstWriter.appendDocument(document("a.md", 2), [
+      chunk(0, "alpha body one"),
+      chunk(1, "alpha body two"),
+    ]);
+    firstWriter.appendDocument(document("b.md", 1), [chunk(0, "beta body three")]);
+    firstWriter.setInt8Scale(sentinelScale);
+    firstWriter.appendStored(
+      sentinelBytes.map((int8, idx) => ({ id: idx + 1, stored: { bits: null, int8 } })),
+    );
+    const firstFinal = firstWriter.finalize();
+    const firstPath = generationFilePath(indexDir, TEST_KB_ID, firstGen);
+    await publishIndexFile(firstFinal.tempPath, firstPath);
+
+    // Rebuild (new generation, same bodies, richer metadata/context) copying vectors strictly via
+    // `appendStored` — `appendVectors` is never called.
+    const rebuildGen = "rebuildgenrebuildgenrebuild";
+    const rebuildWriter = openIndexWriter({
+      ...base,
+      indexDir,
+      generationId: rebuildGen,
+      attempt: 1,
+      quantization: "int8",
+    });
+    const appendVectorsSpy = vi.spyOn(rebuildWriter, "appendVectors");
+    const firstDb = new (loadSqlite())(firstPath, { readonly: true });
+    try {
+      loadVec(firstDb);
+      const { int8_scale: copiedScale } = firstDb.prepare("SELECT int8_scale FROM meta").get() as {
+        int8_scale: number;
+      };
+      const byHash = new Map(
+        (
+          firstDb.prepare("SELECT id, h FROM chunk_hash ORDER BY id").all() as Array<{
             id: number;
-            hex: string;
+            h: Buffer;
           }>
-        ).map((row) => row.hex.toLowerCase());
+        ).map((row) => [row.h.toString("hex"), row.id]),
+      );
+      const readVec = firstDb.prepare("SELECT embedding FROM chunk_vec WHERE rowid = ?").pluck();
+      rebuildWriter.appendDocument(
+        {
+          ...document("a.md", 2),
+          metadata: {
+            type: null,
+            title: "Alpha guide",
+            titleFolded: "alpha guide",
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        [chunk(0, "alpha body one"), chunk(1, "alpha body two")],
+      );
+      rebuildWriter.appendDocument(document("b.md", 1), [chunk(0, "beta body three")]);
+      rebuildWriter.setInt8Scale(copiedScale);
+      const hashes = rebuildWriter.chunkHashes([1, 2, 3]);
+      rebuildWriter.appendStored(
+        hashes.map((hash, at) => {
+          const oldId = byHash.get(hash.toString("hex"));
+          expect(oldId).toBeDefined();
+          return {
+            id: at + 1,
+            stored: decodeStoredVector("int8", 8, null, readVec.get(oldId!)),
+          };
+        }),
+      );
+      const secondFinal = rebuildWriter.finalize();
+      const secondPath = generationFilePath(indexDir, TEST_KB_ID, rebuildGen);
+      await publishIndexFile(secondFinal.tempPath, secondPath);
+      expect(appendVectorsSpy).not.toHaveBeenCalled();
+      expect([1, 2, 3].map((id) => readStoredVector(secondPath, id))).toEqual(
+        [1, 2, 3].map((id) => readStoredVector(firstPath, id)),
+      );
+      const secondDb = new (loadSqlite())(secondPath, { readonly: true });
+      try {
+        expect(secondDb.prepare("SELECT int8_scale FROM meta").get()).toEqual({
+          int8_scale: sentinelScale,
+        });
       } finally {
-        db.close();
+        secondDb.close();
       }
-    };
-    expect(hashes(second.path)).toEqual(hashes(first.path));
+    } finally {
+      firstDb.close();
+    }
   });
 
-  it("upgrades a legacy format 1 file: identical chunk_hash and vector bytes, v2 schema", async () => {
+  it("upgrades a legacy format 1 file via appendStored: identical sentinel vectors/scale and v2 schema", async () => {
     const indexDir = tempDir();
+    const sentinelScale = 0.314159;
+    const sentinelInt8 = [
+      Buffer.from(new Int8Array([19, -23, 29, -31, 37, -41, 43, -47]).buffer),
+      Buffer.from(new Int8Array([-53, 59, -61, 67, -71, 73, -79, 83]).buffer),
+      Buffer.from(new Int8Array([89, -97, 101, -103, 107, -109, 113, -127]).buffer),
+    ];
     const documents = [
       {
         path: "guides/repeat.md",
@@ -606,7 +674,6 @@ describe("format 2 stored context and unchanged reuse keys", () => {
         } as Record<string, unknown>,
       },
     ];
-    // The same documents, chunk order and vector inputs as the format 2 build below.
     const legacyChunks = (texts: string[]) =>
       texts.map((text, chunkIndex) => ({
         text,
@@ -618,17 +685,17 @@ describe("format 2 stored context and unchanged reuse keys", () => {
       quantization: "int8",
       dimensions: 8,
       vectorFor: testVector,
-      documents: documents.map((document) => ({
-        path: document.path,
+      int8Scale: sentinelScale,
+      storedVectorFor: (id) => ({ int8: sentinelInt8[id - 1]!, bits: null }),
+      documents: documents.map((doc) => ({
+        path: doc.path,
         state: "INDEXED" as const,
-        chunks: legacyChunks(document.chunks),
-        metadata: document.metadata,
+        chunks: legacyChunks(doc.chunks),
+        metadata: doc.metadata,
         source: { commitSha: TEST_COMMIT, documentCitations: [], assetRefs: [] },
       })),
     });
     const Database = loadSqlite();
-    // DDL of the app tables only: vec0's lazily created shadow tables (chunk_vec_*, on the
-    // first insert) and sqlite_sequence are internal, as in the probe fixture check.
     const schemaOf = (path: string) => {
       const db = new Database(path, { readonly: true });
       try {
@@ -648,77 +715,93 @@ describe("format 2 stored context and unchanged reuse keys", () => {
     expect(schemaOf(legacy.path).sort()).toEqual(
       [...renderLegacyFormat1Ddl("hybrid"), ...renderIndexDdl("int8", 8).slice(-1)].sort(),
     );
-    const legacyDb = new Database(legacy.path, { readonly: true });
+    const legacyHandle = openIndexReadOnly(indexDir, legacy.expected);
     try {
       expect(
-        legacyDb
+        legacyHandle.db
           .prepare("SELECT 1 FROM pragma_table_xinfo('chunk_fts') WHERE name='context'")
           .get(),
       ).toBeUndefined();
-      expect(legacyDb.prepare("SELECT format FROM meta").get()).toEqual({ format: 1 });
-    } finally {
-      legacyDb.close();
-    }
+      expect(legacyHandle.meta.format).toBe(1);
+      expect(legacyHandle.meta.int8Scale).toBe(sentinelScale);
 
-    // The upgrade: the same documents rebuilt by the current writer (format 2).
-    const current = await buildTestIndex({
-      indexDir,
-      documents,
-      generationId: "upgradedgenupgradedgenup1",
-      quantization: "int8",
-      dimensions: 8,
-      vectorFor: testVector,
-    });
-    // Same kb/commit/fingerprint/dimensions and the same chunk and document counts (only the
-    // generation id differs: an upgrade is a new generation of the same KB).
-    expect(current.expected).toEqual({
-      ...legacy.expected,
-      generationId: current.expected.generationId,
-    });
-    // The rebuild's schema is exactly the format 2 DDL (probe-style check).
-    expect(schemaOf(current.path).sort()).toEqual(renderIndexDdl("int8", 8).sort());
-    // Zero re-embedding on upgrade: the context column changed nothing hashed or stored.
-    const hashes = (path: string) => {
-      const db = new Database(path, { readonly: true });
-      try {
-        return (
-          db.prepare("SELECT id, hex(h) AS hex FROM chunk_hash ORDER BY id").all() as Array<{
-            id: number;
-            hex: string;
-          }>
-        ).map((row) => row.hex.toLowerCase());
-      } finally {
-        db.close();
+      // Upgrade via IndexWriter + appendStored reading directly from the v1 file.
+      const upgradedGen = "upgradedgenupgradedgenup1";
+      const writer = openIndexWriter({
+        ...base,
+        indexDir,
+        generationId: upgradedGen,
+        attempt: 1,
+        quantization: "int8",
+      });
+      const appendVectorsSpy = vi.spyOn(writer, "appendVectors");
+      for (const doc of documents) {
+        writer.appendDocument(
+          {
+            ...document(doc.path, doc.chunks.length),
+            metadata: doc.metadata,
+          },
+          doc.chunks.map((text, idx) => chunk(idx, text)),
+        );
       }
-    };
-    expect(hashes(current.path)).toEqual(hashes(legacy.path));
-    expect(hashes(current.path)).toEqual(
-      ["repeating edits body one", "repeat edits body two", "unrelated body three"].map((text) =>
-        chunkTextHash(text).toString("hex"),
-      ),
-    );
-    const vectors = [1, 2, 3].map((id) => readStoredVector(current.path, id));
-    expect(vectors).toEqual([1, 2, 3].map((id) => readStoredVector(legacy.path, id)));
-    // The context column is populated on the format 2 side (title + path tokens present).
-    const contexts = new Database(current.path, { readonly: true });
-    try {
-      expect(
+      const byHash = new Map(
         (
-          contexts.prepare("SELECT context FROM chunks ORDER BY id").all() as Array<{
-            context: string;
+          legacyHandle.db.prepare("SELECT id, h FROM chunk_hash ORDER BY id").all() as Array<{
+            id: number;
+            h: Buffer;
           }>
-        ).map((row) => row.context),
-      ).toEqual([
-        "Repeating edits guides repeat md",
-        "Repeating edits guides repeat md",
-        "notes plain md",
-      ]);
+        ).map((row) => [row.h.toString("hex"), row.id]),
+      );
+      const readVec = legacyHandle.db
+        .prepare("SELECT embedding FROM chunk_vec WHERE rowid = ?")
+        .pluck();
+      writer.setInt8Scale(legacyHandle.meta.int8Scale!);
+      writer.appendStored(
+        writer.chunkHashes([1, 2, 3]).map((hash, at) => {
+          const oldId = byHash.get(hash.toString("hex"));
+          expect(oldId).toBeDefined();
+          return {
+            id: at + 1,
+            stored: decodeStoredVector("int8", 8, null, readVec.get(oldId!)),
+          };
+        }),
+      );
+      const finalized = writer.finalize();
+      const upgradedPath = generationFilePath(indexDir, TEST_KB_ID, upgradedGen);
+      await publishIndexFile(finalized.tempPath, upgradedPath);
+      expect(appendVectorsSpy).not.toHaveBeenCalled();
+
+      // The rebuild's schema is exactly the format 2 DDL and preserves sentinel scale + vectors.
+      expect(schemaOf(upgradedPath).sort()).toEqual(renderIndexDdl("int8", 8).sort());
+      expect([1, 2, 3].map((id) => readStoredVector(upgradedPath, id))).toEqual(
+        [1, 2, 3].map((id) => readStoredVector(legacy.path, id)),
+      );
+      const upgradedHandle = openIndexReadOnly(indexDir, {
+        ...legacy.expected,
+        generationId: upgradedGen,
+      });
+      try {
+        expect(upgradedHandle.meta.format).toBe(2);
+        expect(upgradedHandle.meta.int8Scale).toBe(sentinelScale);
+        expect(
+          (
+            upgradedHandle.db.prepare("SELECT context FROM chunks ORDER BY id").all() as Array<{
+              context: string;
+            }>
+          ).map((row) => row.context),
+        ).toEqual([
+          "Repeating edits guides repeat md",
+          "Repeating edits guides repeat md",
+          "notes plain md",
+        ]);
+      } finally {
+        closeIndexHandle(upgradedHandle);
+      }
+      expect(indexFileNeedsFormatUpgrade(legacy.path)).toBe(true);
+      expect(indexFileNeedsFormatUpgrade(upgradedPath)).toBe(false);
     } finally {
-      contexts.close();
+      closeIndexHandle(legacyHandle);
     }
-    // Both files open through the normal readers; only the legacy one needs an upgrade.
-    expect(indexFileNeedsFormatUpgrade(legacy.path)).toBe(true);
-    expect(indexFileNeedsFormatUpgrade(current.path)).toBe(false);
   });
 });
 

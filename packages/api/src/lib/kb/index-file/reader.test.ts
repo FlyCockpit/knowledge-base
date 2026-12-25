@@ -807,6 +807,87 @@ describe("guide-reserved arm and page metadata projection", () => {
     }
   });
 
+  it("finds a titleless camelCase+digit path by both original identifier and split words, with and without a kind filter", async () => {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      lexical: true,
+      documents: [
+        {
+          path: "notes/retryCheckoutPayment2.md",
+          chunks: ["Completely unrelated prose about garden tools and seasonal maintenance."],
+          metadata: {
+            type: null,
+            title: null,
+            titleFolded: null,
+            kind: "guide",
+            displayTitle: null,
+            headings: [],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "src/other.ts.md",
+          chunks: ["Unrelated helper implementation for another subsystem."],
+          metadata: {
+            type: null,
+            title: "Other",
+            titleFolded: "other",
+            kind: "code",
+            displayTitle: "Other",
+            headings: [],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+    });
+    const handle = openIndexReadOnly(indexDir, built.expected);
+    try {
+      const exactUnfiltered = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null),
+        NO_STOP,
+      );
+      expect(exactUnfiltered.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const exactMatchingKind = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null, { kindFilter: "guide" }),
+        NO_STOP,
+      );
+      expect(exactMatchingKind.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const exactWrongKind = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null, { kindFilter: "code" }),
+        NO_STOP,
+      );
+      expect(exactWrongKind.fts).toEqual([]);
+
+      const splitUnfiltered = readHybridTask(handle, hybrid("checkout payment", null), NO_STOP);
+      expect(splitUnfiltered.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const splitMatchingKind = readHybridTask(
+        handle,
+        hybrid("checkout payment", null, { kindFilter: "guide" }),
+        NO_STOP,
+      );
+      expect(splitMatchingKind.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
   it("projects page kind, display title and a bounded section breadcrumb per citation row", async () => {
     const { indexDir, expected } = await guideIndex();
     const handle = openIndexReadOnly(indexDir, expected);

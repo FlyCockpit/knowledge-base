@@ -683,6 +683,10 @@ export function buildLegacyFormat1Index(options: {
   quantization: IndexQuantization;
   dimensions: number;
   vectorFor: (id: number, dims: number) => number[];
+  /** Explicit sentinel int8_scale override (for vector-reuse tests). */
+  int8Scale?: number;
+  /** Explicit raw stored vector bytes override (for byte-for-byte sentinel vector-reuse tests). */
+  storedVectorFor?: (id: number, dims: number) => { int8: Buffer; bits: Buffer | null };
 }): { path: string; int8Scale: number | null; expected: ExpectedIndexMeta } {
   const kbId = options.kbId ?? TEST_KB_ID;
   const generationId = options.generationId ?? TEST_GENERATION_ID;
@@ -741,30 +745,43 @@ export function buildLegacyFormat1Index(options: {
       documentCount += 1;
     }
     const scale =
-      chunkCount > 0
+      options.int8Scale ??
+      (chunkCount > 0
         ? int8Scale(
             calibrationIds(chunkCount).map((id) =>
               unitVector(options.vectorFor(id, dimensions), dimensions),
             ),
           )
-        : null;
+        : null);
     if (quantization === "int8") {
       const insertVector = db.prepare(
         "INSERT INTO chunk_vec(rowid, slice, embedding) VALUES(?,?,vec_int8(?))",
       );
       for (let id = 1; id <= chunkCount; id++) {
-        const unit = unitVector(options.vectorFor(id, dimensions), dimensions);
-        insertVector.run(BigInt(id), BigInt(sliceOf(id)), int8Bytes(quantizeInt8(unit, scale!)));
+        const bytes = options.storedVectorFor
+          ? options.storedVectorFor(id, dimensions).int8
+          : int8Bytes(
+              quantizeInt8(unitVector(options.vectorFor(id, dimensions), dimensions), scale!),
+            );
+        insertVector.run(BigInt(id), BigInt(sliceOf(id)), bytes);
       }
     } else {
       const insertBits = db.prepare(
         "INSERT INTO chunk_bits(id, b) VALUES(?, vec_quantize_binary(vec_f32(?)))",
       );
+      const insertRawBits = db.prepare("INSERT INTO chunk_bits(id, b) VALUES(?,?)");
       const insertInt8 = db.prepare("INSERT INTO chunk_int8(id, e) VALUES(?,?)");
       for (let id = 1; id <= chunkCount; id++) {
-        const unit = unitVector(options.vectorFor(id, dimensions), dimensions);
-        insertBits.run(id, float32Bytes(pad8(unit)));
-        insertInt8.run(id, int8Bytes(quantizeInt8(unit, scale!)));
+        if (options.storedVectorFor) {
+          const stored = options.storedVectorFor(id, dimensions);
+          if (!stored.bits) throw new Error("binary_int8_rescore storedVectorFor requires bits");
+          insertRawBits.run(id, stored.bits);
+          insertInt8.run(id, stored.int8);
+        } else {
+          const unit = unitVector(options.vectorFor(id, dimensions), dimensions);
+          insertBits.run(id, float32Bytes(pad8(unit)));
+          insertInt8.run(id, int8Bytes(quantizeInt8(unit, scale!)));
+        }
       }
     }
     db.prepare(

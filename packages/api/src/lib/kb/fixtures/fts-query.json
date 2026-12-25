@@ -456,5 +456,67 @@
         "hybrid": ["garden.md", "notes/gardening.md"]
       }
     ]
-  }
+  },
+  "pathTokens": [
+    {
+      "path": "guides/ordered-edits.md",
+      "tokens": ["guides", "ordered", "edits", "md"]
+    },
+    {
+      "path": "src/retryCheckoutPayment.rs",
+      "tokens": ["src", "retryCheckoutPayment", "retry", "Checkout", "Payment", "rs"]
+    },
+    {
+      "path": "notes/retryCheckoutPayment2.md",
+      "tokens": ["notes", "retryCheckoutPayment2", "retry", "Checkout", "Payment", "2", "md"]
+    },
+    {
+      "path": "err4xx-handler.ts",
+      "tokens": ["err4xx", "err", "4", "xx", "handler", "ts"]
+    },
+    {
+      "path": "guide.es-MX.md",
+      "tokens": ["guide", "es", "MX", "md"]
+    },
+    {
+      "path": "v2api.md",
+      "tokens": ["v2api", "v", "2", "api", "md"]
+    },
+    {
+      "path": "ªCheckout.md",
+      "tokens": ["ªCheckout", "ª", "Checkout", "md"]
+    },
+    {
+      "path": "straßeFoo.md",
+      "tokens": ["straßeFoo", "straße", "Foo", "md"]
+    },
+    {
+      "path": "İTest.md",
+      "tokens": ["İTest", "md"]
+    },
+    {
+      "path": "fooİTest.md",
+      "tokens": ["fooİTest", "foo", "İTest", "md"]
+    },
+    {
+      "path": "camel2Case.md",
+      "tokens": ["camel2Case", "camel", "2", "Case", "md"]
+    },
+    {
+      "path": "XMLParser.md",
+      "tokens": ["XMLParser", "md"]
+    },
+    {
+      "path": "a[b].md",
+      "tokens": ["a", "b", "md"]
+    },
+    {
+      "path": "",
+      "tokens": []
+    },
+    {
+      "path": "---",
+      "tokens": []
+    }
+  ]
 }
