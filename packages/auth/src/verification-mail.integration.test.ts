@@ -189,11 +189,11 @@ describe("sign-up verification mail", () => {
         email: "new-smtp-down@example.test",
       });
       expect(neutral.status).toBe(200);
-      expect(mail.sent).toHaveLength(sentBeforeResend);
       // One more class-only failure record: the re-send's own.
       await settled(
         () => log.records.filter((r) => r.site === "auth.verification-email").length >= 2,
       );
+      expect(mail.sent).toHaveLength(sentBeforeResend);
       expect(JSON.stringify(log.records)).not.toContain("new-smtp-down@example.test");
       expect(JSON.stringify(log.records)).not.toContain("ETIMEDOUT");
     } finally {
@@ -204,6 +204,7 @@ describe("sign-up verification mail", () => {
     mail.mode = "ok";
     const resend = await post("/send-verification-email", { email: "new-smtp-down@example.test" });
     expect(resend.status).toBe(200);
+    await settled(() => mail.sent.some((sent) => sent.to === "new-smtp-down@example.test"));
     expect(mail.sent.at(-1)).toEqual({
       to: "new-smtp-down@example.test",
       userVisible: true,
