@@ -134,22 +134,22 @@
   },
   "devDependencies": {
     "@babel/parser": "catalog:",
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@inquirer/prompts": "^8.8.2",
     "@shadcn/lint": "0.2.5",
     "@knowledge-base/config": "workspace:*",
     "@types/node": "catalog:",
-    "knip": "^6.55.0",
-    "lefthook": "^2.3.2",
-    "oxlint": "^1.97.0",
+    "knip": "^6.56.2",
+    "lefthook": "^2.3.3",
+    "oxlint": "^1.98.0",
     "pg": "catalog:",
     "react-doctor": "^0.9.22",
     "tree-sitter-bash": "0.25.1",
     "tsx": "catalog:",
-    "turbo": "^2.11.14",
+    "turbo": "^2.11.17",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "web-tree-sitter": "0.27.2"
+    "web-tree-sitter": "0.27.3"
   },
   "engines": {
     "node": ">=26.15.1"
