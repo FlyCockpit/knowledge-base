@@ -98,6 +98,34 @@
       "units": ["\"furnace\""]
     },
     {
+      "query": "repeating filters repeatedly",
+      "units": ["\"repeating\"", "\"filters\"", "\"repeatedly\""]
+    },
+    {
+      "query": "repeated",
+      "units": ["\"repeated\""]
+    },
+    {
+      "query": "¿dónde está la llave del horno?",
+      "units": ["\"llave\"", "\"horno\""]
+    },
+    {
+      "query": "café",
+      "units": ["\"café\""]
+    },
+    {
+      "query": "ordered edits",
+      "units": ["\"ordered\"", "\"edits\""]
+    },
+    {
+      "query": "notes/gardening.md",
+      "units": ["(\"notes\" AND \"gardening\" AND \"md\")"]
+    },
+    {
+      "query": "watering schedule tomato",
+      "units": ["\"watering\"", "\"schedule\"", "\"tomato\""]
+    },
+    {
       "query": "children's classes",
       "units": ["\"children\"", "\"classes\""]
     },
@@ -165,29 +193,156 @@
   ],
   "ranking": {
     "documents": {
-      "cat.md": "Feed the cat twice a day and keep the water bowl clean.",
-      "furnace.md": "Replace the furnace filter every three months. A MERV 11 filter keeps the air clean.",
-      "garden.md": "Water the tomato plants early in the morning so the soil can keep its moisture.",
-      "knives.md": "Hone kitchen knives weekly and sharpen the blades on a whetstone to keep them keen.",
-      "mail.md": "Write to user at example dot com about the e-mail outage.",
-      "pi.md": "Pi is 3.14 roughly; the filter coefficient is 3.15.",
-      "wide.md": "w32 stands alone here.",
-      "half.md": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16"
+      "cat.md": {
+        "text": "Feed the cat twice a day and keep the water bowl clean.",
+        "title": "Cat care",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Feeding"
+          },
+          {
+            "b": 20,
+            "l": 1,
+            "t": "Water"
+          }
+        ]
+      },
+      "es/caf%C3%A9.md": {
+        "text": "El café molido guarda su aroma lejos del horno y de la luz.",
+        "title": "Café",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Conservación"
+          }
+        ]
+      },
+      "es/horno.md": {
+        "text": "El filtro del horno se cambia cada tres meses. dónde está la llave del horno.",
+        "title": "Horno y filtro",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Mantenimiento"
+          }
+        ]
+      },
+      "furnace.md": {
+        "text": "Replace the furnace filter every three months. A MERV 11 filter keeps the air clean.",
+        "title": "Furnace filter replacement",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Monthly care"
+          },
+          {
+            "b": 30,
+            "l": 2,
+            "t": "Airflow"
+          }
+        ]
+      },
+      "garden.md": {
+        "text": "Water the tomato plants early in the morning so the soil can keep its moisture.",
+        "title": "Tomato watering",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Watering schedule"
+          }
+        ]
+      },
+      "half.md": {
+        "text": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16",
+        "title": "Half",
+        "headings": []
+      },
+      "knives.md": {
+        "text": "Hone kitchen knives weekly and sharpen the blades on a whetstone to keep them keen.",
+        "title": "Kitchen knives",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Honing"
+          },
+          {
+            "b": 30,
+            "l": 2,
+            "t": "Sharpening"
+          }
+        ]
+      },
+      "mail.md": {
+        "text": "Write to user at example dot com about the e-mail outage.",
+        "title": "Mail routing",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Outage"
+          }
+        ]
+      },
+      "notes/gardening.md": {
+        "text": "Tomato seedlings want steady watering; repeating drought stress hurts the fruit.",
+        "title": "Gardening guide",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Watering"
+          }
+        ]
+      },
+      "notes/repeats.md": {
+        "text": "Repeat the furnace check monthly. Repeating filters often, the repeat visits stay short.",
+        "title": "Repeats",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Furnace checks"
+          }
+        ]
+      },
+      "pi.md": {
+        "text": "Pi is 3.14 roughly; the filter coefficient is 3.15.",
+        "title": "Constants",
+        "headings": [
+          {
+            "b": 0,
+            "l": 1,
+            "t": "Values"
+          }
+        ]
+      },
+      "wide.md": {
+        "text": "w32 stands alone here.",
+        "title": "Wide",
+        "headings": []
+      }
     },
     "cases": [
       {
         "query": "how do I keep my blades keen",
-        "expected": ["knives.md", "cat.md", "garden.md"],
+        "expected": ["knives.md", "cat.md", "garden.md", "furnace.md"],
         "hybrid": ["knives.md"]
       },
       {
         "query": "how often replace furnace filter",
-        "expected": ["furnace.md", "pi.md"],
-        "hybrid": ["furnace.md"]
+        "expected": ["furnace.md", "notes/repeats.md", "pi.md"],
+        "hybrid": ["furnace.md", "notes/repeats.md"]
       },
       {
         "query": "furnace banana",
-        "expected": ["furnace.md"],
+        "expected": ["furnace.md", "notes/repeats.md"],
         "hybrid": []
       },
       {
@@ -207,7 +362,7 @@
       },
       {
         "query": "clean water",
-        "expected": ["cat.md", "furnace.md", "garden.md"],
+        "expected": ["cat.md", "garden.md", "notes/gardening.md", "furnace.md"],
         "hybrid": ["cat.md"]
       },
       {
@@ -237,12 +392,12 @@
       },
       {
         "query": "keep the water clean",
-        "expected": ["cat.md", "garden.md", "furnace.md", "knives.md"],
-        "hybrid": ["cat.md", "garden.md"]
+        "expected": ["cat.md", "garden.md", "furnace.md", "notes/gardening.md", "knives.md"],
+        "hybrid": ["cat.md", "garden.md", "furnace.md"]
       },
       {
         "query": "replace the filter every month",
-        "expected": ["furnace.md", "pi.md"],
+        "expected": ["furnace.md", "pi.md", "notes/repeats.md"],
         "hybrid": ["furnace.md"]
       },
       {
@@ -264,7 +419,104 @@
         "query": "k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 k15 k16 k17 k18 k19 k20 k21 k22 k23 k24 k25 k26 k27 k28 k29 k30 k31 k32 k33 k34 k35 k36 k37 k38 k39 k40 k41 k42 k43 k44 k45 k46 k47 k48 k49 k50 k51 k52 k53 k54 k55 k56 k57 k58 k59 k60 k61 k62 k63 k64 k65 k66 k67 k68 k69 k70 k71 k72 k73 k74 k75 k76 k77 k78 k79 k80 k81 k82 k83 k84 k85 k86 k87 k88 k89 k90 k91 k92 k93 k94 k95 k96 k97 k98 k99 k100 k101 k102 k103 k104 k105 k106 k107 k108 k109 k110 k111 k112 k113 k114 k115 k116 k117 k118 k119 k120 k121 k122 k123 k124 k125 k126 k127 k128 k129 k130 k131 k132 k133 k134 k135 k136 k137 k138 k139 k140 k141 k142 k143 k144 k145 k146 k147 k148 k149 k150 k151 k152 k153 k154 k155 k156 k157 k158 k159 k160 k161 k162 k163 k164 k165 k166 k167 k168 k169 k170 k171 k172 k173 k174 k175 k176 k177 k178 k179 k180 k181 k182 k183 k184 k185 k186 k187 k188 k189 k190 k191 k192 k193 k194 k195 k196 k197 k198 w32",
         "expected": ["wide.md"],
         "hybrid": []
+      },
+      {
+        "query": "repeating filters repeatedly",
+        "expected": ["notes/repeats.md", "furnace.md", "notes/gardening.md", "pi.md"],
+        "hybrid": ["notes/repeats.md"]
+      },
+      {
+        "query": "repeated",
+        "expected": ["notes/repeats.md", "notes/gardening.md"],
+        "hybrid": ["notes/repeats.md", "notes/gardening.md"]
+      },
+      {
+        "query": "¿dónde está la llave del horno?",
+        "expected": ["es/horno.md", "es/caf%C3%A9.md"],
+        "hybrid": ["es/horno.md"]
+      },
+      {
+        "query": "café",
+        "expected": ["es/caf%C3%A9.md"],
+        "hybrid": ["es/caf%C3%A9.md"]
+      },
+      {
+        "query": "ordered edits",
+        "expected": [],
+        "hybrid": []
+      },
+      {
+        "query": "notes/gardening.md",
+        "expected": ["notes/gardening.md"],
+        "hybrid": ["notes/gardening.md"]
+      },
+      {
+        "query": "watering schedule tomato",
+        "expected": ["garden.md", "notes/gardening.md", "cat.md"],
+        "hybrid": ["garden.md", "notes/gardening.md"]
       }
     ]
-  }
+  },
+  "pathTokens": [
+    {
+      "path": "guides/ordered-edits.md",
+      "tokens": ["guides", "ordered", "edits", "md"]
+    },
+    {
+      "path": "src/retryCheckoutPayment.rs",
+      "tokens": ["src", "retryCheckoutPayment", "retry", "Checkout", "Payment", "rs"]
+    },
+    {
+      "path": "notes/retryCheckoutPayment2.md",
+      "tokens": ["notes", "retryCheckoutPayment2", "retry", "Checkout", "Payment", "2", "md"]
+    },
+    {
+      "path": "err4xx-handler.ts",
+      "tokens": ["err4xx", "err", "4", "xx", "handler", "ts"]
+    },
+    {
+      "path": "guide.es-MX.md",
+      "tokens": ["guide", "es", "MX", "md"]
+    },
+    {
+      "path": "v2api.md",
+      "tokens": ["v2api", "v", "2", "api", "md"]
+    },
+    {
+      "path": "ªCheckout.md",
+      "tokens": ["ªCheckout", "ª", "Checkout", "md"]
+    },
+    {
+      "path": "straßeFoo.md",
+      "tokens": ["straßeFoo", "straße", "Foo", "md"]
+    },
+    {
+      "path": "İTest.md",
+      "tokens": ["İTest", "md"]
+    },
+    {
+      "path": "fooİTest.md",
+      "tokens": ["fooİTest", "foo", "İTest", "md"]
+    },
+    {
+      "path": "camel2Case.md",
+      "tokens": ["camel2Case", "camel", "2", "Case", "md"]
+    },
+    {
+      "path": "XMLParser.md",
+      "tokens": ["XMLParser", "md"]
+    },
+    {
+      "path": "a[b].md",
+      "tokens": ["a", "b", "md"]
+    },
+    {
+      "path": "",
+      "tokens": []
+    },
+    {
+      "path": "---",
+      "tokens": []
+    }
+  ]
 }

@@ -596,3 +596,486 @@ async fn contended_open_defers_kind_rebuild_sweep_until_write_lock() {
         after_epoch
     );
 }
+
+/// The format-upgrade trigger (TS twin: the injected `inspectFormatUpgrade`
+/// seam in `apps/worker`): an active file written in an older index format
+/// schedules the same one vector-reusing rebuild as the kind backfill — the
+/// sweep runs once per open, its rebuild carries `desired_epoch + 1`, and a
+/// current-format file never schedules one. The file is rebuilt from the
+/// legacy format 1 DDL (the fixture's `legacyFormat1` statements) because the
+/// writers only ever write the current format.
+#[tokio::test]
+async fn format_upgrade_schedules_one_rebuild_for_a_legacy_format_file() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        vec![("guide.md", Some("# Guide\n\nhello world\n".into()))],
+        "format-upgrade-sweep-001",
+    );
+    ready(&f).await;
+
+    // Rebuild the active index file at format 1: same rows, legacy layout.
+    let active_id = f
+        .store
+        .kb(&f.kb)
+        .unwrap()
+        .unwrap()
+        .active_generation_id
+        .unwrap();
+    let index_path = f.store.paths().index_file(&f.kb, &active_id);
+    let meta_json = {
+        let conn = rusqlite::Connection::open_with_flags(
+            &index_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open active index");
+        let meta: String = conn
+            .query_row(
+                "SELECT json_object('generationId',generation_id,'kbId',kb_id,'commitSha',commit_sha,'fingerprint',fingerprint,'dimensions',dimensions,'quantization',quantization,'documentCount',document_count,'chunkCount',chunk_count) FROM meta LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("meta row");
+        meta
+    };
+    let meta: serde_json::Value = serde_json::from_str(&meta_json).expect("meta json");
+    let quantization = meta["quantization"].as_str().expect("quantization");
+    let dims = meta["dimensions"].as_i64().expect("dimensions") as usize;
+    // The legacy DDL for the stored layout (it already carries the
+    // format-independent vector tables of that quantization).
+    let legacy_ddl: Vec<String> = kb_local::index_format::render_legacy_format1_ddl(
+        kb_local::index_format::IndexQuantization::parse(quantization).expect("quantization"),
+        dims,
+    )
+    .expect("legacy DDL");
+    // Copy every row of the format 2 file into a fresh format 1 file, minus
+    // the context column the legacy chunks table does not have.
+    {
+        let tmp = index_path.with_extension("sqlite.format1-test");
+        std::fs::remove_file(&tmp).ok();
+        let conn = rusqlite::Connection::open(&tmp).expect("open temp");
+        conn.pragma_update(None, "journal_mode", "DELETE")
+            .expect("journal");
+        for sql in &legacy_ddl {
+            conn.execute_batch(sql).expect("legacy DDL");
+        }
+        let source = rusqlite::Connection::open_with_flags(
+            &index_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open active index");
+        #[allow(clippy::type_complexity)]
+        let doc_rows: Vec<(String, String, String, Option<String>, String, i64, String, String, String)> = source
+            .prepare("SELECT path,blob_sha,content_hash,document_id,state,original_window_count,source_json,metadata_json,rows_json FROM documents ORDER BY path")
+            .expect("documents")
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            })
+            .expect("documents")
+            .collect::<Result<_, _>>()
+            .expect("documents");
+        for row in doc_rows {
+            conn.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)", row)
+                .expect("document");
+        }
+        #[allow(clippy::type_complexity)]
+        let chunk_rows: Vec<(i64, String, i64, i64, i64, i64, i64, String, String)> = source
+            .prepare("SELECT id,path,chunk_index,start_token,end_token,start_byte,end_byte,text,snippet FROM chunks ORDER BY id")
+            .expect("chunks")
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            })
+            .expect("chunks")
+            .collect::<Result<_, _>>()
+            .expect("chunks");
+        for (id, path, chunk_index, start_token, end_token, start_byte, end_byte, text, snippet) in
+            chunk_rows
+        {
+            conn.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    id,
+                    path,
+                    chunk_index,
+                    start_token,
+                    end_token,
+                    start_byte,
+                    end_byte,
+                    text,
+                    snippet
+                ],
+            )
+            .expect("chunk");
+            conn.execute(
+                "INSERT INTO chunk_fts(rowid, text) VALUES(?,?)",
+                rusqlite::params![id, text],
+            )
+            .expect("fts");
+            let hash: Vec<u8> = source
+                .query_row("SELECT h FROM chunk_hash WHERE id=?1", [id], |r| r.get(0))
+                .expect("hash");
+            conn.execute(
+                "INSERT INTO chunk_hash(id, h) VALUES(?,?)",
+                rusqlite::params![id, hash],
+            )
+            .expect("hash");
+        }
+        // Distinct non-default sentinel scale and vector bytes so the test proves
+        // the format-2 upgrade copies the v1 vectors byte-for-byte without re-embedding.
+        let sentinel_scale: f64 = 0.421337;
+        let sentinel_int8: Vec<u8> = (0..dims)
+            .map(|i| {
+                if i % 2 == 0 {
+                    42i8 as u8
+                } else {
+                    (-99i8) as u8
+                }
+            })
+            .collect();
+        let sentinel_bits: Vec<u8> = vec![0x5au8; kb_local::index_format::bit_dimensions(dims) / 8];
+        let chunk_ids: Vec<i64> = source
+            .prepare("SELECT id FROM chunks ORDER BY id")
+            .expect("chunk ids")
+            .query_map([], |r| r.get(0))
+            .expect("chunk ids")
+            .collect::<Result<_, _>>()
+            .expect("chunk ids");
+        assert!(
+            !chunk_ids.is_empty(),
+            "fixture must have at least one chunk"
+        );
+        if quantization == "binary_int8_rescore" {
+            for &id in &chunk_ids {
+                conn.execute(
+                    "INSERT INTO chunk_bits(id,b) VALUES(?,?)",
+                    rusqlite::params![id, &sentinel_bits],
+                )
+                .expect("bits");
+                conn.execute(
+                    "INSERT INTO chunk_int8(id,e) VALUES(?,?)",
+                    rusqlite::params![id, &sentinel_int8],
+                )
+                .expect("int8");
+            }
+        } else {
+            for &id in &chunk_ids {
+                let slice = kb_local::index_format::slice_of(id as u64).expect("slice") as i64;
+                conn.execute(
+                    "INSERT INTO chunk_vec(rowid,slice,embedding) VALUES(?,?,vec_int8(?))",
+                    rusqlite::params![id, slice, &sentinel_int8],
+                )
+                .expect("vectors");
+            }
+        }
+        // Preserve the original valid host_snapshot so generation verification
+        // accepts the legacy v1 file cleanly instead of rejecting it as INDEX_FILE_LOST.
+        let host_snapshot: String = source
+            .query_row("SELECT host_snapshot FROM meta LIMIT 1", [], |r| r.get(0))
+            .expect("host_snapshot");
+        conn.execute(
+            "INSERT INTO meta(format,generation_id,kb_id,commit_sha,fingerprint,dimensions,quantization,int8_scale,document_count,chunk_count,vec_version,host_snapshot) VALUES(1,?,?,?,?,?,?,?,?,?,?,?)",
+            rusqlite::params![
+                meta["generationId"].as_str().expect("gen"),
+                meta["kbId"].as_str().expect("kb"),
+                meta["commitSha"].as_str().expect("commit"),
+                meta["fingerprint"].as_str().expect("fp"),
+                dims as i64,
+                quantization,
+                sentinel_scale,
+                meta["documentCount"].as_i64().expect("docs"),
+                meta["chunkCount"].as_i64().expect("chunks"),
+                kb_local::index_format::vec_version().expect("vec version"),
+                host_snapshot
+            ],
+        )
+        .expect("legacy meta");
+        drop(source);
+        conn.close().expect("close temp");
+        std::fs::remove_file(&index_path).expect("replace active file");
+        std::fs::rename(&tmp, &index_path).expect("install legacy file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&index_path, std::fs::Permissions::from_mode(0o444))
+                .expect("readonly legacy file");
+        }
+    }
+
+    // Read back the exact sentinel vectors installed in the format 1 file.
+    type StoredRow = (i64, Vec<u8>, Option<Vec<u8>>);
+    let read_vectors = |path: &std::path::Path| -> (f64, Vec<StoredRow>) {
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("open index file");
+        let scale: f64 = conn
+            .query_row("SELECT int8_scale FROM meta LIMIT 1", [], |r| r.get(0))
+            .expect("int8_scale");
+        let rows = if quantization == "binary_int8_rescore" {
+            let mut stmt = conn
+                .prepare("SELECT i.id, i.e, b.b FROM chunk_int8 i JOIN chunk_bits b ON b.id=i.id ORDER BY i.id")
+                .expect("binary vectors");
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    Some(r.get::<_, Vec<u8>>(2)?),
+                ))
+            })
+            .expect("binary vectors")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("binary vectors")
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT rowid, embedding FROM chunk_vec ORDER BY rowid")
+                .expect("int8 vectors");
+            stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, None))
+            })
+            .expect("int8 vectors")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("int8 vectors")
+        };
+        (scale, rows)
+    };
+    let (v1_scale, v1_vectors) = read_vectors(&index_path);
+    assert_eq!(v1_scale.to_bits(), 0.421337f64.to_bits());
+
+    // BEFORE rebuild: the legacy format 1 generation must open cleanly and serve
+    // searches without triggering damage repair (NOT INDEX_FILE_LOST).
+    let pre_search = f
+        .store
+        .search_generation(
+            &f.store.owner(),
+            input(&f, json!({"query": "hello", "limit": 10})),
+            &SearchControl::default(),
+            async |_, _| Ok(vec![1., 1.]),
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("v1 file must remain readable before upgrade");
+    assert_eq!(
+        pre_search.generation_id, active_id,
+        "pre-upgrade search must read directly from the active v1 generation"
+    );
+    assert!(
+        pre_search
+            .results
+            .iter()
+            .any(|h| h.path.as_str() == "guide.md"),
+        "v1 generation must return guide.md before upgrade"
+    );
+    let (v1_state, v1_error): (String, Option<String>) = f
+        .db()
+        .query_row(
+            "SELECT state, error_code FROM index_generations WHERE id=?1",
+            [active_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("v1 generation row");
+    assert_eq!((v1_state.as_str(), v1_error.as_deref()), ("COMPLETE", None));
+
+    let before_epoch = f.store.kb(&f.kb).unwrap().unwrap().desired_epoch;
+    // A fresh open runs startup reconciliation + the format-upgrade sweep once.
+    // The valid v1 file must NOT be marked INDEX_FILE_LOST; instead, the sweep
+    // schedules one format-2 upgrade generation while keeping v1 active.
+    let second = kb_local::Store::open(f.store.root()).expect("second open");
+    let guard = second.lock_write(&[]).expect("write lock");
+    drop(guard);
+
+    let (post_sweep_state, post_sweep_error): (String, Option<String>) = f
+        .db()
+        .query_row(
+            "SELECT state, error_code FROM index_generations WHERE id=?1",
+            [active_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("v1 generation row after sweep");
+    assert_eq!(
+        (post_sweep_state.as_str(), post_sweep_error.as_deref()),
+        ("COMPLETE", None),
+        "valid v1 generation must stay COMPLETE after sweep (not failed as INDEX_FILE_LOST)"
+    );
+    let kb_after_sweep = second.kb(&f.kb).unwrap().unwrap();
+    assert_eq!(
+        kb_after_sweep.active_generation_id,
+        Some(active_id.clone()),
+        "v1 generation must remain active while the format-2 upgrade is pending"
+    );
+    let after_epoch = kb_after_sweep.desired_epoch;
+    assert_eq!(
+        after_epoch,
+        before_epoch + 1,
+        "the format-upgrade sweep must schedule exactly one rebuild for a format 1 file"
+    );
+    let upgraded_id_raw: String = f
+        .db()
+        .query_row(
+            "SELECT desired_generation_id FROM kbs WHERE id=?1",
+            [f.kb.as_str()],
+            |r| r.get(0),
+        )
+        .expect("scheduled format-2 generation id");
+    let upgraded_id = KbId::parse(&upgraded_id_raw).expect("valid upgraded generation id");
+    assert_ne!(upgraded_id, active_id);
+
+    // A second lock over the same (still format 1) file must not schedule
+    // another rebuild: the pending desired generation now owns the upgrade.
+    let guard2 = second.lock_write(&[]).expect("second write lock");
+    drop(guard2);
+    assert_eq!(
+        second.kb(&f.kb).unwrap().unwrap().desired_epoch,
+        after_epoch,
+        "the format-upgrade sweep must not schedule twice"
+    );
+
+    // Build and activate the scheduled format-2 upgrade generation with a
+    // call-counting, panicking embedder: 100% of stored v1 vectors must be reused.
+    let embed_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = embed_calls.clone();
+    let attempt = second
+        .claim_generation(&upgraded_id, Duration::from_secs(120))
+        .expect("claim format-2 upgrade generation");
+    let built = second
+        .build_generation(
+            attempt,
+            async move |_, _| -> Result<Vec<Vec<f64>>, StoreError> {
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                panic!("format-2 upgrade must reuse stored v1 vectors without calling embedder")
+            },
+            &mut |_| Ok(()),
+        )
+        .await
+        .expect("build format-2 upgrade");
+    assert!(
+        second.activate_built(built).expect("activate format-2"),
+        "upgraded generation must activate"
+    );
+    assert_eq!(
+        embed_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "format-2 upgrade must make zero embedding calls"
+    );
+    assert_eq!(
+        second.kb(&f.kb).unwrap().unwrap().active_generation_id,
+        Some(upgraded_id.clone())
+    );
+
+    // Verify the upgraded file is format 2, retains the exact sentinel scale
+    // and vector bytes byte-for-byte, populates chunks.context, and does not
+    // trigger another upgrade on a subsequent open.
+    let upgraded_path = second.paths().index_file(&f.kb, &upgraded_id);
+    let upgraded_format: i64 = rusqlite::Connection::open_with_flags(
+        &upgraded_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open upgraded file")
+    .query_row("SELECT format FROM meta LIMIT 1", [], |r| r.get(0))
+    .expect("upgraded format");
+    assert_eq!(
+        upgraded_format,
+        kb_local::index_format::format_version().expect("format")
+    );
+    let (v2_scale, v2_vectors) = read_vectors(&upgraded_path);
+    assert_eq!(
+        v2_scale.to_bits(),
+        v1_scale.to_bits(),
+        "upgraded generation must inherit exact v1 int8_scale"
+    );
+    assert_eq!(
+        v2_vectors, v1_vectors,
+        "upgraded generation must retain exact v1 stored vector bytes byte-for-byte"
+    );
+    let contexts: Vec<String> = rusqlite::Connection::open_with_flags(
+        &upgraded_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open upgraded file")
+    .prepare("SELECT context FROM chunks ORDER BY id")
+    .expect("contexts")
+    .query_map([], |r| r.get(0))
+    .expect("contexts")
+    .collect::<Result<_, _>>()
+    .expect("contexts");
+    assert!(
+        contexts
+            .iter()
+            .any(|c| c.contains("Guide") && c.contains("guide")),
+        "upgraded format 2 file must populate chunks.context: {contexts:?}"
+    );
+
+    let third = kb_local::Store::open(f.store.root()).expect("third open");
+    assert_eq!(
+        third.kb(&f.kb).unwrap().unwrap().desired_epoch,
+        after_epoch,
+        "a current format 2 file must not schedule another upgrade rebuild"
+    );
+}
+
+/// Titleless camelCase+digit paths like `notes/retryCheckoutPayment2.md` with
+/// unrelated prose must be found by lexical search for both the original
+/// identifier (`retryCheckoutPayment2`) and split words (`checkout payment`),
+/// with and without a matching `kind` filter (TS twin in `reader.test.ts`).
+#[tokio::test]
+async fn lexical_search_finds_titleless_camelcase_digit_path_with_and_without_kind_filter() {
+    let f = Fixture::new(2);
+    publish(
+        &f,
+        vec![
+            ("index.md", Some(String::new())),
+            (
+                "notes/retryCheckoutPayment2.md",
+                Some(
+                    "Completely unrelated prose about garden tools and seasonal maintenance.\n"
+                        .to_string(),
+                ),
+            ),
+            (
+                "src/other.md",
+                Some(
+                    "---\nkind: code\ntitle: Other\n---\nUnrelated helper implementation for another subsystem.\n"
+                        .to_string(),
+                ),
+            ),
+        ],
+        "path-camelcase-digit-001",
+    );
+    ready(&f).await;
+
+    let lexical = async |query: &str, kind: Option<&str>| {
+        let mut extra = json!({"query": query, "limit": 10});
+        if let Some(kind) = kind {
+            extra["kind"] = json!(kind);
+        }
+        f.store
+            .search_generation(
+                &f.store.owner(),
+                input(&f, extra),
+                &SearchControl::default(),
+                async |_, _| Err(kb_local::StoreError::EmbeddingFailed),
+                &mut |_| Ok(()),
+            )
+            .await
+            .expect("lexical search")
+    };
+
+    assert_eq!(
+        paths(&lexical("retryCheckoutPayment2", None).await),
+        vec!["notes/retryCheckoutPayment2.md"]
+    );
+    assert_eq!(
+        paths(&lexical("retryCheckoutPayment2", Some("guide")).await),
+        vec!["notes/retryCheckoutPayment2.md"]
+    );
+    assert!(
+        paths(&lexical("retryCheckoutPayment2", Some("code")).await).is_empty(),
+        "non-matching kind filter must exclude the guide note"
+    );
+    assert_eq!(
+        paths(&lexical("checkout payment", None).await),
+        vec!["notes/retryCheckoutPayment2.md"]
+    );
+    assert_eq!(
+        paths(&lexical("checkout payment", Some("guide")).await),
+        vec!["notes/retryCheckoutPayment2.md"]
+    );
+}

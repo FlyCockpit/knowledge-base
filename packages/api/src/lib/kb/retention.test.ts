@@ -198,4 +198,94 @@ describe("server-side kind metadata backfill sweep", () => {
     expect(second).toBe(0);
     expect(scheduleBuildMock).not.toHaveBeenCalled();
   });
+
+  it("schedules one format-upgrade rebuild per stale KB, sharing the tick cap and desiredEpoch-once semantics", async () => {
+    const kb1 = "d".repeat(24);
+    const kb2 = "e".repeat(24);
+    const gen1 = "j".repeat(24);
+    const gen2 = "k".repeat(24);
+    // kb1's file is format 1 (or unreadable to the kind inspector only); kb2 is current format.
+    const stale = new Set([`/idx/${kb1}/${gen1}.sqlite`]);
+    const candidates = [
+      { id: kb1, generationId: gen1 },
+      { id: kb2, generationId: gen2 },
+    ];
+    let lockedRecheck = true;
+    checkoutMock.mockImplementation(async () => ({
+      query: async () => ({ rows: candidates, rowCount: candidates.length }),
+      transaction: async <T>(fn: (q: unknown) => Promise<T>) =>
+        fn(async () => ({
+          rows: lockedRecheck ? [{ id: kb1 }] : [],
+          rowCount: lockedRecheck ? 1 : 0,
+        })),
+      close: async () => {},
+    }));
+    scheduleBuildMock.mockResolvedValue({ generationId: "next", jobId: "j1", state: "PENDING" });
+
+    // Only the format inspector flags kb1; the kind inspector sees nothing to backfill.
+    const count = await scheduleKindBackfillRebuilds({
+      connectionString: "postgres://unused",
+      indexDir: "/idx",
+      inspectFormatUpgrade: (p) => stale.has(p),
+      inspectKindBackfill: () => false,
+    });
+    expect(count).toBe(1);
+    expect(scheduleBuildMock).toHaveBeenCalledTimes(1);
+    expect(scheduleBuildMock).toHaveBeenCalledWith(expect.any(Function), kb1);
+
+    // Once scheduled (desiredEpoch advanced), the next tick schedules nothing again.
+    scheduleBuildMock.mockClear();
+    lockedRecheck = false;
+    const second = await scheduleKindBackfillRebuilds({
+      connectionString: "postgres://unused",
+      indexDir: "/idx",
+      inspectFormatUpgrade: (p) => stale.has(p),
+      inspectKindBackfill: () => false,
+    });
+    expect(second).toBe(0);
+    expect(scheduleBuildMock).not.toHaveBeenCalled();
+  });
+
+  it("shares the per-tick cap across both inspectors and runs without either seam", async () => {
+    const kb1 = "f".repeat(24);
+    const gen1 = "l".repeat(24);
+    const kb2 = "g".repeat(24);
+    const gen2 = "m".repeat(24);
+    const kb3 = "h".repeat(24);
+    const gen3 = "n".repeat(24);
+    const kindStale = new Set([`/idx/${kb1}/${gen1}.sqlite`, `/idx/${kb3}/${gen3}.sqlite`]);
+    const formatStale = new Set([`/idx/${kb2}/${gen2}.sqlite`]);
+    const candidates = [
+      { id: kb1, generationId: gen1 },
+      { id: kb2, generationId: gen2 },
+      { id: kb3, generationId: gen3 },
+    ];
+    checkoutMock.mockImplementation(async () => ({
+      query: async () => ({ rows: candidates, rowCount: candidates.length }),
+      transaction: async <T>(fn: (q: unknown) => Promise<T>) =>
+        fn(async () => ({ rows: [{ id: candidates[0]!.id }], rowCount: 1 })),
+      close: async () => {},
+    }));
+    scheduleBuildMock.mockResolvedValue({ generationId: "next", jobId: "j1", state: "PENDING" });
+    // Cap of 1 across both seams: the first stale KB wins, the rest wait for the next tick.
+    const capped = await scheduleKindBackfillRebuilds({
+      connectionString: "postgres://unused",
+      indexDir: "/idx",
+      kindBackfillLimit: 1,
+      inspectFormatUpgrade: (p) => formatStale.has(p),
+      inspectKindBackfill: (p) => kindStale.has(p),
+    });
+    expect(capped).toBe(1);
+    expect(scheduleBuildMock).toHaveBeenCalledTimes(1);
+    expect(scheduleBuildMock).toHaveBeenCalledWith(expect.any(Function), kb1);
+
+    // No inspector injected ⇒ the sweep does nothing (worker never loaded SQLite).
+    expect(
+      await scheduleKindBackfillRebuilds({
+        connectionString: "postgres://unused",
+        indexDir: "/idx",
+      }),
+    ).toBe(0);
+    expect(scheduleBuildMock).toHaveBeenCalledTimes(1);
+  });
 });

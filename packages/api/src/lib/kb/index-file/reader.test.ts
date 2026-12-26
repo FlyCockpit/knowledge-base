@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ftsQuery,
   generationFilePath,
+  INDEX_FORMAT,
   type IndexedRow,
   int8Bytes,
   quantizeInt8,
@@ -26,6 +27,7 @@ import {
   ftsArm,
   IndexReadError,
   IndexTaskStopped,
+  indexFileNeedsFormatUpgrade,
   NO_STOP,
   openIndexReadOnly,
   prepareEligible,
@@ -37,7 +39,15 @@ import {
 } from "./reader";
 import { createReaderThreadState } from "./reader-thread";
 import * as sqlite from "./sqlite";
-import { buildTestIndex, TEST_KB_ID, testVector } from "./testing";
+import {
+  buildLegacyFormat1Index,
+  buildTestIndex,
+  TEST_COMMIT,
+  TEST_FINGERPRINT,
+  TEST_GENERATION_ID,
+  TEST_KB_ID,
+  testVector,
+} from "./testing";
 
 vi.mock("./sqlite", async (importOriginal) => {
   const original = await importOriginal<typeof import("./sqlite")>();
@@ -187,7 +197,7 @@ describe("openIndexReadOnly", () => {
     );
   });
 
-  it.each([0, 2, 3])("refuses unsupported format %s", async (format) => {
+  it.each([0, 3])("refuses unsupported format %s", async (format) => {
     const { indexDir, path, expected } = await smallIndex();
     chmodSync(path, 0o644);
     const db = new (sqlite.loadSqlite())(path);
@@ -201,6 +211,70 @@ describe("openIndexReadOnly", () => {
     expect(() => openIndexReadOnly(indexDir, expected)).toThrow(
       expect.objectContaining({ code: "INDEX_UNAVAILABLE", fileMissing: false }),
     );
+  });
+
+  it("opens a real legacy format 1 file and answers its arm with the unweighted bm25", async () => {
+    // A file built from the exact `legacyFormat1` DDL (no `chunks.context` column, one-column
+    // FTS5): still readable, still serving with format 1 weights — never as a format 2 file.
+    const indexDir = tempDir();
+    buildLegacyFormat1Index({
+      indexDir,
+      quantization: "binary_int8_rescore",
+      dimensions: 8,
+      vectorFor: testVector,
+      documents: [
+        {
+          path: "a/one.md",
+          state: "INDEXED",
+          chunks: [
+            { text: "alpha bravo", span: { startByte: 0, endByte: 11 } },
+            { text: "charlie delta", span: { startByte: 11, endByte: 24 } },
+          ],
+          metadata: { type: null, title: "One", tags: [], timestamp: "2026-01-01T00:00:00Z" },
+          source: { commitSha: TEST_COMMIT, documentCitations: [], assetRefs: [] },
+        },
+      ],
+    });
+    const expected = {
+      generationId: TEST_GENERATION_ID,
+      kbId: TEST_KB_ID,
+      commitSha: TEST_COMMIT,
+      fingerprint: TEST_FINGERPRINT,
+      dimensions: 8,
+      chunkCount: 2,
+      documentCount: 1,
+    };
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      expect(handle.meta.format).toBe(1);
+      // The stored layout really has no context column: the weighted branch would refuse it.
+      expect(
+        handle.db
+          .prepare("SELECT 1 FROM pragma_table_xinfo('chunk_fts') WHERE name='context'")
+          .get(),
+      ).toBeUndefined();
+      const hits = ftsArm(handle.db, handle.meta, "bravo", UNFILTERED, NO_STOP);
+      expect(hits.map((hit) => hit.path)).toEqual(["a/one.md"]);
+      const result = readHybridTask(handle, hybrid("alpha", testVector(1, 8)), NO_STOP);
+      expect(result.fts.length).toBeGreaterThan(0);
+      expect(result.vector.length).toBeGreaterThan(0);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("branches the bm25 arm by the stored format: 2 weights the context column, 1 does not", async () => {
+    // A real format 2 file: the arm runs the weighted two-column bm25 (corpus twin in
+    // format.test.ts). The weighted arm also refuses a file whose layout lacks the column.
+    const { indexDir, expected } = await smallIndex();
+    const handle = openIndexReadOnly(indexDir, expected);
+    try {
+      expect(handle.meta.format).toBe(INDEX_FORMAT);
+      const hits = ftsArm(handle.db, handle.meta, "bravo", UNFILTERED, NO_STOP);
+      expect(hits.length).toBeGreaterThan(0);
+    } finally {
+      closeIndexHandle(handle);
+    }
   });
 
   it("refuses a meta that differs from the generation row", async () => {
@@ -344,6 +418,57 @@ describe("openIndexReadOnly", () => {
     const handle = openIndexReadOnly(indexDir, expected);
     expect(readHybridTask(handle, hybrid("alpha", null), NO_STOP).fts.length).toBeGreaterThan(0);
     closeIndexHandle(handle);
+  });
+});
+
+describe("indexFileNeedsFormatUpgrade", () => {
+  const legacyDocuments = [
+    {
+      path: "a/one.md",
+      state: "INDEXED" as const,
+      chunks: [{ text: "alpha bravo", span: { startByte: 0, endByte: 11 } }],
+      metadata: { type: null, title: "One", tags: [], timestamp: "2026-01-01T00:00:00Z" },
+      source: { commitSha: TEST_COMMIT, documentCitations: [], assetRefs: [] },
+    },
+  ];
+
+  it("is true for a legacy format 1 file and false for a current one and a missing one", async () => {
+    const legacyDir = tempDir();
+    buildLegacyFormat1Index({
+      indexDir: legacyDir,
+      quantization: "binary_int8_rescore",
+      dimensions: 8,
+      vectorFor: testVector,
+      documents: legacyDocuments,
+    });
+    expect(
+      indexFileNeedsFormatUpgrade(generationFilePath(legacyDir, TEST_KB_ID, TEST_GENERATION_ID)),
+    ).toBe(true);
+
+    const { indexDir, path } = await smallIndex();
+    expect(indexFileNeedsFormatUpgrade(path)).toBe(false);
+
+    // Missing/unreadable files are handled by the missing-file recovery, never a rebuild.
+    expect(indexFileNeedsFormatUpgrade(join(tempDir(), "absent.sqlite"))).toBe(false);
+    expect(indexFileNeedsFormatUpgrade(indexDir)).toBe(false);
+  });
+
+  it("refuses formats above the current one and reports unreadable files as false", async () => {
+    const { indexDir, path, expected } = await smallIndex();
+    chmodSync(path, 0o644);
+    const db = new (sqlite.loadSqlite())(path);
+    try {
+      db.exec("ALTER TABLE meta RENAME TO original_meta");
+      db.exec("CREATE TABLE meta AS SELECT * FROM original_meta");
+      db.prepare("UPDATE meta SET format = ?").run(INDEX_FORMAT + 1);
+    } finally {
+      db.close();
+    }
+    // Not a downgrade: the reader itself refuses such a file outright (unsupported format).
+    expect(indexFileNeedsFormatUpgrade(path)).toBe(false);
+    expect(() => openIndexReadOnly(indexDir, expected)).toThrow(
+      expect.objectContaining({ code: "INDEX_UNAVAILABLE", fileMissing: false }),
+    );
   });
 });
 
@@ -677,6 +802,87 @@ describe("guide-reserved arm and page metadata projection", () => {
           "guides/checkout.md",
         ),
       ).toBe(false);
+    } finally {
+      closeIndexHandle(handle);
+    }
+  });
+
+  it("finds a titleless camelCase+digit path by both original identifier and split words, with and without a kind filter", async () => {
+    const indexDir = tempDir();
+    const built = await buildTestIndex({
+      indexDir,
+      lexical: true,
+      documents: [
+        {
+          path: "notes/retryCheckoutPayment2.md",
+          chunks: ["Completely unrelated prose about garden tools and seasonal maintenance."],
+          metadata: {
+            type: null,
+            title: null,
+            titleFolded: null,
+            kind: "guide",
+            displayTitle: null,
+            headings: [],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+        {
+          path: "src/other.ts.md",
+          chunks: ["Unrelated helper implementation for another subsystem."],
+          metadata: {
+            type: null,
+            title: "Other",
+            titleFolded: "other",
+            kind: "code",
+            displayTitle: "Other",
+            headings: [],
+            tags: [],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+    });
+    const handle = openIndexReadOnly(indexDir, built.expected);
+    try {
+      const exactUnfiltered = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null),
+        NO_STOP,
+      );
+      expect(exactUnfiltered.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const exactMatchingKind = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null, { kindFilter: "guide" }),
+        NO_STOP,
+      );
+      expect(exactMatchingKind.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const exactWrongKind = readHybridTask(
+        handle,
+        hybrid("retryCheckoutPayment2", null, { kindFilter: "code" }),
+        NO_STOP,
+      );
+      expect(exactWrongKind.fts).toEqual([]);
+
+      const splitUnfiltered = readHybridTask(handle, hybrid("checkout payment", null), NO_STOP);
+      expect(splitUnfiltered.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
+
+      const splitMatchingKind = readHybridTask(
+        handle,
+        hybrid("checkout payment", null, { kindFilter: "guide" }),
+        NO_STOP,
+      );
+      expect(splitMatchingKind.fts.map((hit) => hit.path)).toEqual([
+        "notes/retryCheckoutPayment2.md",
+      ]);
     } finally {
       closeIndexHandle(handle);
     }

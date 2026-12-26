@@ -661,7 +661,7 @@ impl Store {
             )?;
             documents += 1;
             let mut insert =
-                tx.prepare_cached("INSERT INTO chunks VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
+                tx.prepare_cached("INSERT INTO chunks VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
             let mut insert_hash = tx.prepare_cached("INSERT INTO chunk_hash VALUES(?1,?2)")?;
             let mut previous = None;
             for chunk in &source.chunked.chunks {
@@ -675,6 +675,15 @@ impl Store {
                 }
                 previous = Some(chunk.chunk_index);
                 chunks += 1;
+                // Format 2 structural context of this chunk: title + path tokens + section
+                // breadcrumb, all already redacted. Never part of `chunk_hash`.
+                let document_meta: serde_json::Value =
+                    serde_json::from_str(&metadata).unwrap_or(serde_json::Value::Null);
+                let context = chunk_context_text(
+                    doc.path.as_str(),
+                    &document_meta,
+                    &crate::citation::section_of(&document_meta, chunk.span.start_byte),
+                );
                 insert.execute(rusqlite::params![
                     chunks as i64,
                     doc.path.as_str(),
@@ -684,7 +693,8 @@ impl Store {
                     chunk.span.start_byte as i64,
                     chunk.span.end_byte as i64,
                     chunk.text,
-                    chunk.snippet
+                    chunk.snippet,
+                    context
                 ])?;
                 insert_hash.execute(rusqlite::params![
                     chunks as i64,
@@ -1271,6 +1281,87 @@ impl FileFault {
     }
 }
 
+/// Path tokens of the stored context (TS twin `splitPathTokens` in
+/// `index-file/format.ts`): every non-alphanumeric run splits, then
+/// camelCase and letter/digit boundaries split. When a run splits into
+/// multiple pieces, the original unsplit run is emitted first alongside its
+/// split sub-tokens so identifier queries like `retryCheckoutPayment2` match
+/// directly while split queries like `checkout payment` also match; plain
+/// single-piece words are emitted once.
+fn path_tokens(path: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for run in path.split(|c: char| !c.is_alphanumeric()) {
+        if run.is_empty() {
+            continue;
+        }
+        // A lowercase letter or digit directly followed by an uppercase letter,
+        // or a letter/digit boundary: the same split the TS twin does. A split
+        // happens *before* `next`, so the new token starts at the next char's
+        // byte index and the current char stays in the token before it.
+        let mut pieces = Vec::new();
+        let mut start = 0usize;
+        let chars: Vec<(usize, char)> = run.char_indices().collect();
+        for window in chars.windows(2) {
+            let (_, current) = window[0];
+            let (next_at, next) = window[1];
+            let boundary = (next.is_uppercase()
+                && (current.is_lowercase() || current.is_numeric()))
+                || (current.is_alphabetic() && next.is_numeric())
+                || (current.is_numeric() && next.is_alphabetic());
+            if boundary {
+                if start < next_at {
+                    pieces.push(&run[start..next_at]);
+                }
+                start = next_at;
+            }
+        }
+        if start < run.len() {
+            pieces.push(&run[start..]);
+        }
+        if pieces.len() > 1 {
+            out.push(run);
+        }
+        out.extend(pieces);
+    }
+    out
+}
+
+/// The stored `chunks.context` of one chunk (format 2; TS twin
+/// `chunkContextText` in `index-file/format.ts`): the document's display title
+/// (or plain title), its split path tokens and the chunk's section breadcrumb
+/// (`citation::section_of`, at most 3 levels), joined with single spaces. Empty
+/// when nothing contributes. Every input is already redacted (the metadata
+/// comes from `metadata_json`); never hashed into `chunk_hash`, so a rebuild
+/// reuses 100% of the stored vectors.
+pub(crate) fn chunk_context_text(
+    path: &str,
+    metadata: &serde_json::Value,
+    breadcrumb: &[String],
+) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let title = metadata
+        .get("displayTitle")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            metadata
+                .get("title")
+                .and_then(|t| t.as_str())
+                .filter(|t| !t.trim().is_empty())
+        });
+    if let Some(title) = title {
+        parts.push(title.trim());
+    }
+    parts.extend(path_tokens(path));
+    for heading in breadcrumb {
+        let trimmed = heading.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed);
+        }
+    }
+    parts.join(" ")
+}
+
 /// Redacted metadata projection (TS twin `metadataJson` in `index-build.ts`):
 /// `{type,title,titleFolded,kind,displayTitle,headings,tags,timestamp}`. A
 /// credential pattern anywhere in the JSON (headings included) refuses the
@@ -1490,7 +1581,32 @@ fn fit_context(
 #[cfg(test)]
 mod context_tests {
     use super::fit_context;
+    use super::path_tokens;
     use crate::chunk::chunk_body;
+
+    /// The byte-for-byte cases of the TS twin (`splitPathTokens` expectations in
+    /// `index-file/format.test.ts` and `fixtures/fts-query.json`): production
+    /// `path_tokens` must produce the identical context tokens so TS and Rust
+    /// store (and rank) the same bytes, including non-ASCII Unicode boundaries.
+    #[test]
+    fn path_tokens_match_the_ts_splitter_exactly() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../packages/api/src/lib/kb/fixtures/fts-query.json"
+        ))
+        .expect("shared corpus");
+        let cases = corpus["pathTokens"].as_array().expect("pathTokens cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let path = case["path"].as_str().expect("path");
+            let expected = case["tokens"]
+                .as_array()
+                .expect("tokens")
+                .iter()
+                .map(|t| t.as_str().expect("token"))
+                .collect::<Vec<_>>();
+            assert_eq!(path_tokens(path), expected, "{path}");
+        }
+    }
     #[test]
     fn fitting_scale_output_witness() {
         for (words, expected) in [

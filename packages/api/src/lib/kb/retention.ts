@@ -57,7 +57,7 @@ export const RETENTION_PAGE_SIZE = 100;
 export const INDEX_TEMP_GRACE_MS = 5 * MINUTE;
 /** Directory entries the index reconciler examines per pass. */
 export const INDEX_RECONCILE_ENTRIES = 1000;
-/** Maximum KBs scheduled for kind-metadata backfill per hourly sweep tick. */
+/** Maximum KBs scheduled for kind-metadata backfill or format upgrade per hourly sweep tick. */
 export const KIND_BACKFILL_MAX_PER_TICK = 50;
 
 export type RetentionSweepOptions = {
@@ -88,6 +88,12 @@ export type RetentionOptions = RetentionSweepOptions & {
    * from `./index-file/reader` so main server entries importing `retention.ts` never load SQLite.
    */
   inspectKindBackfill?: (filePath: string) => boolean;
+  /**
+   * Read-only inspector for active index files stored in an older format than the writer's
+   * (`meta.format < INDEX_FORMAT`); such a KB gets exactly one vector-reusing rebuild. Injected
+   * by the worker from `./index-file/reader`, like `inspectKindBackfill`.
+   */
+  inspectFormatUpgrade?: (filePath: string) => boolean;
 };
 
 /**
@@ -637,15 +643,19 @@ export function deleteExpiredAuditEvents(options: RetentionSweepOptions): Promis
 /**
  * Bounded, idempotent server-side metadata backfill sweep (CLI twin `schedule_kind_rebuilds`):
  * walks ACTIVE KBs whose active COMPLETE generation is already at `desiredEpoch`, inspects the
- * active SQLite file read-only for missing `kind` metadata (via `options.inspectKindBackfill`,
- * supplied by the worker from `./index-file/reader`), and schedules one vector-reusing index build
- * (`scheduleIndexBuild`) per matching KB up to `kindBackfillLimit` per tick. Once scheduled,
- * `desiredEpoch` advances so subsequent ticks never double-schedule the same KB.
+ * active SQLite file read-only — via `options.inspectKindBackfill` (missing `kind` metadata) or
+ * `options.inspectFormatUpgrade` (stored format older than the writer's; such a file keeps
+ * serving with its own format's weights until the rebuild lands, never as a newer format) —
+ * both supplied by the worker from `./index-file/reader`, and schedules one vector-reusing index
+ * build (`scheduleIndexBuild`) per matching KB up to `kindBackfillLimit` per tick. Once
+ * scheduled, `desiredEpoch` advances so subsequent ticks never double-schedule the same KB.
  */
 export async function scheduleKindBackfillRebuilds(options: RetentionOptions): Promise<number> {
   const maxPerTick = options.kindBackfillLimit ?? KIND_BACKFILL_MAX_PER_TICK;
-  const inspect = options.inspectKindBackfill;
-  if (maxPerTick <= 0 || !inspect) return 0;
+  const inspectors = [options.inspectKindBackfill, options.inspectFormatUpgrade].filter(
+    (inspect): inspect is (filePath: string) => boolean => typeof inspect === "function",
+  );
+  if (maxPerTick <= 0 || inspectors.length === 0) return 0;
   const pageSize = options.pageSize ?? RETENTION_PAGE_SIZE;
   let afterId = "";
   let scheduled = 0;
@@ -679,7 +689,7 @@ export async function scheduleKindBackfillRebuilds(options: RetentionOptions): P
         } catch {
           continue;
         }
-        if (!inspect(filePath)) continue;
+        if (!inspectors.some((inspect) => inspect(filePath))) continue;
         try {
           const didSchedule = await lease.transaction(async (query) => {
             const locked = (

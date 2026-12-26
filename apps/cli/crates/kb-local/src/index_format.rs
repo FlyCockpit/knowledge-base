@@ -1,4 +1,4 @@
-//! Shared SQLite index file format v1 and the one TS/Rust quantization spec
+//! Shared SQLite index file format and the one TS/Rust quantization spec
 //! (`packages/api/src/lib/kb/fixtures/index-format.json`,
 //! `index-quantization-cases.json`; TS twin `lib/kb/index-file/format.ts`).
 //! DDL is rendered only from validated integers; quantization is pure.
@@ -36,6 +36,18 @@ struct Spec {
     /// `meta` of a lexical-only (FTS5) file: null profile columns.
     lexical_meta_statement: String,
     vector_reuse: VectorReuse,
+    /// bm25 weight of the `context` column relative to the body `text` column
+    /// (format 2 only; TS `FTS_CONTEXT_WEIGHT`).
+    fts_context_weight: f64,
+    /// The exact format 1 DDL, kept for tests only (never written by a writer).
+    #[serde(default)]
+    legacy_format1: Option<LegacyFormat1>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyFormat1 {
+    statements: Vec<String>,
+    lexical_meta_statement: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,9 +103,14 @@ pub fn readable_format(format: i64) -> Result<bool, StoreError> {
 /// query on that arm, so it is a broken contract. `meta` is read first
 /// (`read_meta`), which fixes `format`.
 pub(crate) fn has_required_tables(conn: &Connection, meta: &FileMeta) -> Result<bool, StoreError> {
-    let ddl = match (meta.quantization, meta.dimensions) {
-        (Some(q), Some(dims)) => render_ddl(q, dims)?,
-        _ => render_lexical_ddl()?,
+    // The tables a file must have follow its stored format, not the current spec: a
+    // format 1 file keeps the exact v1 layout (no `chunks.context`).
+    let ddl = match (meta.format, meta.quantization, meta.dimensions) {
+        (2, Some(q), Some(dims)) => render_ddl(q, dims)?,
+        (2, None, None) => render_lexical_ddl()?,
+        (1, Some(q), Some(dims)) => render_legacy_format1_ddl(q, dims)?,
+        (1, None, None) => render_legacy_format1_lexical_ddl()?,
+        _ => return Err(StoreError::IndexUnavailable),
     };
     for sql in &ddl {
         let Some(name) = sql
@@ -119,13 +136,24 @@ pub(crate) fn has_required_tables(conn: &Connection, meta: &FileMeta) -> Result<
 pub fn vector_reuse_min_fraction() -> Result<f64, StoreError> {
     Ok(spec()?.vector_reuse.min_reused_fraction)
 }
-/// `chunk_hash.h` (format 1): SHA-256 of the chunk's stored text, the
-/// embedder input, so equal hashes under one fingerprint embed identically.
+/// `chunk_hash.h`: SHA-256 of the chunk's stored text (the embedder input), so
+/// equal hashes under one fingerprint embed identically. The stored structural
+/// context (format 2) is never hashed, so a rebuild reuses the vectors.
 pub fn chunk_hash(text: &str) -> [u8; 32] {
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
     out
+}
+/// bm25 weight of the `context` column relative to the body `text` column
+/// (format 2 only; TS `FTS_CONTEXT_WEIGHT` — one fixture value, both stacks).
+pub fn fts_context_weight() -> Result<f64, StoreError> {
+    let weight = spec()?.fts_context_weight;
+    if weight.is_finite() && weight > 0. {
+        Ok(weight)
+    } else {
+        Err(StoreError::IndexUnavailable)
+    }
 }
 pub fn vec_version() -> Result<&'static str, StoreError> {
     Ok(&spec()?.vec_version)
@@ -182,6 +210,50 @@ pub fn render_lexical_ddl() -> Result<Vec<String>, StoreError> {
         .map(|sql| {
             if sql.starts_with("CREATE TABLE meta(") {
                 spec.lexical_meta_statement.clone()
+            } else {
+                sql.clone()
+            }
+        })
+        .collect())
+}
+/// The exact format 1 DDL of a hybrid file (tests only; TS `renderLegacyFormat1Ddl`).
+pub fn render_legacy_format1_ddl(
+    q: IndexQuantization,
+    dims: usize,
+) -> Result<Vec<String>, StoreError> {
+    check_dimensions(dims)?;
+    let legacy = spec()?
+        .legacy_format1
+        .as_ref()
+        .ok_or(StoreError::IndexUnavailable)?;
+    let vectors = spec()?
+        .vector_statements
+        .get(q.as_str())
+        .ok_or(StoreError::IndexUnavailable)?;
+    let bits = bit_dimensions(dims).to_string();
+    Ok(legacy
+        .statements
+        .iter()
+        .chain(vectors)
+        .map(|sql| {
+            sql.replace("{dims}", &dims.to_string())
+                .replace("{bitDims}", &bits)
+        })
+        .collect())
+}
+/// The exact format 1 DDL of a lexical-only file (tests only).
+pub fn render_legacy_format1_lexical_ddl() -> Result<Vec<String>, StoreError> {
+    let spec = spec()?;
+    let legacy = spec
+        .legacy_format1
+        .as_ref()
+        .ok_or(StoreError::IndexUnavailable)?;
+    Ok(legacy
+        .statements
+        .iter()
+        .map(|sql| {
+            if sql.starts_with("CREATE TABLE meta(") {
+                legacy.lexical_meta_statement.clone()
             } else {
                 sql.clone()
             }
@@ -482,6 +554,8 @@ pub struct FileMeta {
     pub document_count: u64,
     pub chunk_count: u64,
     pub host_snapshot: String,
+    /// Stored `meta.format` (`read_meta`); readers branch their bm25 arms on it.
+    pub format: i64,
 }
 /// Reads `meta`; refuses a file with != 1 row, another format or sqlite-vec
 /// version, or an int8 scale that contradicts the quantization. `lexical` is
@@ -491,8 +565,9 @@ pub(crate) fn read_meta(conn: &Connection, lexical: bool) -> Result<FileMeta, St
     let mut stmt = conn.prepare("SELECT format,generation_id,kb_id,commit_sha,fingerprint,dimensions,quantization,int8_scale,document_count,chunk_count,vec_version,host_snapshot FROM meta LIMIT 2")?;
     let rows = stmt
         .query_map([], |r| {
+            let stored_format: i64 = r.get(0)?;
             Ok((
-                r.get::<_, i64>(0)?,
+                stored_format,
                 FileMeta {
                     generation_id: r.get(1)?,
                     kb_id: r.get(2)?,
@@ -506,6 +581,7 @@ pub(crate) fn read_meta(conn: &Connection, lexical: bool) -> Result<FileMeta, St
                     document_count: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(u64::MAX),
                     chunk_count: u64::try_from(r.get::<_, i64>(9)?).unwrap_or(u64::MAX),
                     host_snapshot: r.get(11)?,
+                    format: stored_format,
                 },
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, String>(10)?,
@@ -536,10 +612,30 @@ pub(crate) fn read_meta(conn: &Connection, lexical: bool) -> Result<FileMeta, St
         || version != vec_version()?
         || meta.document_count == u64::MAX
         || meta.chunk_count == u64::MAX
+        // The stored format must match the file's actual layout: format 2 carries the
+        // `context` column (and only format 2 does), so a file whose meta claims one
+        // format while its `chunks` table has the other is broken, never servable.
+        || has_context_column(conn, format)?
     {
         return Err(StoreError::IndexUnavailable);
     }
     Ok(meta)
+}
+/// Whether `chunks` has the format 2 `context` column, and whether that agrees with the
+/// stored format. A format 1 file never has it; a format 2 file must (TS twin: the fts arm's
+/// `pragma_table_xinfo` guard). `Err` on a file without a readable `chunks` layout.
+fn has_context_column(conn: &Connection, format: i64) -> Result<bool, StoreError> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('chunks') WHERE name='context')",
+        [],
+        |r| r.get(0),
+    )?;
+    let expected = format >= 2;
+    if present == expected {
+        Ok(false)
+    } else {
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -1076,14 +1172,14 @@ pub(crate) mod tests {
         assert!(
             lexical_db
                 .execute(
-                    "INSERT INTO meta VALUES(1,'g','k','c','f',NULL,NULL,NULL,0,0,?1,'{}')",
+                    "INSERT INTO meta VALUES(2,'g','k','c','f',NULL,NULL,NULL,0,0,?1,'{}')",
                     [version],
                 )
                 .is_err()
         );
         lexical_db
             .execute(
-                "INSERT INTO meta VALUES(1,'g','k','c',NULL,NULL,NULL,NULL,2,3,?1,'{}')",
+                "INSERT INTO meta VALUES(2,'g','k','c',NULL,NULL,NULL,NULL,2,3,?1,'{}')",
                 [version],
             )
             .expect("lexical meta row");
@@ -1108,7 +1204,7 @@ pub(crate) mod tests {
         }
         hybrid_db
             .execute(
-                "INSERT INTO meta VALUES(1,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
+                "INSERT INTO meta VALUES(2,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
                 [version],
             )
             .expect("hybrid meta row");
@@ -1132,8 +1228,8 @@ pub(crate) mod tests {
         ));
     }
 
-    /// Format 1 includes `chunk_hash` (SHA-256 of the stored chunk text);
-    /// the TS twin runs the same cases.
+    /// Format 2 includes `chunk_hash` (SHA-256 of the stored chunk text) and
+    /// the weighted context column; the TS twin runs the same cases.
     #[test]
     fn chunk_hash_cases_and_readable_formats_match_the_shared_spec() {
         let cases = fixture("index-quantization-cases.json");
@@ -1144,10 +1240,14 @@ pub(crate) mod tests {
             );
         }
         let spec = fixture("index-format.json");
-        assert_eq!(format_version().expect("format"), 1);
+        assert_eq!(format_version().expect("format"), 2);
         assert!(readable_format(1).expect("format"));
-        assert!(!readable_format(2).expect("unsupported format"));
+        assert!(readable_format(2).expect("format"));
         assert!(!readable_format(3).expect("v3"));
+        assert_eq!(
+            fts_context_weight().expect("weight"),
+            spec["ftsContextWeight"].as_f64().expect("weight")
+        );
         assert_eq!(
             vector_reuse_min_fraction().expect("fraction"),
             spec["vectorReuse"]["minReusedFraction"]
@@ -1160,6 +1260,127 @@ pub(crate) mod tests {
                 .iter()
                 .any(|sql| sql.starts_with("CREATE TABLE chunk_hash("))
         );
+        // Format 2 DDL: the porter tokenizer over text + context, and a format 2 meta CHECK.
+        let fts = render_ddl(IndexQuantization::Int8, 8)
+            .expect("DDL")
+            .into_iter()
+            .find(|sql| sql.contains("USING fts5"))
+            .expect("fts5 statement");
+        assert!(fts.contains("fts5(text, context, content='chunks'"));
+        assert!(fts.contains("tokenize='porter unicode61 remove_diacritics 2'"));
+        let meta_ddl = render_ddl(IndexQuantization::Int8, 8)
+            .expect("DDL")
+            .into_iter()
+            .find(|sql| sql.starts_with("CREATE TABLE meta("))
+            .expect("meta statement");
+        assert!(meta_ddl.contains("CHECK(format=2)"));
+        // The exact format 1 DDL is kept for tests only and differs in all three.
+        let legacy_fts = render_legacy_format1_ddl(IndexQuantization::Int8, 8)
+            .expect("legacy DDL")
+            .into_iter()
+            .find(|sql| sql.contains("USING fts5"))
+            .expect("legacy fts5 statement");
+        assert_eq!(
+            legacy_fts,
+            "CREATE VIRTUAL TABLE chunk_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2')"
+        );
+        assert!(
+            render_legacy_format1_ddl(IndexQuantization::Int8, 8)
+                .expect("legacy DDL")
+                .iter()
+                .any(|sql| sql.contains("CHECK(format=1)"))
+        );
+        assert!(
+            render_legacy_format1_ddl(IndexQuantization::Int8, 8)
+                .expect("legacy DDL")
+                .iter()
+                .all(|sql| !sql.contains("context"))
+        );
+        assert!(
+            render_lexical_ddl()
+                .expect("lexical DDL")
+                .iter()
+                .any(|sql| sql.contains("CHECK(format=2)"))
+        );
+    }
+
+    /// A format 1 file (exact legacy DDL) opens with `meta.format = 1`; a file whose meta
+    /// claims one format while its layout has the other is refused (TS twin in
+    /// `reader.test.ts`).
+    #[test]
+    fn read_meta_branches_by_stored_format_and_refuses_a_mismatched_layout() {
+        crate::sqlite_vec::register().expect("sqlite-vec");
+        let version = vec_version().expect("vec version").to_owned();
+        // A real format 1 hybrid file: legacy DDL + meta format=1.
+        let legacy_db = Connection::open_in_memory().expect("SQLite");
+        for sql in
+            render_legacy_format1_ddl(IndexQuantization::BinaryInt8Rescore, 8).expect("legacy DDL")
+        {
+            legacy_db.execute_batch(&sql).expect("legacy format 1 DDL");
+        }
+        legacy_db
+            .execute(
+                "INSERT INTO meta VALUES(1,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
+                [version.as_str()],
+            )
+            .expect("legacy meta row");
+        let meta = read_meta(&legacy_db, false).expect("format 1 reader");
+        assert_eq!(meta.format, 1);
+        assert!(has_required_tables(&legacy_db, &meta).expect("legacy layout"));
+        // The same layout claiming format 2 (without the context column) is broken: build a
+        // table whose meta CHECK accepts 2 but whose chunks table is still the legacy one.
+        let claimed = Connection::open_in_memory().expect("SQLite");
+        for sql in render_legacy_format1_ddl(IndexQuantization::BinaryInt8Rescore, 8)
+            .expect("legacy DDL")
+            .iter()
+            .map(|sql| sql.replace("CHECK(format=1)", "CHECK(format=2)"))
+        {
+            claimed.execute_batch(&sql).expect("legacy DDL");
+        }
+        claimed
+            .execute(
+                "INSERT INTO meta VALUES(2,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
+                [version.as_str()],
+            )
+            .expect("claimed meta row");
+        assert!(matches!(
+            read_meta(&claimed, false),
+            Err(StoreError::IndexUnavailable)
+        ));
+        // A format 2 file without the context column is refused the same way.
+        let current_db = Connection::open_in_memory().expect("SQLite");
+        for sql in render_ddl(IndexQuantization::BinaryInt8Rescore, 8).expect("DDL") {
+            current_db.execute_batch(&sql).expect("current DDL");
+        }
+        current_db
+            .execute(
+                "INSERT INTO meta VALUES(2,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
+                [version.as_str()],
+            )
+            .expect("meta row");
+        let meta = read_meta(&current_db, false).expect("format 2 reader");
+        assert_eq!(meta.format, 2);
+        assert!(has_required_tables(&current_db, &meta).expect("current layout"));
+        // Claiming format 1 while the layout has the context column is the same refusal:
+        // rebuild the file from the current DDL with a meta CHECK that accepts both formats.
+        let claimed2 = Connection::open_in_memory().expect("SQLite");
+        for sql in render_ddl(IndexQuantization::BinaryInt8Rescore, 8)
+            .expect("DDL")
+            .iter()
+            .map(|sql| sql.replace("CHECK(format=2)", "CHECK(format IN(1,2))"))
+        {
+            claimed2.execute_batch(&sql).expect("current DDL");
+        }
+        claimed2
+            .execute(
+                "INSERT INTO meta VALUES(1,'g','k','c','f',8,'binary_int8_rescore',0.5,0,0,?1,'{}')",
+                [version.as_str()],
+            )
+            .expect("claimed format 1 meta row");
+        assert!(matches!(
+            read_meta(&claimed2, false),
+            Err(StoreError::IndexUnavailable)
+        ));
     }
 
     #[test]

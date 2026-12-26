@@ -246,8 +246,12 @@ pub type NamedArms = Vec<(String, ArmKeys)>;
 /// The `multiChunk` section of the fixture.
 pub struct MultiChunk {
     pub documents: Vec<(String, String)>,
+    /// Real write-time page metadata per document (displayTitle/title, headings).
+    pub metadata: Vec<(String, serde_json::Value)>,
     pub queries: Vec<(String, Vec<String>)>,
     pub exact_code: Vec<(String, String)>,
+    /// Format 2 lexical cases: stemming, Spanish, title/heading and path-only matches.
+    pub context_queries: Vec<(String, String)>,
     pub chunk_ranking: Vec<(String, Vec<String>)>,
     pub expected_order: Vec<(String, Vec<String>)>,
 }
@@ -278,6 +282,12 @@ impl MultiChunk {
                 .iter()
                 .map(|(p, s)| (p.clone(), s.as_str().expect("text").to_owned()))
                 .collect(),
+            metadata: c["multiChunk"]["metadata"]
+                .as_object()
+                .expect("multiChunk metadata")
+                .iter()
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .collect(),
             queries: c["multiChunk"]["queries"]
                 .as_array()
                 .expect("multiChunk queries")
@@ -297,6 +307,17 @@ impl MultiChunk {
             exact_code: c["multiChunk"]["exactCode"]
                 .as_array()
                 .expect("multiChunk exactCode")
+                .iter()
+                .map(|q| {
+                    (
+                        q["query"].as_str().expect("query").to_owned(),
+                        q["target"].as_str().expect("target").to_owned(),
+                    )
+                })
+                .collect(),
+            context_queries: c["multiChunk"]["contextQueries"]
+                .as_array()
+                .expect("multiChunk contextQueries")
                 .iter()
                 .map(|q| {
                     (
@@ -359,11 +380,14 @@ impl MultiChunk {
         self.chunk_texts().len()
     }
     /// The replay vector of one stored chunk text (one hot at its `path#chunkIndex` key).
-    /// The replay vector of one stored chunk text (one hot at its `path#chunkIndex` key).
     ///
     /// Whole-window matching: the corpus has no repeated window text (a frozen
     /// `chunkRanking` can only be replayed from an unambiguous key), so anything
-    /// else is a chunker/corpus drift and must fail loudly.
+    /// else is a chunker/corpus drift and must fail loudly. A window of a page no
+    /// recorded ranking covers (the analog guide — its queries are lexical
+    /// context cases, never embedded) still gets a unit vector: one-hot at its
+    /// own position, orthogonal to every recorded chunk's vector, so it can
+    /// never rank in the vector arm of a recorded query.
     pub fn replay_chunk_text(&self, text: &str) -> Result<Vec<f64>, StoreError> {
         let texts = self.chunk_texts();
         // The store seeds every new KB with an `index.md` placeholder page
@@ -441,6 +465,8 @@ impl MultiChunk {
 pub struct MultiChunkScore {
     pub guide_top3: usize,
     pub exact_hit1: usize,
+    /// Format 2 context queries (stemming/Spanish/title/path) ranking their page first.
+    pub context_hit1: usize,
     pub unique_pages: usize,
     pub order_mismatches: Vec<String>,
 }
@@ -468,6 +494,11 @@ impl MultiChunkScore {
         assert!(
             self.exact_hit1 >= exact_runs,
             "{lane}: exactHit1 {self} (expected >= {exact_runs})"
+        );
+        assert!(
+            self.context_hit1 >= mc.context_queries.len(),
+            "{lane}: contextHit1 {self} (expected >= {})",
+            mc.context_queries.len()
         );
         if hybrid {
             assert!(self.unique_pages >= mc.queries.len(), "uniquePages {self}");
@@ -630,6 +661,19 @@ impl MultiChunk {
                 && *expected != order
             {
                 s.order_mismatches.push(format!("{query}: {order:?}"));
+            }
+        }
+        // Format 2 lexical cases (stemming, Spanish, title/heading and
+        // path-only matches): the vector arm cannot rank a query it never
+        // embedded, so these run with a zero vector — the lexical arm is the
+        // only one that can rank them, in both lanes.
+        for (query, target) in self.context_queries.clone() {
+            let order = multi_chunk_order(f, &query, embed).await;
+            if order.first().map(String::as_str) == Some(target.as_str()) {
+                s.context_hit1 += 1;
+            } else {
+                s.order_mismatches
+                    .push(format!("{query} (context): first != {target}: {order:?}"));
             }
         }
         s

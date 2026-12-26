@@ -219,9 +219,12 @@ async fn structured_exact_injection_gates_on_kind_filter_and_admits_starved_chun
             .map(|h| h.path.as_str())
             .collect::<Vec<_>>()
     );
+    // A fused hit (rank 1 in both arms) normalizes to exactly 1.0; the injected
+    // 1.0 only appears when neither arm ranked the page (rrf 0). The kind gate
+    // is proven by the code page's absence above, not by the score being < 1.
     assert!(
-        first.score < 1.,
-        "an active kind filter must keep the fusion score (no injected 1.0 hit): {}",
+        first.score > 0. && first.score <= 1.,
+        "an active kind filter keeps the fused score in (0,1] (no injected hit): {}",
         first.score
     );
     // (b) The same exact-guide query UNFILTERED: the injection runs and the

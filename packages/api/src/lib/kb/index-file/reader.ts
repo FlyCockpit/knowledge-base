@@ -1,5 +1,6 @@
 /**
- * Read-only access to published SQLite index files (format v1). The server reaches index files
+ * Read-only access to published SQLite index files (the readable formats of the
+ * shared fixture). The server reaches index files
  * only through `openIndexReadOnly` (its single Database construction) and runs
  * every statement inside `runTask` (per-task temp state). Every statement is bounded
  * by a slice; the task control is checked between slices, documents and every 1,024 rows.
@@ -17,11 +18,13 @@ import {
 } from "../structured";
 import {
   binaryBits,
+  FTS_CONTEXT_WEIGHT,
   FTS_SLICE_ROWS,
   ftsMatch,
   ftsQuery,
   ftsUnits,
   generationFilePath,
+  INDEX_FORMAT,
   type IndexedRow,
   type IndexQuantization,
   int8Bytes,
@@ -32,6 +35,7 @@ import {
   READABLE_INDEX_FORMATS,
   rescoreK,
   SLICE_ROWS,
+  sectionBreadcrumb,
   sliceBounds,
   unitVector,
   VEC_VERSION,
@@ -63,6 +67,8 @@ export type IndexFileMeta = ExpectedIndexMeta & {
   /** Null only for a lexical-only file, which has no vector tables. */
   quantization: IndexQuantization | null;
   int8Scale: number | null;
+  /** Stored `meta.format` (`readMeta`); readers branch their bm25 arms on it. */
+  format: number;
 };
 
 export type IndexHandle = {
@@ -185,6 +191,7 @@ function readMeta(db: SqliteDatabase, expected: ExpectedIndexMeta): IndexFileMet
     ...expected,
     quantization: isIndexQuantization(row.quantization) ? row.quantization : null,
     int8Scale: row.int8_scale,
+    format: row.format,
   };
 }
 
@@ -252,6 +259,38 @@ export function indexFileNeedsKindBackfill(filePath: string): boolean {
       )
       .get() as { missing?: number } | undefined;
     return row?.missing === 1;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close failure */
+    }
+  }
+}
+
+/**
+ * Checks read-only whether an active SQLite index file was written by an older format than the
+ * one the current writer produces (`meta.format < INDEX_FORMAT`): the KB then gets exactly one
+ * vector-reusing rebuild (the `chunk_hash` keys exclude the structural context, so every stored
+ * vector is reused unchanged). Until that rebuild is published the file keeps serving with its
+ * own stored format's weights — the readers branch by the stored format, never as a newer one.
+ * An unreadable or missing file reports `false` (the normal missing-file recovery handles it),
+ * and a file already at or above the current format never triggers anything.
+ */
+export function indexFileNeedsFormatUpgrade(filePath: string): boolean {
+  let db: SqliteDatabase | null = null;
+  try {
+    db = openReadOnlySqlite(filePath);
+    const row = db.prepare("SELECT format FROM meta LIMIT 1").get() as
+      | { format?: unknown }
+      | undefined;
+    return (
+      typeof row?.format === "number" &&
+      Number.isSafeInteger(row.format) &&
+      row.format < INDEX_FORMAT
+    );
   } catch {
     return false;
   } finally {
@@ -704,7 +743,10 @@ export function vectorArm(
 /**
  * FTS5 arm (CLI `fts_arm`): candidates match at least `lexicalCoverageFloor` of the
  * query's units (`ftsUnits`) and rank by the number of distinct units they match, then bm25,
- * then id, so an all-units match ranks above any partial one. Both passes run per
+ * then id, so an all-units match ranks above any partial one. Format 2 ranks
+ * `bm25(chunk_fts, 1.0, FTS_CONTEXT_WEIGHT)` (body, then the weighted structural context column);
+ * a format 1 file has no context column and keeps the plain `bm25(chunk_fts)` — the stored format
+ * branches the arm, never the reader's own format constant. Both passes run per
  * 262,144-row slice (`rowid BETWEEN`); bm25 statistics are table-global, so merging the slices'
  * winners by (coverage, bm25, id) and cutting to `limit` is exact up to ties. The reserved
  * guide-only pass is restricted to `temp.eligible_guide` even on the unfiltered lane (see
@@ -750,10 +792,18 @@ export function ftsArm(
   // drives from temp.eligible and runs one FTS lookup per eligible id (≈1000× slower).
   // IDs have (path,chunk_index) order in v1 files. Rank before joining chunks so a common
   // term reads metadata only for the bounded winners, not every matching chunk's text page.
+  // Format 2 ranks bm25(text, context) with the shared fixture weight; format 1 files have no
+  // context column and keep the plain one-column bm25 (never served as a newer format).
+  const contextWeighted = meta.format >= 2;
+  if (
+    contextWeighted &&
+    !db.prepare("SELECT 1 FROM pragma_table_xinfo('chunk_fts') WHERE name='context'").get()
+  )
+    throw unavailable();
   const statement = (table: string | null) =>
     db.prepare(
       `WITH ranked AS MATERIALIZED (
-      SELECT chunk_fts.rowid AS id, bm25(chunk_fts) AS score, ${counted ? "v.n" : "1"} AS coverage
+      SELECT chunk_fts.rowid AS id, ${contextWeighted ? `bm25(chunk_fts, 1.0, ${FTS_CONTEXT_WEIGHT})` : "bm25(chunk_fts)"} AS score, ${counted ? "v.n" : "1"} AS coverage
       FROM chunk_fts${counted ? " JOIN temp.fts_coverage v ON v.id = chunk_fts.rowid" : ""}
       WHERE chunk_fts MATCH ? AND chunk_fts.rowid BETWEEN ? AND ?${counted ? " AND v.n >= ?" : ""}${table ? ` AND +chunk_fts.rowid IN (SELECT id FROM ${table})` : ""}
       ORDER BY coverage DESC, score, chunk_fts.rowid LIMIT ?
@@ -824,29 +874,7 @@ function sectionOf(metaJson: string, startByte: number): string[] {
   } catch {
     return [];
   }
-  if (!Array.isArray(headings)) return [];
-  const atOrBefore = headings.filter(
-    (heading): heading is { b?: unknown; t?: unknown } =>
-      typeof heading === "object" &&
-      heading !== null &&
-      typeof (heading as { b?: unknown }).b === "number" &&
-      (heading as { b: number }).b <= startByte &&
-      typeof (heading as { t?: unknown }).t === "string" &&
-      (heading as { t: string }).t.length > 0,
-  );
-  const trail: Array<{ level: number; title: string }> = [];
-  for (const heading of atOrBefore) {
-    const level: number =
-      typeof (heading as { l?: unknown }).l === "number" ? (heading as { l: number }).l : 1;
-    const title: string = (heading as { t: string }).t;
-    const last = trail.at(-1);
-    if (last && last.level === level) trail[trail.length - 1] = { level, title };
-    else if (last && last.level > level) {
-      while (trail.length > 0 && trail.at(-1)!.level >= level) trail.pop();
-      trail.push({ level, title });
-    } else trail.push({ level, title });
-  }
-  return trail.slice(-3).map((entry) => entry.title);
+  return sectionBreadcrumb(headings, startByte);
 }
 
 function citationRow(

@@ -1,4 +1,7 @@
-import { indexFileNeedsKindBackfill } from "@knowledge-base/api/lib/kb/index-file/reader";
+import {
+  indexFileNeedsFormatUpgrade,
+  indexFileNeedsKindBackfill,
+} from "@knowledge-base/api/lib/kb/index-file/reader";
 import { runKbRetention } from "@knowledge-base/api/lib/kb/retention";
 import { logEvent } from "@knowledge-base/env/log";
 import { env } from "@knowledge-base/env/shared";
@@ -21,6 +24,7 @@ export async function handleKbRetentionJob(job: Job<KbRetentionJobData>) {
     runKbRetention(schedule, {
       connectionString: env.DATABASE_URL.reveal(),
       indexDir: kbDataPaths(env.KB_DATA_ROOT).indexDir,
+      inspectFormatUpgrade: indexFileNeedsFormatUpgrade,
       inspectKindBackfill: indexFileNeedsKindBackfill,
     }),
     schedule === "hourly" ? cleanExpiredQueuePayloads() : Promise.resolve(0),
