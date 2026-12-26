@@ -10,7 +10,7 @@
 # package revisions are not pinnable long-term (the repository drops old
 # revisions), so the release job writes the exact toolchain package versions
 # (`apk info -v`) to its job summary instead.
-FROM docker.io/library/rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383
+FROM docker.io/library/rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
 
 # build-base: gcc/g++ (libstdc++.a, libgomp.a), musl-dev, make.
 # cmake: llama.cpp. clang-dev: libclang for bindgen. git: cargo-dist and the
