@@ -310,8 +310,11 @@ start_bg() { # label command...
   local label="$1"
   shift
   msg "starting $label"
+  # Its own process group (set -m), so cleanup also stops what pnpm started.
+  set -m
   "$@" &
   PIDS+=("$!")
+  set +m
 }
 
 cleanup() {
@@ -319,7 +322,7 @@ cleanup() {
   trap - EXIT INT TERM
   local pid
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do
-    kill "$pid" 2>/dev/null || true
+    kill -- "-$pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
   exit "$status"
