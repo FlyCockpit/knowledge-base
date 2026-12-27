@@ -44,7 +44,7 @@ llama-cpp-2 = { version = "=0.1.161", default-features = false }
 # Only the pinned native backend and its required platform features.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring-core = "=1.0.1"
-zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "=2.0.0", default-features = false, features = ["crypto-rust", "rt-default"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring-core = "=1.0.1"
