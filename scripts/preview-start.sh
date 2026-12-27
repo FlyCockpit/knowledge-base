@@ -270,8 +270,12 @@ if dev_docker_port_in_use 5432 && dev_docker_port_in_use 6379; then
   msg "Postgres (5432) and Redis (6379) already have listeners — confirming readiness"
 else
   msg "starting Postgres + Redis + mailpit via pnpm dev:services (first run pulls images)"
-  pnpm run dev:services ||
-    die "could not start the dev services. Docker (or podman) must be available for the preview; install it, or start Postgres/Redis manually and re-run."
+  # A stalled image download must fail here, so the preview runner can restart us.
+  # --foreground keeps it in our process group; macOS may have no `timeout`.
+  limit=()
+  if command -v timeout >/dev/null 2>&1; then limit=(timeout --foreground 300); fi
+  ${limit[@]+"${limit[@]}"} pnpm run dev:services ||
+    die "could not start the dev services (or they took over 5 minutes). Docker (or podman) must be available for the preview; install it, or start Postgres/Redis manually and re-run."
 fi
 wait_for_service postgres 5432 "Postgres" ||
   die "Postgres never became ready on localhost:5432 (a bound port is not enough — the probe waits for a real backend reply). Is Docker running? See the dev:services output above."
