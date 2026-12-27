@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { WorkspaceEditor } from "@/stores/kb-workspace";
 
@@ -21,8 +21,13 @@ export function useSaveWhenReady(
     nothing: () => void;
   },
 ): void {
+  // The effects below read `editor` and `on` through this ref: a layout effect
+  // refreshes it before any of them run, so they always act on the newest
+  // render's editor and callbacks.
   const latest = useRef({ editor, on });
-  latest.current = { editor, on };
+  useLayoutEffect(() => {
+    latest.current = { editor, on };
+  });
   const waiting = Boolean(pending?.saveWhenReady);
   const ready = Boolean(
     waiting && editor?.dirty && editor.canSave && !editor.pending && !editor.uploading,

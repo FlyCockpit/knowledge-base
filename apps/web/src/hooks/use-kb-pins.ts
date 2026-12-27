@@ -8,10 +8,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useAuthSession } from "@/hooks/use-auth-session";
+import { useLatest } from "@/hooks/use-latest";
 import { isSessionRejection, reportSessionRejected } from "@/lib/document-identity";
 import { isQueryAccessError } from "@/lib/query-access-error";
 import { orpc } from "@/utils/orpc";
@@ -200,8 +200,7 @@ export function useKbPins(options: { recent?: readonly string[]; enabled?: boole
   const queryClient = useQueryClient();
   const auth = useAuthSession();
   const viewerId = auth.state.status === "authenticated" ? auth.state.session.user.id : null;
-  const viewer = useRef(viewerId);
-  viewer.current = viewerId;
+  const viewer = useLatest(viewerId);
   const recent = options.recent?.length ? [...options.recent] : undefined;
   const base = orpc.kbPins.list.queryOptions({ input: recent ? { recent } : {} });
   const {

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { tabKey, type WorkspaceTab } from "@/lib/kb-workspace/tabs";
 import { useKbWorkspaceStore, type WorkspaceEditor } from "@/stores/kb-workspace";
@@ -21,8 +21,14 @@ export function useWorkspaceEditorRegistration(
     keepDraft: () => boolean;
   },
 ): void {
+  // The registered save/discard/keepDraft closures below call this render's
+  // `input` through the ref. It is refreshed in a layout effect, so it holds
+  // the newest closures before paint — a passive effect would lag one commit
+  // behind and could save stale content on close.
   const latest = useRef(input);
-  latest.current = input;
+  useLayoutEffect(() => {
+    latest.current = input;
+  });
   const register = useKbWorkspaceStore((state) => state.register);
   const unregister = useKbWorkspaceStore((state) => state.unregister);
   const announceRetarget = useKbWorkspaceStore((state) => state.announceRetarget);

@@ -36,6 +36,7 @@ import { SidebarSearch } from "@/components/kb/workspace/sidebar-search";
 import { TabStrip, TabSwitcher } from "@/components/kb/workspace/tab-strip";
 import { useTreeFileOps } from "@/components/kb/workspace/tree-file-ops";
 import { WorkspaceSidebar } from "@/components/kb/workspace/workspace-sidebar";
+import { useBrowserOrigin } from "@/hooks/use-browser-origin";
 import { clearDraft, draftKey, readDraft } from "@/hooks/use-document-draft";
 import { useKbHeadSha } from "@/hooks/use-kb-head-sha";
 import { useKbRecentChanges } from "@/hooks/use-kb-recent-changes";
@@ -299,6 +300,8 @@ export function KbWorkspace({
   if (pending && pending.id !== questionKey) setQuestionKey(pending.id);
   const nextQuestion = () => ++questions.current;
   const [mac] = useState(isMacPlatform);
+  // The web app's own origin (the API may live elsewhere in development).
+  const origin = useBrowserOrigin();
   const panelId = useId();
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -778,8 +781,7 @@ export function KbWorkspace({
           )}
           {activePath && (
             <DocumentReference
-              // The web app's own origin (the API may live elsewhere in development).
-              origin={window.location.origin}
+              origin={origin}
               lang={lang}
               kbId={kbId}
               kbName={kbName}
