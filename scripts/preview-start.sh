@@ -30,7 +30,7 @@
 #   5. Runs `pnpm install` only when node_modules is missing, then
 #      db:worktree → assert-local → migrations → seed.
 #   6. Starts `pnpm --filter server run dev` and
-#      `pnpm --filter web run dev -- --strictPort` in the background (worker
+#      `pnpm --filter web run dev --strictPort` in the background (worker
 #      only with PREVIEW_WITH_WORKER=1), polls /health and the web port, and
 #      stays in the foreground: either child exiting fails the run, INT/TERM
 #      clean up both children.
@@ -333,8 +333,8 @@ trap cleanup EXIT
 
 start_bg "API server (pnpm --filter server run dev)" \
   pnpm --filter server run dev
-start_bg "web dev server (pnpm --filter web run dev -- --strictPort)" \
-  pnpm --filter web run dev -- --strictPort
+start_bg "web dev server (pnpm --filter web run dev --strictPort)" \
+  pnpm --filter web run dev --strictPort
 if [ "${PREVIEW_WITH_WORKER:-0}" = "1" ]; then
   start_bg "worker (pnpm --filter worker run dev)" pnpm --filter worker run dev
 fi
