@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file. The project fol
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-27
+
+- **Better search results:** search now ranks whole pages instead of loose passages, matches different forms of a word ("deploy", "deployed", "deploying"), and gives more weight to titles and headings. Guides and code pages are told apart, and agents can ask for one kind with the new optional `kind` search input. The web app can filter by kind too.
+- **Index progress:** while an index builds, the web app shows a progress bar, and `knowledge_index_status` reports the stage and how far it is.
+- **Separate limits for index rebuilds and embedding profile switches:** each has its own hourly allowance per knowledge base, the message says how long to wait, and an instance administrator can change the rebuild limit under Admin → Limits.
+- **Clearer message when turning off two-factor sign-in:** a wrong password is now explained next to the password field.
+
+### Security
+
+- Changing your password now cancels password-reset links that were sent before the change.
+- When the setup email address already belongs to an account, first-time setup now explains how to continue.
+- **Dependency updates:** `mysql2` 3.25.0 fixes CVE-2026-139877.
+- Developer tools are no longer part of the production web build.
+
+### Upgrade notes
+
+- **Database migration:** one additive migration (index progress columns and two indexes on sign-in tables) is applied automatically on server startup when `MIGRATE_ON_START=true`.
+- **One automatic index rebuild:** after the upgrade, each knowledge base's search index is rebuilt once in the background, on the server and in local `kb` stores. Existing embeddings are reused where the text has not changed. Search keeps working on the old index until the new one is ready.
+- **Going back to 1.1.4:** 1.1.4 cannot read the rebuilt indexes. Restore the backup taken before the upgrade.
+- `kb` 1.1.4 and earlier keep working with a 1.2.0 server. Upgrade `kb` to use the new search input.
+
 ## 1.1.4 — 2026-12-19
 
 - **Resilient Markdown table indexing and index rebuilds (server and `kb` CLI):** Markdown tables with blank or duplicate headers or oversized cells now fall back cleanly to searchable prose instead of aborting indexing, and any single unreadable or unparsable document is isolated as `SKIPPED_ERROR` so one bad file can never stall an entire knowledge base's search index rebuild.

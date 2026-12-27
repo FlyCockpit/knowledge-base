@@ -1,3 +1,4 @@
+-- from 20261222000000_index_build_progress.check.sql
 -- Every statement returns zero violating rows; negative probes raise on a
 -- broken guard. No assertion requires a fixture row to exist: the probes build
 -- their own rows and roll them back at the end of the block.

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "release": "20261227185729_release_1_2_0",
+  "tag": "v1.1.4",
+  "replaces": [
+    {
+      "name": "20261222000000_index_build_progress",
+      "checksum": "36fbb1b87c60e68b438a71ced40f23df70fd26c534a2407381108d31fb184817",
+      "contractChecksum": null
+    },
+    {
+      "name": "20261225092432_add_auth_sweep_indexes",
+      "checksum": "ca5eb293e3c78a351e7d6acc49b7a1871c8bec9a5ccb5a5b0738bc04bfa0498b",
+      "contractChecksum": null
+    }
+  ]
+}
