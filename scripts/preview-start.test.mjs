@@ -254,6 +254,20 @@ test("refuses a remote DATABASE_URL that only the root .env carried", () => {
   }
 });
 
+test("refuses a malformed DATABASE_URL without printing its password", () => {
+  const f = fixture();
+  try {
+    const password = ["synthetic", "pw", "value"].join("-");
+    const result = f.run({ DATABASE_URL: `postgresql://user:${password}@localhost:bad/kb` });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /could not be parsed/);
+    assert.ok(!`${result.stdout}${result.stderr}`.includes(password), "the password was printed");
+    assert.equal(f.log(), "");
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("generates missing secrets once: file 0600, values never printed, stable on re-run", async () => {
   const f = fixture({
     envEntries: [
@@ -298,6 +312,7 @@ test("boots a fresh checkout through the repo's own scripts in order, with the p
     f.installGuard();
     const result = f.run({
       PREVIEW_ADMIN_EMAIL: "admin@preview.local",
+      REDIS_URL: "redis://cache.example.com:6379", // must be ignored: it is not on this machine
       FAKE_PROTOCOL_PORTS: "postgres:5432 redis:6379",
     });
     assert.equal(result.status, 0, result.stderr);

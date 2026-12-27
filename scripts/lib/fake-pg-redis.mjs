@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
  */
 
 /** The exact ErrorResponse a Postgres sends while the database starts up. */
-export function pgStartingUpError() {
+function pgStartingUpError() {
   const fields = Buffer.concat(
     Object.entries({
       S: "FATAL", // severity — NOT the SQLSTATE (the field the old probe read)

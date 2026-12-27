@@ -109,7 +109,8 @@ dotenv_get() {
 # like scripts/assert-local-database.sh does.
 db_url_host_port() {
   DATABASE_URL="$1" node -e '
-    const url = new URL(process.env.DATABASE_URL);
+    const url = URL.parse(process.env.DATABASE_URL);
+    if (!url) process.exit(3); // never let the exception print the credentials
     const SAFE_PARAMS = new Set([
       "schema", "sslmode", "sslaccept", "connection_limit", "pool_timeout",
       "connect_timeout", "socket_timeout", "statement_cache_size",
@@ -180,7 +181,8 @@ chmod 600 "$ROOT/.env"
 
 # --- step 3: exported preview defaults (exported env beats .env) ------------
 
-export REDIS_URL="${REDIS_URL:-redis://localhost:6379}"
+# Always the local Redis that step 5 starts: an inherited URL could be remote.
+export REDIS_URL=redis://localhost:6379
 export BETTER_AUTH_URL="${BETTER_AUTH_URL:-http://localhost:3001}"
 export NODE_ENV=development
 export SIGNUP_ENABLED=true
@@ -336,7 +338,7 @@ fi
 
 wait_for_url() { # url label seconds
   local url="$1" label="$2" deadline=$((SECONDS + $3))
-  until curl -fsS -o /dev/null "$url" 2>/dev/null; do
+  until curl -fsS --max-time 10 -o /dev/null "$url" 2>/dev/null; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       warn "$label did not answer $url within $3 s."
       return 1
