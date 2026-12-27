@@ -19,6 +19,9 @@
         "scripts/lib/kb-restore.mjs!",
         // Invoked by docker-entrypoint.sh and the native offline storage role.
         "scripts/lib/asset-storage-migration.mjs!",
+        // Run with `node` by scripts/preview-start.sh and its test.
+        "scripts/lib/socket-probe.mjs!",
+        "scripts/lib/fake-pg-redis.mjs!",
         // Invoked by scripts/docker-entrypoint.sh when KB_MASTER_KEY is set.
         "scripts/lib/validate-kb-master-key.mjs!",
         // Spawned by the migration runner.
