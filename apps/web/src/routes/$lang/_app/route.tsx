@@ -29,10 +29,6 @@ import { SessionUnconfirmed } from "@/lib/session-unconfirmed";
 // compile-time gate i18n/index.ts and signup.tsx use.
 declare const __VITE_DEVTOOLS__: string | undefined;
 
-function devtoolsEnabled() {
-  return import.meta.env.DEV && __VITE_DEVTOOLS__ === "1";
-}
-
 export const Route = createFileRoute("/$lang/_app")({
   // App/auth/admin surfaces depend on browser-only auth, PWA, viewport, and
   // navigation side effects. Keep this branch client-rendered while public
@@ -63,7 +59,8 @@ function AppShellLayout() {
       <AppShellFrame>
         <Outlet />
       </AppShellFrame>
-      {devtoolsEnabled() && (
+      {/* Keep this check inline: in a helper function the build no longer removes the imports. */}
+      {import.meta.env.DEV && __VITE_DEVTOOLS__ === "1" && (
         <>
           <TanStackRouterDevtools position="bottom-left" />
           <ReactQueryDevtools position="bottom" buttonPosition="bottom-right" />
