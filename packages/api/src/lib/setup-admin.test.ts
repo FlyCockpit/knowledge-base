@@ -272,6 +272,25 @@ describe("claimSetupLink", () => {
     expect(await claim()).toEqual({ kind: "invalid_token" });
     expect(db.user.create).not.toHaveBeenCalled();
     expect(db.bootstrapState.update).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("answers email_taken when the decided address already belongs to an account, leaving the link unspent", async () => {
+    liveLink("owner@example.com");
+    db.user.findUnique.mockResolvedValue({ id: "existing-owner" });
+
+    expect(await claim()).toEqual({ kind: "email_taken" });
+
+    // Checked under the authority + bootstrap locks, before any write.
+    expect(db.user.findUnique).toHaveBeenCalledWith({
+      where: { email: "owner@example.com" },
+      select: { id: true },
+    });
+    // No promotion and no consumption: recovery first, the link stays usable.
+    expect(db.user.create).not.toHaveBeenCalled();
+    expect(db.account.create).not.toHaveBeenCalled();
+    expect(db.bootstrapState.update).not.toHaveBeenCalled();
+    expect(db.verification.deleteMany).not.toHaveBeenCalled();
   });
 
   it("refuses when users already exist (adopted completion)", async () => {
@@ -295,10 +314,11 @@ describe("claimSetupLink", () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
-  it("rolls back as invalid when the address was taken under it", async () => {
+  it("returns email_taken when the address was taken by a concurrent insert under it", async () => {
     liveLink();
     db.user.create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
-    expect(await claim()).toEqual({ kind: "invalid_token" });
+    expect(await claim()).toEqual({ kind: "email_taken" });
+    expect(db.bootstrapState.update).not.toHaveBeenCalled();
   });
 
   it("rethrows any other failure", async () => {

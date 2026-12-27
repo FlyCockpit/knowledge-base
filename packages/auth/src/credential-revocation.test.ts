@@ -2,9 +2,11 @@ vi.mock("@knowledge-base/env/shared", () => ({ env: { DATABASE_POOL_MAX: 10 } })
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  passwordChangeUserId,
   quarantineUntrustedPasswordWrite,
   revokeCredentialsAfterPasswordChange,
   revokeCredentialsAfterPasswordReset,
+  revokeResetLinksAfterPasswordChange,
 } from "./credential-revocation";
 
 const { tx, transaction } = vi.hoisted(() => ({
@@ -14,6 +16,7 @@ const { tx, transaction } = vi.hoisted(() => ({
     deviceCode: { deleteMany: vi.fn() },
     session: { deleteMany: vi.fn() },
     account: { updateMany: vi.fn() },
+    verification: { deleteMany: vi.fn() },
   },
   transaction: vi.fn(),
 }));
@@ -27,6 +30,7 @@ beforeEach(() => {
   tx.deviceCode.deleteMany.mockResolvedValue({ count: 1 });
   tx.session.deleteMany.mockResolvedValue({ count: 2 });
   tx.account.updateMany.mockResolvedValue({ count: 1 });
+  tx.verification.deleteMany.mockResolvedValue({ count: 3 });
   transaction.mockImplementation(async (run: (client: typeof tx) => Promise<void>) => run(tx));
 });
 
@@ -107,6 +111,7 @@ describe("password-reset credential revocation", () => {
     expect(tx.session.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { userId: "user-1", token: { not: "kept-token" } },
     });
+    expect(tx.verification.deleteMany).not.toHaveBeenCalled();
   });
 
   it.each(["lock", "tombstones", "device codes", "two-factor", "sessions", "commit"])(
@@ -127,6 +132,59 @@ describe("password-reset credential revocation", () => {
       expect(transaction).toHaveBeenCalledTimes(3);
     },
   );
+});
+
+describe("reset-link sweep after a password change", () => {
+  it("deletes fenced reset links under the setup lock", async () => {
+    const createdAtLte = new Date("2026-11-26T00:00:00Z");
+    await revokeResetLinksAfterPasswordChange("user-1", { createdAtLte });
+    expect(tx.verification.deleteMany).toHaveBeenCalledTimes(1);
+    const [deletion] = tx.verification.deleteMany.mock.calls[0] ?? [];
+    expect(deletion.where.value).toBe("user-1");
+    expect(deletion.where.createdAt.lte).toBe(createdAtLte);
+    expect(deletion.where.identifier.startsWith).toBe("reset-password:");
+    expect(tx.session.deleteMany).not.toHaveBeenCalled();
+    expect(tx.deviceCode.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("sweeps unfenced when no fence is passed (existing callers keep their shape)", async () => {
+    await revokeResetLinksAfterPasswordChange("user-1");
+    const [deletion] = tx.verification.deleteMany.mock.calls[0] ?? [];
+    expect(deletion.where.createdAt).toBeUndefined();
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("passwordChangeUserId", () => {
+  const success = { user: { id: "user-1" } };
+  it("is the changed account on a successful change, regardless of revokeOtherSessions", () => {
+    expect(passwordChangeUserId({ path: "/change-password", returned: success })).toBe("user-1");
+    expect(
+      passwordChangeUserId({
+        path: "/change-password",
+        returned: success,
+        body: { revokeOtherSessions: true },
+      }),
+    ).toBe("user-1");
+    expect(
+      passwordChangeUserId({
+        path: "/change-password",
+        returned: success,
+        body: { revokeOtherSessions: false },
+      }),
+    ).toBe("user-1");
+  });
+
+  it("is null off-path, on failure and without a usable user id", () => {
+    expect(passwordChangeUserId({ path: "/reset-password", returned: success })).toBeNull();
+    expect(passwordChangeUserId({ path: "/change-password" })).toBeNull();
+    expect(
+      passwordChangeUserId({ path: "/change-password", returned: { user: { id: "" } } }),
+    ).toBeNull();
+    expect(
+      passwordChangeUserId({ path: "/change-password", returned: new Error("wrong password") }),
+    ).toBeNull();
+  });
 });
 
 describe("unconfirmed password write quarantine", () => {

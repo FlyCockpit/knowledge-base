@@ -44,6 +44,13 @@ const db = vi.hoisted(() => {
     if (where.value !== undefined && row.value !== where.value) return false;
     const expiry = where.expiresAt as { gt: Date } | undefined;
     if (expiry && !(row.expiresAt > expiry.gt)) return false;
+    // Rows only know when they were created (this fixture stamps them lazily):
+    // a fenced sweep deletes only links created up to the fence.
+    const created = where.createdAt as { lte: Date } | undefined;
+    if (created) {
+      const stamped = (row as { createdAt?: Date }).createdAt ?? new Date(0);
+      if (stamped.getTime() > created.lte.getTime()) return false;
+    }
     return true;
   };
   const client = {
@@ -126,7 +133,9 @@ const {
   resetTokenOf,
   SetPasswordLinkRefusedError,
 } = await import("./password-reset-links");
-const { admitResetSpend, isInvitePending } = await import("./reset-link-rules");
+const { admitResetSpend, deleteResetLinks, isInvitePending, lockCredentialSetup } = await import(
+  "./reset-link-rules"
+);
 
 const now = new Date("2026-11-26T00:00:00Z");
 const expiresAt = new Date("2026-12-01T00:00:00Z");
@@ -137,6 +146,15 @@ function link(token: string, userId = "u1", expires = expiresAt) {
     identifier: `reset-password:${token}`,
     value: userId,
     expiresAt: expires,
+  });
+}
+/** A link created (fence-visible) at an instant; matches `createdAt.lte`. */
+function linkMintedAt(token: string, createdAt: Date, userId = "u1") {
+  state.verifications.push({
+    identifier: `reset-password:${token}`,
+    value: userId,
+    expiresAt,
+    createdAt,
   });
 }
 const proofId = (token: string) =>
@@ -584,3 +602,48 @@ describe("reset-link transactions share central pool admission", () => {
     releaseSlots(2);
   });
 });
+
+describe("deleteResetLinks createdAtLte fence", () => {
+  /** Run the raw rule on the fixture client, like the password-change sweep does. */
+  const sweep = async (createdAtLte?: Date) => {
+    state.calls = [];
+    await db.$transaction([
+      lockCredentialSetup(db as never, "u1"),
+      deleteResetLinks(db as never, "u1", createdAtLte ? { createdAtLte } : {}),
+    ]);
+  };
+
+  it("deletes only links created up to the fence, and never a newer or other user's row", async () => {
+    const fence = new Date("2026-11-26T00:00:00Z");
+    link("older");
+    linkMintedAt("newer", new Date("2026-11-26T00:00:01Z"));
+    linkMintedAt("someone-else-older", new Date("2026-11-01T00:00:00Z"), "u2");
+    linkMintedAt("exactly-at-fence", fence);
+    await sweep(fence);
+    expect(resetRows().map((row) => row.identifier)).toEqual([
+      "reset-password:newer",
+      "reset-password:someone-else-older",
+    ]);
+    // The setup lock wraps the delete, in order, on the caller's transaction.
+    expect(state.calls).toEqual([SETUP_LOCK, "verification.deleteMany"]);
+  });
+
+  it("without a fence it deletes every reset link of the user (callers unchanged)", async () => {
+    link("old");
+    linkMintedAt("new", new Date("2027-01-01T00:00:00Z"));
+    linkMintedAt("other-user", fenceUnused(), "u2");
+    await sweep();
+    expect(resetRows().map((row) => row.identifier)).toEqual(["reset-password:other-user"]);
+  });
+
+  it("spares rows created after the fence (an unstamped row counts as created at epoch)", async () => {
+    linkMintedAt("kept", new Date("2026-11-26T00:00:00Z"));
+    await sweep(new Date("2020-01-01T00:00:00Z"));
+    expect(resetRows().map((row) => row.identifier)).toEqual(["reset-password:kept"]);
+  });
+});
+
+/** Nothing keys on this fence; it only keeps the no-fence case honest. */
+function fenceUnused() {
+  return new Date("2026-11-26T00:00:00Z");
+}

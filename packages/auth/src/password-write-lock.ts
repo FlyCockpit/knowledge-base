@@ -79,6 +79,12 @@ const POLL_MS = 50;
 type HeldLock = {
   userId: string;
   held: boolean;
+  /**
+   * Wall-clock moment the advisory lock was acquired (before the handler ran).
+   * Set once and never cleared: a sweep that races the password write fences
+   * on it even if the lock later lapses inside the handler.
+   */
+  acquiredAt: Date;
   expiresAt: number;
   /** Answers true only while the lock transaction is still open (and so still holds the lock). */
   probe: () => Promise<boolean>;
@@ -159,6 +165,8 @@ export async function withPasswordWriteLock(
       const lock: HeldLock = {
         userId: target.userId,
         held: false,
+        // Epoch zero until the advisory lock is really ours.
+        acquiredAt: new Date(0),
         expiresAt: performance.now() + HELD_FOR_MS,
         probe: async () => false,
         unconfirmedWrites: 0,
@@ -200,6 +208,9 @@ export async function withPasswordWriteLock(
                 SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS locked`;
               return again?.locked === true;
             };
+            // Once, before the handler runs: the fence must say "everything
+            // written after this instant" even when the lock later lapses.
+            if (lock.acquiredAt.getTime() === 0) lock.acquiredAt = new Date();
             lock.held = true;
             lapse = setTimeout(() => {
               lock.held = false;
@@ -228,6 +239,19 @@ export async function withPasswordWriteLock(
 export function passwordWriteLockHeld(): boolean {
   const lock = heldFor.getStore();
   return lock?.held === true && performance.now() < lock.expiresAt;
+}
+
+/**
+ * When the current request's password-write lock was acquired, or `undefined`
+ * outside one (also before the lock is won and after it lapses: the fence must
+ * fail closed). A sweep that deletes credentials racing the password write
+ * fences on this: rows created after this instant may belong to the write the
+ * lock serializes, so they survive the sweep.
+ */
+export function passwordWriteLockAcquiredAt(): Date | undefined {
+  const lock = heldFor.getStore();
+  if (!lock || lock.acquiredAt.getTime() === 0) return undefined;
+  return lock.acquiredAt;
 }
 
 /**

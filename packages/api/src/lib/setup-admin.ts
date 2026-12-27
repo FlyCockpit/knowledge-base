@@ -93,6 +93,7 @@ export type SetupLinkResult =
 export type ClaimSetupLinkResult =
   | { kind: "claimed"; userId: string }
   | { kind: "invalid_token" }
+  | { kind: "email_taken" }
   | { kind: "password_too_short" | "password_too_long" };
 
 type Tx = Prisma.TransactionClient;
@@ -509,7 +510,8 @@ export async function issueSetupLink(
  * Spend a setup link: create the first admin (email verified) with its
  * password and complete bootstrap. Refused (`invalid_token`) for an unknown,
  * expired or replaced link, once bootstrap is complete, and when the policy no
- * longer admits the address.
+ * longer admits the address; `email_taken` when the address already belongs to
+ * an account (the link stays unspent so recovery can happen first).
  *
  * The password is checked against Better-Auth's length policy and hashed with
  * Better-Auth's own hasher, then written as the credential account Better-Auth
@@ -561,6 +563,13 @@ export async function claimSetupLink({
           if (decided.kind === "bootstrap_complete") bootstrapDone = true;
           return { kind: "invalid_token" };
         }
+        // Like claimBootstrapAdmin: an account already exists at the address
+        // (e.g. an operator signed up between issuing and spending the link).
+        // Leave the link unspent — no user, no bootstrap completion, no token
+        // deletions — so the owner can recover that account instead.
+        if (await tx.user.findUnique({ where: { email: decided.email }, select: { id: true } })) {
+          return { kind: "email_taken" };
+        }
         const user = await tx.user.create({
           data: {
             email: decided.email,
@@ -599,8 +608,9 @@ export async function claimSetupLink({
     return result;
   } catch (err) {
     // Defense in depth: a user insert that bypassed the bootstrap lock took
-    // the address after the checks above. Roll back, never promote.
-    if (isUniqueViolation(err)) return { kind: "invalid_token" };
+    // the address after the checks above. Roll back, never promote, and
+    // surface the same recovery path as the in-transaction check.
+    if (isUniqueViolation(err)) return { kind: "email_taken" };
     throw err;
   }
 }

@@ -19,9 +19,12 @@ configureLockSlots(3);
 
 const { withLockSlot: withCliCredentialLockSlot } = await import("./lock-slots");
 const { releaseSlots, tryAcquireSlots } = await import("./lock-slots");
-const { passwordWriteLockHeld, passwordWriteLockKey, withPasswordWriteLock } = await import(
-  "./password-write-lock"
-);
+const {
+  passwordWriteLockAcquiredAt,
+  passwordWriteLockHeld,
+  passwordWriteLockKey,
+  withPasswordWriteLock,
+} = await import("./password-write-lock");
 
 const ok = () => new Response("ok");
 const noSession = async () => null;
@@ -172,6 +175,65 @@ describe("withPasswordWriteLock", () => {
     });
     expect(run).toHaveBeenCalledTimes(2);
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("fences with the acquisition instant: defined and stable inside, undefined outside and before the lock", async () => {
+    db.sessionFindFirst.mockResolvedValue({ id: "s1" });
+    const before = passwordWriteLockAcquiredAt();
+    expect(before).toBeUndefined();
+    let inside!: Date | undefined;
+    await withPasswordWriteLock(
+      "/change-password",
+      post("/change-password", {}),
+      async () => {
+        inside = passwordWriteLockAcquiredAt();
+        expect(inside).toBeInstanceOf(Date);
+        expect(inside.getTime()).toBeGreaterThan(Date.now() - 60_000);
+        // Stable across reads within the same hold: the fence does not move.
+        expect(passwordWriteLockAcquiredAt()).toBe(inside);
+        expect(passwordWriteLockHeld()).toBe(true);
+        return ok();
+      },
+      { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+    );
+    expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    expect(inside).toBeInstanceOf(Date);
+  });
+
+  it("retains the fence after the lock lapses while the handler is still paused", async () => {
+    db.sessionFindFirst.mockResolvedValue({ id: "s1" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let lapsedFence: Date | undefined;
+      let heldBeforeLapse = false;
+      const run = async () => {
+        heldBeforeLapse = passwordWriteLockHeld();
+        // Advance past the held window while the handler is mid-flight.
+        vi.advanceTimersByTime(30_000);
+        lapsedFence = passwordWriteLockAcquiredAt();
+        release();
+        await paused;
+        return ok();
+      };
+      const response = await withPasswordWriteLock(
+        "/change-password",
+        post("/change-password", {}),
+        run,
+        { getSession: async () => ({ user: { id: "u1" }, session: { id: "s1" } }) },
+      );
+      expect(response.status).toBe(200);
+      expect(heldBeforeLapse).toBe(true);
+      // held has lapsed but acquiredAt survives: a sweep that runs now still
+      // fences on the original acquisition instant.
+      expect(lapsedFence).toBeInstanceOf(Date);
+      expect(passwordWriteLockAcquiredAt()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-checks a change's session inside the lock and answers 401 without running when it is gone", async () => {

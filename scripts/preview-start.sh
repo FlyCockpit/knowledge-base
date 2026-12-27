@@ -177,6 +177,10 @@ ensure_secret() {
 
 ensure_secret BETTER_AUTH_SECRET
 ensure_secret KB_MASTER_KEY
+# Opt-in setup link for the preview: generating SETUP_KEY here keeps
+# setup.claimFirstAdmin reachable during visual review (the value is
+# never printed, and removing the line kills unspent links).
+ensure_secret SETUP_KEY
 chmod 600 "$ROOT/.env"
 
 # --- step 3: exported preview defaults (exported env beats .env) ------------

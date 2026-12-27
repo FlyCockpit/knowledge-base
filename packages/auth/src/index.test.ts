@@ -11,6 +11,7 @@ import {
   quarantineUntrustedPasswordWrite,
   revokeCredentialsAfterPasswordChange,
   revokeCredentialsAfterPasswordReset,
+  revokeResetLinksAfterPasswordChange,
 } from "./credential-revocation";
 import { auth, drainVerificationMail, passwordPepper } from "./index";
 
@@ -48,6 +49,7 @@ vi.mock("./credential-revocation", async (importOriginal) => ({
   quarantineUntrustedPasswordWrite: vi.fn(),
   revokeCredentialsAfterPasswordChange: vi.fn(),
   revokeCredentialsAfterPasswordReset: vi.fn(),
+  revokeResetLinksAfterPasswordChange: vi.fn(),
 }));
 const resetLinks = vi.hoisted(() => ({ deleteMany: vi.fn() }));
 const queryAuthority = vi.hoisted(() => vi.fn());
@@ -185,6 +187,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(revokeCredentialsAfterPasswordReset).mockReset();
   vi.mocked(revokeCredentialsAfterPasswordChange).mockReset();
+  vi.mocked(revokeResetLinksAfterPasswordChange).mockReset().mockResolvedValue(undefined);
   resetLinks.deleteMany.mockReset().mockResolvedValue({ count: 0 });
   queryAuthority.mockReset().mockResolvedValue([{ identity: null, authorityVersion: 0 }]);
   sessionRows.findFirst.mockReset().mockResolvedValue(null);
@@ -862,6 +865,16 @@ describe("Better Auth write session authority", () => {
         expect(updateAccount).toHaveBeenCalledExactlyOnceWith("account", { password: "new-hash" });
       }
       expect(revokeCredentialsAfterPasswordChange).not.toHaveBeenCalled();
+      // The reset-link sweep runs on EVERY successful change, fenced by the
+      // password-write lock's acquisition instant (undefined unfenced here);
+      // a failed change sweeps nothing.
+      if (kind === "wrong password") {
+        expect(revokeResetLinksAfterPasswordChange).not.toHaveBeenCalled();
+      } else {
+        expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledExactlyOnceWith("user", {
+          createdAtLte: undefined,
+        });
+      }
     },
   );
 
@@ -922,6 +935,7 @@ describe("Better Auth write session authority", () => {
           expect(committed).toBe(false);
           expect(updateAccount).not.toHaveBeenCalled();
           expect(revokeCredentialsAfterPasswordChange).not.toHaveBeenCalled();
+          expect(revokeResetLinksAfterPasswordChange).not.toHaveBeenCalled();
         } else {
           expect(updateAccount).toHaveBeenCalledExactlyOnceWith("account", {
             password: "new-hash",
@@ -930,6 +944,19 @@ describe("Better Auth write session authority", () => {
             userId: "user",
             keepSessionToken: "rotated-token",
           });
+          if (kind === "sweep failure") {
+            // Both sweeps still run after a committed change: the credential
+            // sweep's failure is logged and rethrown after the reset sweep
+            // has also been attempted (fenced, same lock slot).
+            expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledExactlyOnceWith("user", {
+              createdAtLte: undefined,
+            });
+          } else {
+            // Runs with the credential sweep, in the same after-hook turn.
+            expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledExactlyOnceWith("user", {
+              createdAtLte: undefined,
+            });
+          }
         }
       } finally {
         log.restore();
@@ -1265,8 +1292,108 @@ describe("password change revocation target", () => {
         userId: "user",
         keepSessionToken: "rotated-token",
       });
+      // The hook runs under the mounted password-write lock; its acquisition
+      // instant fences the sweep. The direct hook call here has none, so the
+      // sweep still runs (undefined = unfenced). Each sweep is attempted
+      // independently: the credential sweep's failure propagates only after
+      // the reset sweep has also run.
+      expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledWith("user", {
+        createdAtLte: undefined,
+      });
     },
   );
+
+  it("a success with revokeOtherSessions false runs only the reset-link sweep", async () => {
+    const base = await auth.$context;
+    await Reflect.apply(auth.options.hooks.after, undefined, [
+      {
+        path: "/change-password",
+        body: { revokeOtherSessions: false },
+        context: { ...base, returned: { token: "rotated-token", user: { id: "user" } } },
+      },
+    ]);
+    expect(revokeCredentialsAfterPasswordChange).not.toHaveBeenCalled();
+    expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledExactlyOnceWith("user", {
+      createdAtLte: undefined,
+    });
+  });
+
+  it("a reset-link sweep failure is logged as SECURITY and propagates", async () => {
+    const base = await auth.$context;
+    const failure = new Error("reset sweep failed with sensitive detail");
+    vi.mocked(revokeResetLinksAfterPasswordChange).mockRejectedValueOnce(failure);
+    const log = captureLog();
+    try {
+      await expect(
+        Reflect.apply(auth.options.hooks.after, undefined, [
+          {
+            path: "/change-password",
+            body: { revokeOtherSessions: false },
+            context: { ...base, returned: { token: "rotated-token", user: { id: "user" } } },
+          },
+        ]),
+      ).rejects.toBe(failure);
+      expect(log.records).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          reason: "SECURITY.password_change",
+          userId: "user",
+          errorClass: "Error",
+        }),
+      );
+      expect(JSON.stringify(log.records)).not.toContain(failure.message);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("both sweeps failing after a committed change logs each and propagates the first", async () => {
+    const base = await auth.$context;
+    const credentialFailure = new Error("credential sweep failed with sensitive detail");
+    const resetFailure = new Error("reset sweep failed with sensitive detail");
+    vi.mocked(revokeCredentialsAfterPasswordChange).mockRejectedValueOnce(credentialFailure);
+    vi.mocked(revokeResetLinksAfterPasswordChange).mockRejectedValueOnce(resetFailure);
+    const log = captureLog();
+    try {
+      await expect(
+        Reflect.apply(auth.options.hooks.after, undefined, [
+          {
+            path: "/change-password",
+            body: { revokeOtherSessions: true },
+            context: { ...base, returned: { token: "rotated-token", user: { id: "user" } } },
+          },
+        ]),
+      ).rejects.toBe(credentialFailure);
+      expect(revokeResetLinksAfterPasswordChange).toHaveBeenCalledExactlyOnceWith("user", {
+        createdAtLte: undefined,
+      });
+      // One SECURITY record per failed sweep, each without its message.
+      const security = log.records.filter(
+        (record) =>
+          record.level === "error" &&
+          "reason" in record &&
+          record.reason === "SECURITY.password_change",
+      );
+      expect(security).toHaveLength(2);
+      expect(JSON.stringify(log.records)).not.toContain(credentialFailure.message);
+      expect(JSON.stringify(log.records)).not.toContain(resetFailure.message);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("a rejected change runs neither sweep", async () => {
+    const base = await auth.$context;
+    await Reflect.apply(auth.options.hooks.after, undefined, [
+      {
+        path: "/change-password",
+        body: { revokeOtherSessions: true },
+        context: { ...base, returned: new Error("wrong password") },
+      },
+    ]);
+    expect(revokeCredentialsAfterPasswordChange).not.toHaveBeenCalled();
+    expect(revokeResetLinksAfterPasswordChange).not.toHaveBeenCalled();
+  });
 });
 
 describe("production password account/session hooks", () => {

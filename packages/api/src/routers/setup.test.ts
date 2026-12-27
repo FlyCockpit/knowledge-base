@@ -133,6 +133,15 @@ describe("setup.claimFirstAdmin", () => {
     expect(audits()).toEqual([{ reason: "invalid_token" }]);
   });
 
+  it("answers SETUP_EMAIL_TAKEN (409) when the address already has an account, and audits it", async () => {
+    claimSetupLink.mockResolvedValue({ kind: "email_taken" });
+    await expect(client.claimFirstAdmin(input)).rejects.toSatisfy(
+      (error) =>
+        error instanceof ORPCError && error.code === "SETUP_EMAIL_TAKEN" && error.status === 409,
+    );
+    expect(audits()).toEqual([{ reason: "email_taken" }]);
+  });
+
   it("answers BAD_REQUEST for a password outside the policy", async () => {
     claimSetupLink.mockResolvedValue({ kind: "password_too_short" });
     await expect(client.claimFirstAdmin(input)).rejects.toSatisfy(
