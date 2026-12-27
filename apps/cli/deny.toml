@@ -23,17 +23,7 @@ version = 2
 yanked = "deny"
 # Add IDs here only with a written justification, e.g.:
 # ignore = ["RUSTSEC-0000-0000"]  # reason: <why this is acceptable>
-ignore = [
-    # zbus 6.0.0 (2026-10-16) folded zbus_names/zvariant/zvariant_derive into
-    # zbus itself and marked the standalone crates unmaintained. They reach us
-    # only through the Linux keystore chain kb-local -> zbus-secret-service-
-    # keyring-store 1.0.1 -> secret-service 5.2.0 -> zbus 5.19, and no
-    # secret-service release on zbus 6 exists yet. Informational (unmaintained),
-    # not a vulnerability. Remove these once secret-service moves to zbus 6.
-    "RUSTSEC-2026-0370", # zvariant unmaintained
-    "RUSTSEC-2026-0371", # zbus_names unmaintained
-    "RUSTSEC-2026-0372", # zvariant_derive unmaintained
-]
+ignore = []
 
 [licenses]
 version = 2
