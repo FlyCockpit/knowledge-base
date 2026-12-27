@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file. The project fol
 
 ### Security
 
+- Password-reset and verification emails are now sent after the response, so response times no longer hint at whether an account exists.
 - Changing your password now cancels password-reset links that were sent before the change.
 - When the setup email address already belongs to an account, first-time setup now explains how to continue.
 - **Dependency updates:** `mysql2` 3.25.0 fixes CVE-2026-139877.
@@ -23,7 +24,7 @@ All notable changes to this project are documented in this file. The project fol
 - **Database migration:** one additive migration (index progress columns and two indexes on sign-in tables) is applied automatically on server startup when `MIGRATE_ON_START=true`.
 - **One automatic index rebuild:** after the upgrade, each knowledge base's search index is rebuilt once in the background, on the server and in local `kb` stores. Existing embeddings are reused where the text has not changed. Search keeps working on the old index until the new one is ready.
 - **Going back to 1.1.4:** 1.1.4 cannot read the rebuilt indexes. Restore the backup taken before the upgrade.
-- `kb` 1.1.4 and earlier keep working with a 1.2.0 server. Upgrade `kb` to use the new search input.
+- **`kb mcp --server`:** `kb` 1.1.3 and 1.1.4 keep working with a 1.2.0 server. Upgrade older versions together with the server. The new search input needs `kb` 1.2.0.
 
 ## 1.1.4 — 2026-12-19
 
