@@ -338,6 +338,80 @@ function artifactTools() {
   ).tools;
 }
 
+/**
+ * True when the runtime Zod output schema rejects the value only because it
+ * carries fields the schema does not declare: pruning every undeclared key
+ * (recursing through object shapes and array elements) makes the value valid.
+ * Such a case fails at runtime on closedness alone, so the published open
+ * output artifact must accept it.
+ */
+function runtimeRejectsOnlyByAdditionalProperties(
+  schema: { safeParse: (value: unknown) => { success: boolean } },
+  value: unknown,
+): boolean {
+  if (schema.safeParse(value).success) return false;
+  const pruned = pruneUndeclaredKeys(schema as ZodRuntimeNode, value);
+  return pruned !== SKIP && schema.safeParse(pruned).success;
+}
+
+type ZodRuntimeNode = {
+  safeParse: (value: unknown) => { success: boolean };
+  _zod?: { def?: { type?: string } };
+  shape?: Record<string, ZodRuntimeNode>;
+  element?: ZodRuntimeNode;
+};
+
+/** Sentinel: the node does not apply to this value (do not prune here). */
+const SKIP = Symbol("skip");
+
+function pruneUndeclaredKeys(schema: ZodRuntimeNode | undefined, value: unknown): unknown {
+  if (schema === undefined) return value;
+  // Unwrap wrapper schemas (optional, nullable, default, readonly, …) down to
+  // the node that actually describes the value.
+  let node = schema;
+  for (;;) {
+    const wrapperDef = node._zod?.def;
+    const inner = wrapperDef?.innerType as ZodRuntimeNode | undefined;
+    if (inner === undefined || Array.isArray(wrapperDef?.options)) break;
+    node = inner;
+  }
+  const def = node._zod?.def;
+  if (Array.isArray(value)) {
+    if (def?.type !== "array" || node.element === undefined) return SKIP;
+    const items: unknown[] = [];
+    for (const item of value) {
+      const pruned = pruneUndeclaredKeys(node.element, item);
+      if (pruned === SKIP) return SKIP;
+      items.push(pruned);
+    }
+    return items;
+  }
+  // Scalars and null carry no keys to prune; the schema's own parse decides.
+  if (typeof value !== "object" || value === null) return value;
+  if (def?.type === "object" && node.shape !== undefined) {
+    const pruned: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const child = node.shape[key];
+      if (child === undefined) continue;
+      const result = pruneUndeclaredKeys(child, item);
+      if (result === SKIP) return SKIP;
+      pruned[key] = result;
+    }
+    return pruned;
+  }
+  // A union prunes through the first branch that yields a prunable value.
+  const options = def?.options as ZodRuntimeNode[] | undefined;
+  if (Array.isArray(options)) {
+    for (const option of options) {
+      const pruned = pruneUndeclaredKeys(option, value);
+      if (pruned !== SKIP) return pruned;
+    }
+    return SKIP;
+  }
+  // Opaque nodes (unknown/any/…) accept anything: nothing to prune inside.
+  return value;
+}
+
 function fixtures() {
   return loadJson("fixtures.json") as {
     tools: Record<
@@ -525,7 +599,7 @@ describe("kb/1 protocol catalog", () => {
     ).toBe(true);
   });
 
-  it("emits closed validating JSON Schema artifacts", () => {
+  it("emits closed inputs and open published outputs", () => {
     const raw = readFileSync(join(PROTOCOL_DIR, "schema.json"), "utf8");
     expect(raw).not.toContain("unsupported:");
     const artifact = loadJson("schema.json") as {
@@ -535,8 +609,10 @@ describe("kb/1 protocol catalog", () => {
       const row = artifact.tools[name];
       expect(row?.input.type, `${name}.input`).toBe("object");
       expect(row?.output.type, `${name}.output`).toBe("object");
+      // Inputs stay closed so a wrong argument is still refused; published
+      // outputs are open at every level so an answer may gain fields.
       expect(row?.input.additionalProperties, `${name}.input`).toBe(false);
-      expect(row?.output.additionalProperties, `${name}.output`).toBe(false);
+      expect(row?.output.additionalProperties, `${name}.output`).toBe(true);
     }
   });
 
@@ -611,9 +687,16 @@ describe("kb/1 fixtures corpus", () => {
     );
     expect(labels("knowledge_changes_apply")).toContain("dream-body-over-64kib-utf8");
     expect(labels("knowledge_documents_get")).toContain("null-optional-rev");
+    // Only the runtime Zod output schemas must reject an unknown field — the
+    // published artifact is deliberately open, so its verdict is not checked
+    // for this label. Every other output verdict still has to agree.
     for (const name of KB_TOOL_NAMES) {
       expect(
-        corpus.tools[name].invalidOutputs.some((entry) => entry.label === "unknown-field"),
+        corpus.tools[name].invalidOutputs.some(
+          (entry) =>
+            entry.label === "unknown-field" &&
+            schemaFor(name).output.safeParse(entry.value).success === false,
+        ),
         name,
       ).toBe(true);
     }
@@ -975,6 +1058,15 @@ describe("kb/1 artifact validation contract", () => {
         ).toBe(true);
       }
       for (const invalid of row.invalidOutputs) {
+        if (runtimeRejectsOnlyByAdditionalProperties(schemaFor(name).output, invalid.value)) {
+          // The published output artifact is open by contract: a case the
+          // runtime refuses only because of an added field must validate here.
+          expect(
+            validateAgainstArtifact(tools[name].output, invalid.value),
+            `${name}:${invalid.label}`,
+          ).toBe(true);
+          continue;
+        }
         expect(
           validateAgainstArtifact(tools[name].output, invalid.value),
           `${name}:${invalid.label}`,

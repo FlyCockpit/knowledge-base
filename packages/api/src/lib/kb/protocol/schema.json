@@ -141,7 +141,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -184,7 +184,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -276,7 +276,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -371,11 +371,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "hash": {
                   "pattern": "^sha256:[0-9a-f]{64}$",
@@ -497,7 +497,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -540,7 +540,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -632,7 +632,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -729,10 +729,10 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "kb": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "attachmentLocator": {
                 "maxLength": 2048,
@@ -887,7 +887,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "operationId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -933,10 +933,10 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "index": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "activeGenerationId": {
                 "anyOf": [
@@ -1060,7 +1060,7 @@
               "progress": {
                 "anyOf": [
                   {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "done": {
                         "maximum": 9007199254740991,
@@ -1145,7 +1145,7 @@
             "type": "object"
           },
           "kb": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "attachmentLocator": {
                 "maxLength": 2048,
@@ -1284,11 +1284,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "attachmentLocator": {
                   "maxLength": 2048,
@@ -1465,10 +1465,10 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "kb": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "attachmentLocator": {
                 "maxLength": 2048,
@@ -2018,7 +2018,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -2061,7 +2061,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -2153,7 +2153,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -2288,7 +2288,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -2331,7 +2331,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -2423,7 +2423,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -2531,7 +2531,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -2574,7 +2574,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -2666,7 +2666,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -2750,11 +2750,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "assetRefs": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "hash": {
                   "pattern": "^sha256:[0-9a-f]{64}$",
@@ -2814,7 +2814,7 @@
           },
           "documentCitations": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "label": {
                   "maxLength": 240,
@@ -2858,7 +2858,7 @@
               "properties": {
                 "citations": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "label": {
                         "maxLength": 240,
@@ -2961,11 +2961,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "blobSha": {
                   "pattern": "^[0-9a-f]{40}$",
@@ -3111,7 +3111,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "baseRevision": {
             "pattern": "^[0-9a-f]{40}$",
@@ -3154,7 +3154,7 @@
           "proposal": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "authorActorKey": {
                     "maxLength": 256,
@@ -3246,7 +3246,7 @@
           },
           "warnings": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "code": {
                   "const": "ASSET_STILL_REFERENCED",
@@ -3321,10 +3321,10 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "index": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "activeGenerationId": {
                 "anyOf": [
@@ -3448,7 +3448,7 @@
               "progress": {
                 "anyOf": [
                   {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "done": {
                         "maximum": 9007199254740991,
@@ -3535,7 +3535,7 @@
           "profile": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "contextTokens": {
                     "anyOf": [
@@ -3683,7 +3683,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "generationId": {
             "pattern": "^[a-z0-9]{24,32}$",
@@ -3749,7 +3749,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "contentHash": {
             "anyOf": [
@@ -3765,7 +3765,7 @@
           "error": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "code": {
                     "enum": [
@@ -3824,7 +3824,7 @@
             "type": "string"
           },
           "progress": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "doneBytes": {
                 "maximum": 9007199254740991,
@@ -3939,7 +3939,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "released": {
             "const": true,
@@ -4006,7 +4006,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "contentHash": {
             "anyOf": [
@@ -4022,7 +4022,7 @@
           "error": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "code": {
                     "enum": [
@@ -4081,7 +4081,7 @@
             "type": "string"
           },
           "progress": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "doneBytes": {
                 "maximum": 9007199254740991,
@@ -4190,7 +4190,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "contentHash": {
             "anyOf": [
@@ -4206,7 +4206,7 @@
           "error": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "code": {
                     "enum": [
@@ -4265,7 +4265,7 @@
             "type": "string"
           },
           "progress": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "doneBytes": {
                 "maximum": 9007199254740991,
@@ -4382,7 +4382,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "generationId": {
             "pattern": "^[a-z0-9]{24,32}$",
@@ -4440,7 +4440,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "activeGenerationId": {
             "anyOf": [
@@ -4564,7 +4564,7 @@
           "progress": {
             "anyOf": [
               {
-                "additionalProperties": false,
+                "additionalProperties": true,
                 "properties": {
                   "done": {
                     "maximum": 9007199254740991,
@@ -4710,14 +4710,14 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "operationId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "pr": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "authorActorKey": {
                 "maxLength": 256,
@@ -4865,11 +4865,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "files": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "afterBlobSha": {
                   "anyOf": [
@@ -4924,7 +4924,7 @@
             ]
           },
           "pr": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "authorActorKey": {
                 "maxLength": 256,
@@ -5004,12 +5004,12 @@
           },
           "touchedAssets": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "after": {
                   "anyOf": [
                     {
-                      "additionalProperties": false,
+                      "additionalProperties": true,
                       "properties": {
                         "hash": {
                           "pattern": "^sha256:[0-9a-f]{64}$",
@@ -5061,7 +5061,7 @@
                 "before": {
                   "anyOf": [
                     {
-                      "additionalProperties": false,
+                      "additionalProperties": true,
                       "properties": {
                         "hash": {
                           "pattern": "^sha256:[0-9a-f]{64}$",
@@ -5190,11 +5190,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "authorActorKey": {
                   "maxLength": 256,
@@ -5427,14 +5427,14 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "operationId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "pr": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "authorActorKey": {
                 "maxLength": 256,
@@ -5568,10 +5568,10 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "envelope": {
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {
               "algorithm": {
                 "const": "X25519-HKDF-SHA256-AES256GCM",
@@ -5692,7 +5692,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "freshness": {
             "enum": [
@@ -5716,7 +5716,7 @@
             "items": {
               "anyOf": [
                 {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "code": {
                       "const": "EMBEDDING_REBUILD_PENDING",
@@ -5743,7 +5743,7 @@
                   "type": "object"
                 },
                 {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "code": {
                       "const": "LEXICAL_ONLY",
@@ -5789,11 +5789,11 @@
           },
           "results": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "assetRefs": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "hash": {
                         "pattern": "^sha256:[0-9a-f]{64}$",
@@ -5869,7 +5869,7 @@
                 },
                 "documentCitations": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "label": {
                         "maxLength": 240,
@@ -5991,7 +5991,7 @@
                   "type": "string"
                 },
                 "span": {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "endByte": {
                       "maximum": 9007199254740991,
@@ -6111,11 +6111,11 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "knowledgeBases": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "freshness": {
                   "anyOf": [
@@ -6165,7 +6165,7 @@
                   "items": {
                     "anyOf": [
                       {
-                        "additionalProperties": false,
+                        "additionalProperties": true,
                         "properties": {
                           "code": {
                             "const": "EMBEDDING_REBUILD_PENDING",
@@ -6192,7 +6192,7 @@
                         "type": "object"
                       },
                       {
-                        "additionalProperties": false,
+                        "additionalProperties": true,
                         "properties": {
                           "code": {
                             "const": "LEXICAL_ONLY",
@@ -6292,11 +6292,11 @@
           },
           "results": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "assetRefs": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "hash": {
                         "pattern": "^sha256:[0-9a-f]{64}$",
@@ -6372,7 +6372,7 @@
                 },
                 "documentCitations": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "label": {
                         "maxLength": 240,
@@ -6499,7 +6499,7 @@
                   "type": "string"
                 },
                 "span": {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "endByte": {
                       "maximum": 9007199254740991,
@@ -6770,7 +6770,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "freshness": {
             "enum": [
@@ -6794,7 +6794,7 @@
             "items": {
               "anyOf": [
                 {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "code": {
                       "const": "EMBEDDING_REBUILD_PENDING",
@@ -6821,7 +6821,7 @@
                   "type": "object"
                 },
                 {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "code": {
                       "const": "LEXICAL_ONLY",
@@ -6867,11 +6867,11 @@
           },
           "items": {
             "items": {
-              "additionalProperties": false,
+              "additionalProperties": true,
               "properties": {
                 "assetRefs": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "hash": {
                         "pattern": "^sha256:[0-9a-f]{64}$",
@@ -6947,7 +6947,7 @@
                 },
                 "documentCitations": {
                   "items": {
-                    "additionalProperties": false,
+                    "additionalProperties": true,
                     "properties": {
                       "label": {
                         "maxLength": 240,
@@ -7069,7 +7069,7 @@
                   "type": "string"
                 },
                 "span": {
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "properties": {
                     "endByte": {
                       "maximum": 9007199254740991,
@@ -7195,7 +7195,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "bytesBase64": {
             "minLength": 1,
@@ -7313,7 +7313,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "expiresAt": {
             "pattern": "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?Z$",
@@ -7384,7 +7384,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "contentHash": {
             "pattern": "^sha256:[0-9a-f]{64}$",
@@ -7492,7 +7492,7 @@
       },
       "output": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "offset": {
             "maximum": 9007199254740991,

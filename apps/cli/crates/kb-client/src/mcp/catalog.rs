@@ -17,12 +17,39 @@ pub fn catalog() -> Result<Value, schema::SchemaViolation> {
 fn local_rows() -> Result<Vec<Value>, schema::SchemaViolation> {
     Ok(Advertised::local()?.tools)
 }
-/// The kb/1 envelope around a tool's pinned output schema.
+/// The kb/1 envelope around a tool's pinned output schema. Open at every
+/// level: an assistant that pinned an older catalog keeps working when a newer
+/// server adds fields to an answer.
 pub(crate) fn output_envelope(name: ToolName) -> Result<Value, schema::SchemaViolation> {
     let (_, output) = schema::tool_schemas(name.as_str())?;
-    Ok(
+    Ok(open_objects(
         json!({"type":"object","additionalProperties":false,"required":["schemaVersion","data"],"properties":{"schemaVersion":{"const":"kb/1"},"data":output}}),
-    )
+    ))
+}
+/// Recursively flip every boolean `additionalProperties` to `true` in a
+/// published output schema (inputs never pass through here). Schema-valued
+/// `additionalProperties` maps are left as the pinned schema wrote them.
+pub(crate) fn open_objects(node: Value) -> Value {
+    match node {
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, value)| {
+                    let opened = match (&key, value) {
+                        (key, candidate)
+                            if key == "additionalProperties" && candidate == Value::Bool(false) =>
+                        {
+                            Value::Bool(true)
+                        }
+                        (_, value) => open_objects(value),
+                    };
+                    (key, opened)
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(open_objects).collect()),
+        opened => opened,
+    }
 }
 /// One advertised row: the given description and input schema, the pinned
 /// output envelope and the catalog's annotations.
@@ -349,7 +376,9 @@ impl Advertised {
             required.retain(|key| key != SERVER_ARGUMENT);
         }
         row["description"] = json!(description);
-        let joined = row["outputSchema"]["properties"]["data"].clone();
+        // Both branches are published output schemas: open at every level.
+        let joined = open_objects(row["outputSchema"]["properties"]["data"].clone());
+        let output = open_objects(output);
         row["outputSchema"]["properties"]["data"] = json!({"anyOf":[joined, output]});
         routing.federated = Some(name);
         Ok(self)

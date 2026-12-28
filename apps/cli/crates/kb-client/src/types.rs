@@ -687,7 +687,7 @@ pub struct IndexStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RebuildPendingNotice {
     pub kb_id: KbId,
     pub code: RebuildPendingCode,
@@ -695,7 +695,7 @@ pub struct RebuildPendingNotice {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LexicalOnlyNotice {
     pub kb_id: KbId,
     pub code: LexicalOnlyCode,
@@ -726,14 +726,14 @@ pub struct ProviderSummary {
 
 /// Untrusted citation text; render clickable only for safe schemes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocCitation {
     pub label: String,
     pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssetRef {
     pub path: KbPath,
     pub hash: ContentHash,
@@ -771,7 +771,7 @@ pub struct DocumentListItem {
 /// Token ordinals are source-body whitespace-word ordinals; bytes are UTF-8
 /// body bytes after front matter. Ends are exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CitationSpan {
     pub start_token: u64,
     pub end_token: u64,
@@ -792,7 +792,7 @@ pub enum PageKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CitationHit {
     pub knowledge_base_id: KbId,
     pub knowledge_base_name: String,
@@ -872,7 +872,7 @@ impl SearchAllStatus {
 
 /// One `knowledge_search_all` row. Searched rows carry the base's index fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchAllBase {
     pub kb_id: KbId,
     pub status: SearchAllStatus,
@@ -892,7 +892,7 @@ pub struct SearchAllBase {
 
 /// Search results can carry additive fields from a verified remote schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchAllOutput {
     pub results: Vec<SearchAllHit>,
     pub order: RankInterleaved,

@@ -344,7 +344,7 @@ describe("server/local stdio parity", () => {
       expect(t.inputSchema).toEqual(advertised.tools[t.name as keyof typeof advertised.tools]);
       expect(t.outputSchema).toEqual({
         type: "object",
-        additionalProperties: false,
+        additionalProperties: true,
         required: ["schemaVersion", "data"],
         properties: { schemaVersion: { const: "kb/1" }, data: row.output },
       });

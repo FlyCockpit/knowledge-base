@@ -125,7 +125,10 @@ pub fn input_compatible(pinned: &Value, advertised: &Value) -> bool {
 /// the input schema and outer envelope separately.
 pub fn output_compatible(pinned: &Value, server: &Value) -> Result<(), SchemaViolation> {
     schema::audit_schema(server)?;
-    if extends(pinned, server) {
+    // Published output schemas are open at every level, and older servers
+    // pinned closed ones: either boolean at either side must never decide
+    // compatibility by itself (extra fields stay governed by `extends`).
+    if extends(&open_booleans(pinned), &open_booleans(server)) {
         return Ok(());
     }
     Err(SchemaViolation {
@@ -135,6 +138,29 @@ pub fn output_compatible(pinned: &Value, server: &Value) -> Result<(), SchemaVio
         min: None,
         max: None,
     })
+}
+
+/// Replace every boolean `additionalProperties` with `true` throughout the
+/// schema so closedness never decides compatibility; schema-valued
+/// `additionalProperties` maps are compared verbatim by `extends`.
+fn open_booleans(node: &Value) -> Value {
+    match node {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    let opened = if key == "additionalProperties" && value.is_boolean() {
+                        Value::Bool(true)
+                    } else {
+                        open_booleans(value)
+                    };
+                    (key.clone(), opened)
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(open_booleans).collect()),
+        other => other.clone(),
+    }
 }
 
 fn strings(value: &Value) -> Option<HashSet<&str>> {
@@ -162,21 +188,30 @@ fn extends(pinned: &Value, server: &Value) -> bool {
                         return false;
                     };
                     let required = old.get("required").and_then(strings);
-                    let closed = old.get("additionalProperties") == Some(&Value::Bool(false));
-                    // The separate required-fields check keeps required fields identical:
-                    // a newer server may add optional properties (when closed), and an older
-                    // server may omit properties that are optional in pinned.
+                    // Boolean closedness is canonicalized open on both sides, so
+                    // a pinned property missing on the server (older server) and an
+                    // added optional server property (newer server) are both
+                    // additive. Shared properties
+                    // must still extend recursively, and keyword drift on one is
+                    // refused by the exact key comparison in [`extends`].
                     before.iter().all(|(name, child)| match after.get(name) {
                         Some(other) => extends(child, other),
-                        None => {
-                            closed
-                                && !required
-                                    .as_ref()
-                                    .is_some_and(|fields| fields.contains(name.as_str()))
-                        }
-                    }) && (closed || after.keys().all(|name| before.contains_key(name)))
+                        None => !required
+                            .as_ref()
+                            .is_some_and(|fields| fields.contains(name.as_str())),
+                    })
                 }
-                "required" => strings(before).is_some_and(|fields| strings(after) == Some(fields)),
+                // A newer server may always send a field the pinned schema does not know;
+                // the fields it does know keep their exact requiredness.
+                "required" => strings(before)
+                    .zip(strings(after))
+                    .is_some_and(|(before, after)| {
+                        let known = old.get("properties").and_then(Value::as_object);
+                        before.is_subset(&after)
+                            && after.difference(&before).all(|name| {
+                                known.is_some_and(|properties| !properties.contains_key(*name))
+                            })
+                    }),
                 "enum" => strings(before)
                     .zip(strings(after))
                     .is_some_and(|(before, after)| before.is_subset(&after)),
@@ -215,7 +250,7 @@ mod tests {
         assert!(output_compatible(&server, &pinned).is_err());
 
         server["items"]["required"] = json!(["status", "hint"]);
-        assert!(output_compatible(&pinned, &server).is_err());
+        assert!(output_compatible(&pinned, &server).is_ok());
 
         server["items"]["required"] = json!(["status"]);
         server["items"]["properties"]["hint"] = json!({"pattern": "^.*$"});
@@ -378,6 +413,59 @@ mod tests {
         assert_eq!(decoded.results[0].display_title, None);
         assert_eq!(decoded.results[0].kind, None);
         assert!(decoded.results[0].section.is_empty());
+    }
+
+    #[test]
+    fn closed_and_open_published_outputs_stay_additive_compatible() {
+        // A 1.1.x/1.2.0 server pins closed outputs; a 1.2.1+ server publishes
+        // open ones. Only the boolean differs: extra fields stay governed by
+        // the property rules on both sides.
+        let closed = json!({
+            "type": "object", "additionalProperties": false,
+            "required": ["results"],
+            "properties": {"results": {
+                "type": "array", "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["path"],
+                    "properties": {"path": {"type": "string"}}
+                }
+            }}
+        });
+        let mut open = closed.clone();
+        open["additionalProperties"] = json!(true);
+        open["properties"]["results"]["items"]["additionalProperties"] = json!(true);
+        assert!(output_compatible(&closed, &open).is_ok());
+        assert!(output_compatible(&open, &closed).is_ok());
+        // A new field may be always present; a known one may not become required.
+        let mut extra_required = open.clone();
+        extra_required["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("extra"));
+        extra_required["properties"]["extra"] = json!({"type": "boolean"});
+        assert!(output_compatible(&closed, &extra_required).is_ok());
+        assert!(output_compatible(&extra_required, &closed).is_err());
+        let mut known_optional = closed.clone();
+        known_optional["properties"]["extra"] = json!({"type": "boolean"});
+        assert!(output_compatible(&known_optional, &extra_required).is_err());
+        // An older server may omit an optional pinned property.
+        let mut missing_optional = closed.clone();
+        missing_optional["properties"]["hint"] = json!({"type": "string"});
+        assert!(output_compatible(&missing_optional, &closed).is_ok());
+        // A newer server may add an optional property, on either spelling.
+        let mut extra_optional = closed.clone();
+        extra_optional["properties"]["hint"] = json!({"type": "string"});
+        assert!(output_compatible(&closed, &extra_optional).is_ok());
+        assert!(output_compatible(&open, &extra_optional).is_ok());
+        // A shared property may not drift.
+        let mut drifted = open.clone();
+        drifted["properties"]["results"]["items"]["properties"]["path"]["maxLength"] = json!(4);
+        assert!(output_compatible(&closed, &drifted).is_err());
+        // The old refusal of an opened input schema is untouched.
+        let pinned_input = crate::schema::advertised_input("knowledge_search").unwrap();
+        let mut opened_input = pinned_input.clone();
+        opened_input["additionalProperties"] = json!(true);
+        assert!(!input_compatible(pinned_input, &opened_input));
     }
 
     #[test]

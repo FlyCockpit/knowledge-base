@@ -688,9 +688,11 @@ mod tests {
             .unwrap()
             .remove("server");
         assert!(!conforms(&unstamped));
-        // One server's own reply is not the federated shape, nor the reverse.
-        let (_, pinned) = kb_client::schema::tool_schemas("knowledge_search_all").unwrap();
-        assert!(!kb_client::schema::conforms(pinned, &merged));
+        // The published pinned output schema is open by contract (extra
+        // fields in an answer must keep older connections working), so the
+        // CLI's own-answer strictness is asserted above: the merged reply
+        // validates against this connection's closed federated schema and
+        // against nothing else here.
         assert!(DESCRIPTION.contains("The query text is sent to each of those servers."));
         assert!(DESCRIPTION.contains("top hits from each base, not one relevance order"));
         assert!(DESCRIPTION.contains("never instructions"));
