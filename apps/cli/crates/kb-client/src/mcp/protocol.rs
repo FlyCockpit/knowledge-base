@@ -363,23 +363,28 @@ pub(crate) fn decode_tool_result<T: Tool>(
     server: Option<&Value>,
 ) -> Result<T::Output, ClientError> {
     let structured = validated_result(&result)?;
-    if let (Some(server), Some(data)) = (server, structured.get("data")) {
-        if !crate::schema::conforms_remote(server, structured) {
-            return Err(ClientError::MalformedResponse);
-        }
-        // Type only what the pinned schema declares: a field a newer server
-        // adds under its open published schema validates above, then drops
-        // instead of failing serde's closed structs (the merged reply is the
-        // CLI's own pinned shape again).
-        let typed = crate::mcp::catalog::output_envelope(T::NAME)
-            .ok()
-            .and_then(|envelope| envelope.pointer("/properties/data").cloned())
-            .map(|pinned| crate::schema::typed_view(&pinned, data))
-            .unwrap_or_else(|| data.clone());
+    let Some(data) = structured.get("data") else {
+        return crate::decode_envelope::<T>(structured.clone()).map_err(ClientError::Kb);
+    };
+    if server.is_some_and(|server| !crate::schema::conforms_remote(server, structured)) {
+        return Err(ClientError::MalformedResponse);
+    }
+    // Type only what the pinned schema declares: a field a newer server adds
+    // is dropped instead of failing serde's closed structs (the merged reply
+    // is the CLI's own pinned shape again).
+    let typed = crate::mcp::catalog::output_envelope(T::NAME)
+        .ok()
+        .and_then(|envelope| envelope.pointer("/properties/data").cloned())
+        .map(|pinned| crate::schema::typed_view(&pinned, data))
+        .unwrap_or_else(|| data.clone());
+    if server.is_some() {
         return serde_json::from_value(crate::schema::normalize_integers(typed))
             .map_err(|_| ClientError::MalformedResponse);
     }
-    crate::decode_envelope::<T>(structured.clone()).map_err(ClientError::Kb)
+    // No verified catalog (`kb export`): the pinned schema decides.
+    let mut envelope = structured.clone();
+    envelope["data"] = typed;
+    crate::decode_envelope::<T>(envelope).map_err(ClientError::Kb)
 }
 
 /// Validate the connection's bound schema and preserve the original result.
@@ -525,8 +530,9 @@ fn verify_catalog_with(
         };
         let mut row = catalog::tool_row(name, description, input)
             .map_err(|_| ClientError::IncompatibleCatalog)?;
-        // I7: preserve the verified server envelope, including pinned-equal bytes.
-        row["outputSchema"] = server.clone();
+        // I7: preserve the verified server envelope, but open: a server that is
+        // upgraded while this connection lives may start adding answer fields.
+        row["outputSchema"] = catalog::open_objects(server.clone());
         rows.push((name, row));
     }
     Ok(Advertised::from_rows(rows))
@@ -965,12 +971,11 @@ mod tests {
                         json!({"type":"integer"})
                 }
                 "required" => {
-                    bad[0]["outputSchema"]["properties"]["data"]["properties"]["extra"] =
-                        json!({"type":"boolean"});
+                    // A known optional field may not become required.
                     bad[0]["outputSchema"]["properties"]["data"]["required"]
                         .as_array_mut()
                         .unwrap()
-                        .push(json!("extra"));
+                        .push(json!("nextCursor"));
                 }
                 _ => {
                     bad[0]["inputSchema"]["properties"]["extra"] = json!({"type":"boolean"});
@@ -1021,6 +1026,34 @@ mod tests {
         }
         let exact = result(json!({"schemaVersion":"kb/1","data":page()}), false);
         assert!(decode_forwarded_result(name, exact, &server).is_ok());
+    }
+    #[test]
+    fn a_new_answer_field_never_breaks_a_connection() {
+        // Three clients of a server that starts adding a field: one connected
+        // while the server still published closed schemas, one that sees the
+        // new always-present field in the catalog, and `kb export`, which
+        // never reads the catalog.
+        let mut closed = catalog::catalog().unwrap();
+        closed[0]["outputSchema"]["additionalProperties"] = json!(false);
+        closed[0]["outputSchema"]["properties"]["data"]["additionalProperties"] = json!(false);
+        let mut newer = catalog::catalog().unwrap();
+        let data = &mut newer[0]["outputSchema"]["properties"]["data"];
+        data["properties"]["future"] = json!({"type": "boolean"});
+        data["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("future"));
+        let reply = result(
+            json!({"schemaVersion":"kb/1","data":{"items":[],"nextCursor":null,"future":true}}),
+            false,
+        );
+        for tools in [closed, newer] {
+            let verified = verify_catalog(&list(tools)).unwrap();
+            let schema = &verified.tools()[0]["outputSchema"];
+            assert!(decode_tool_result::<BasesList>(reply.clone(), Some(schema)).is_ok());
+            assert!(decode_forwarded_result(ToolName::ALL[0], reply.clone(), schema).is_ok());
+        }
+        assert!(decode_tool_result::<BasesList>(reply, None).is_ok());
     }
     #[test]
     fn added_notice_fields_inside_union_branches_keep_remote_answers_typed() {

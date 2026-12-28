@@ -191,7 +191,7 @@ fn extends(pinned: &Value, server: &Value) -> bool {
                     // Boolean closedness is canonicalized open on both sides, so
                     // a pinned property missing on the server (older server) and an
                     // added optional server property (newer server) are both
-                    // additive while `required` stays identical. Shared properties
+                    // additive. Shared properties
                     // must still extend recursively, and keyword drift on one is
                     // refused by the exact key comparison in [`extends`].
                     before.iter().all(|(name, child)| match after.get(name) {
@@ -201,7 +201,17 @@ fn extends(pinned: &Value, server: &Value) -> bool {
                             .is_some_and(|fields| fields.contains(name.as_str())),
                     })
                 }
-                "required" => strings(before).is_some_and(|fields| strings(after) == Some(fields)),
+                // A newer server may always send a field the pinned schema does not know;
+                // the fields it does know keep their exact requiredness.
+                "required" => strings(before)
+                    .zip(strings(after))
+                    .is_some_and(|(before, after)| {
+                        let known = old.get("properties").and_then(Value::as_object);
+                        before.is_subset(&after)
+                            && after.difference(&before).all(|name| {
+                                known.is_some_and(|properties| !properties.contains_key(*name))
+                            })
+                    }),
                 "enum" => strings(before)
                     .zip(strings(after))
                     .is_some_and(|(before, after)| before.is_subset(&after)),
@@ -240,7 +250,7 @@ mod tests {
         assert!(output_compatible(&server, &pinned).is_err());
 
         server["items"]["required"] = json!(["status", "hint"]);
-        assert!(output_compatible(&pinned, &server).is_err());
+        assert!(output_compatible(&pinned, &server).is_ok());
 
         server["items"]["required"] = json!(["status"]);
         server["items"]["properties"]["hint"] = json!({"pattern": "^.*$"});
@@ -426,14 +436,18 @@ mod tests {
         open["properties"]["results"]["items"]["additionalProperties"] = json!(true);
         assert!(output_compatible(&closed, &open).is_ok());
         assert!(output_compatible(&open, &closed).is_ok());
-        // Extra fields keep their rules: a required extra is refused either way.
+        // A new field may be always present; a known one may not become required.
         let mut extra_required = open.clone();
         extra_required["required"]
             .as_array_mut()
             .unwrap()
             .push(json!("extra"));
         extra_required["properties"]["extra"] = json!({"type": "boolean"});
-        assert!(output_compatible(&closed, &extra_required).is_err());
+        assert!(output_compatible(&closed, &extra_required).is_ok());
+        assert!(output_compatible(&extra_required, &closed).is_err());
+        let mut known_optional = closed.clone();
+        known_optional["properties"]["extra"] = json!({"type": "boolean"});
+        assert!(output_compatible(&known_optional, &extra_required).is_err());
         // An older server may omit an optional pinned property.
         let mut missing_optional = closed.clone();
         missing_optional["properties"]["hint"] = json!({"type": "string"});
@@ -451,7 +465,7 @@ mod tests {
         let pinned_input = crate::schema::advertised_input("knowledge_search").unwrap();
         let mut opened_input = pinned_input.clone();
         opened_input["additionalProperties"] = json!(true);
-        assert!(!input_compatible(&pinned_input, &opened_input));
+        assert!(!input_compatible(pinned_input, &opened_input));
     }
 
     #[test]
