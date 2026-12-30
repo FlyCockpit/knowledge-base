@@ -636,7 +636,9 @@ fn timeout_shutdown_empty_batch_and_narrowed_principal_have_no_late_result() {
         let r = register(&s, &k);
         let h = Stalled;
         let d = Resolver::new(&[&["8.8.8.8"]]);
-        let ctl = ProviderControl::with_timeout(Duration::from_millis(250));
+        // The budget also covers the store writes before the call. It must
+        // outlast them on a slow disk, so that it ends at the stalled target.
+        let ctl = ProviderControl::with_timeout(Duration::from_secs(3));
         assert!(matches!(
             s.provider_probe(
                 &s.owner(),

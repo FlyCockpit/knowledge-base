@@ -160,6 +160,14 @@ impl HeldLock {
     }
 }
 
+/// Why a child's lease admission stopped waiting: its caller cancelled the
+/// operation, or time ran out.
+pub(crate) fn admission_ended() -> StoreError {
+    OperationDeadline::check()
+        .err()
+        .unwrap_or(StoreError::DeadlineExceeded)
+}
+
 // The managed handle pins root identity. Registry candidates must match both
 // that directory and its current lock file: an old guard for a retired root
 // or lock inode must never supply ownership to a replacement store's child.
@@ -446,7 +454,7 @@ impl WriteGuard {
         );
         result.map_err(|error| {
             if error.kind() == std::io::ErrorKind::TimedOut {
-                StoreError::DeadlineExceeded
+                admission_ended()
             } else {
                 StoreError::Io(error)
             }
