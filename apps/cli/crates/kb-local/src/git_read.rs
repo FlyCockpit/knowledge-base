@@ -634,10 +634,7 @@ impl GitRepo {
     /// identity-matched store lease, including guards on another thread and
     /// repos opened before acquisition. No call site may spawn Git directly.
     fn spawn(&self, command: Command, input: Input) -> Result<ProcessChild, GitError> {
-        OperationDeadline::check().map_err(|error| match error {
-            StoreError::OperationAborted(ErrorCode::Cancelled) => GitError::Cancelled,
-            _ => GitError::Timeout,
-        })?;
+        OperationDeadline::check().map_err(|error| operation_ended(&error))?;
         if let Some(paths) = &self.store {
             paths
                 .check_no_follow(&self.git_dir)
@@ -1189,12 +1186,20 @@ impl GitRepo {
     }
 }
 
-/// A lease admission past its deadline is a timeout, not a storage fault.
+/// A lease admission that was cancelled or ran out of time is not a storage
+/// fault.
 fn admission_error(error: std::io::Error) -> GitError {
     if error.kind() == std::io::ErrorKind::TimedOut {
-        GitError::Timeout
+        operation_ended(&crate::locks::admission_ended())
     } else {
         GitError::Io(error)
+    }
+}
+
+fn operation_ended(error: &StoreError) -> GitError {
+    match error {
+        StoreError::OperationAborted(ErrorCode::Cancelled) => GitError::Cancelled,
+        _ => GitError::Timeout,
     }
 }
 
@@ -1718,6 +1723,60 @@ mod batch_cancel_tests {
         );
         drop(scope);
         assert!(repo.branch_tips().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Git waits for the store lock here, so the operation ends inside the
+    /// admission, past the check at the start of `spawn`.
+    fn end_while_waiting(cancelled: bool) -> GitError {
+        let root = std::env::temp_dir().join(format!(
+            "kb-git-admission-{}",
+            crate::state::new_uuid_v4().expect("uuid")
+        ));
+        let store = crate::Store::open(&root).expect("store");
+        let holder = crate::paths::open_no_follow(
+            &store.paths.store_lock_file(),
+            std::fs::OpenOptions::new().read(true).write(true),
+        )
+        .expect("lock file");
+        holder.try_lock().expect("hold the store lock");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let budget = if cancelled { 60_000 } else { 100 };
+        let scope = OperationDeadline::bounded(
+            Instant::now() + Duration::from_millis(budget),
+            cancel.clone(),
+        );
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.store(cancelled, Ordering::Release);
+        });
+        let mut command = Command::new("git");
+        command.arg("--version");
+        #[cfg(unix)]
+        let result = crate::locks::spawn_git(command, Some(&store.paths));
+        #[cfg(windows)]
+        let result = crate::locks::spawn_git(command, Some(&store.paths), Input::Null);
+        let Err(error) = result else {
+            panic!("Git must not start without the store lock")
+        };
+        let error = admission_error(error);
+        stopper.join().expect("stopper");
+        drop(scope);
+        drop(holder);
+        drop(store);
+        std::fs::remove_dir_all(root).expect("cleanup");
+        error
+    }
+
+    #[test]
+    fn a_wait_for_the_store_lock_reports_why_it_ended() {
+        assert!(matches!(end_while_waiting(true), GitError::Cancelled));
+        assert!(matches!(end_while_waiting(false), GitError::Timeout));
     }
 }
 
