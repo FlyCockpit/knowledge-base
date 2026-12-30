@@ -75,7 +75,7 @@ overrides:
   # its types so a plugin stops being assignable to BetterAuthPlugin.
   # kysely is only used transitively via better-auth here.
   kysely: 0.29.6
-  # node-tar highs, all fixed in 8.0.2. cmake-js 8.0.0 (the latest) still declares
+  # node-tar highs, all fixed in 8.1.5 (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj). cmake-js 8.0.0 (the latest) still declares
   # ^7.5.6, and the latest node-llama-cpp still uses it. cmake-js only calls
   # tar.extract(), to unpack Node headers; patches/cmake-js@8.0.0.patch ports that
   # call to tar 8. Drop once cmake-js allows it.
@@ -84,7 +84,7 @@ overrides:
   # GHSA-gvrf-jx37-rjv5, GHSA-hqgx-p3r3-2cfg, GHSA-jmj2-9c5q-vw73, GHSA-mhqm-9wj8-w7r4,
   # GHSA-mpg7-vg3p-wc3m, GHSA-ph3c-p786-j4rp, GHSA-qv2w-fc3h-pm27, GHSA-rgjp-p5j7-w36x,
   # GHSA-wpwg-r92p-fjjh
-  "cmake-js@8.0.0>tar": 8.0.2
+  "cmake-js@8.0.0>tar": 8.1.5
   # Reached via prisma>@prisma/studio-core>@visx/*, which still declare
   # lodash ^4.17.21.
   lodash@<4.18.0: ">=4.18.0" # GHSA-r5fr-rjxr-66jc (code injection via _.template)

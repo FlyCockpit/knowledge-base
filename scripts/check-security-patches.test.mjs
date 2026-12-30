@@ -68,7 +68,7 @@ test("patched cmake-js unpacks headers with tar 8 and rejects bad downloads", {
   const worker = createRequire(new URL("../apps/worker/package.json", import.meta.url));
   const llama = createRequire(worker.resolve("node-llama-cpp"));
   const cmakeJs = createRequire(llama.resolve("cmake-js/package.json"));
-  assert.equal(cmakeJs("tar/package.json").version, "8.0.2");
+  assert.equal(cmakeJs("tar/package.json").version, "8.1.5");
   const Downloader = cmakeJs("./lib/downloader.js");
   let run = 0;
   const download = (path, options = {}) => {
