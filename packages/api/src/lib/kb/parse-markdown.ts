@@ -257,8 +257,7 @@ export function sealedReferenceScanSource(parsed: ParsedMarkdown, rawSource?: st
 }
 
 type YamlParseResult =
-  | { ok: true; value: Record<string, unknown> }
-  | { ok: false; issue: MarkdownIssue };
+  { ok: true; value: Record<string, unknown> } | { ok: false; issue: MarkdownIssue };
 
 type YamlNode =
   | { kind: "map"; target: Record<string, unknown>; indent: number }

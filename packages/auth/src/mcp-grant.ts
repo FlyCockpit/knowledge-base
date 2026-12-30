@@ -52,15 +52,10 @@ export type McpGrantRecord = {
 };
 
 export type McpGrantRejectReason =
-  | "missing-user"
-  | "missing-session"
-  | "tombstone"
-  | "inactive-on-refresh"
-  | "missing-consent";
+  "missing-user" | "missing-session" | "tombstone" | "inactive-on-refresh" | "missing-consent";
 
 export type McpGrantDecision =
-  | { action: "reuse"; grant: McpGrantRecord }
-  | { action: "reject"; reason: McpGrantRejectReason };
+  { action: "reuse"; grant: McpGrantRecord } | { action: "reject"; reason: McpGrantRejectReason };
 
 /** Exact-reference decision: a tombstone always rejects; refresh never creates. */
 export function resolveMcpGrantDecision(input: {

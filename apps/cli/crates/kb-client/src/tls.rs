@@ -52,7 +52,19 @@ impl std::error::Error for ProviderMismatch {}
 
 /// aws-lc-rs with the hybrid-first group order. Not FIPS.
 pub fn provider() -> CryptoProvider {
-    rustls::crypto::aws_lc_rs::default_provider()
+    use rustls::crypto::aws_lc_rs::kx_group;
+    // Pin the documented order instead of inheriting
+    // `default_provider()`'s groups: rustls 0.23.49 changed its default
+    // order to X25519MLKEM768, secp384r1, X25519, secp256r1, which would
+    // change the classical key share sent first.
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ];
+    provider
 }
 
 /// Install [`provider`] as the process default on the first call; every call

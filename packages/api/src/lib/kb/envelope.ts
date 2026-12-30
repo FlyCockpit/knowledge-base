@@ -8,12 +8,7 @@ const TAG_BYTES = 16;
 const RECORD_VERSION = 1;
 
 export type KbEncryptionPurpose =
-  | "sealed-literal"
-  | "provider-secret"
-  | "share-email"
-  | "deploy-key"
-  | "query-text"
-  | "mirror-key";
+  "sealed-literal" | "provider-secret" | "share-email" | "deploy-key" | "query-text" | "mirror-key";
 
 export interface KbSecretIdentity {
   aadVersion: number;

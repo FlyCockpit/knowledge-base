@@ -152,9 +152,7 @@ function parseClaim(userCode: string, data: unknown): DeviceClaim | null {
 }
 
 export type ClaimOutcome =
-  | { kind: "claimed"; claim: DeviceClaim }
-  | { kind: "unavailable" }
-  | { kind: "signIn" };
+  { kind: "claimed"; claim: DeviceClaim } | { kind: "unavailable" } | { kind: "signIn" };
 
 /** GET claim. Refusals are states; transport/server failures throw (inline retry; GET is repeatable). */
 export async function claimDevice(deps: DeviceDeps, userCode: string): Promise<ClaimOutcome> {

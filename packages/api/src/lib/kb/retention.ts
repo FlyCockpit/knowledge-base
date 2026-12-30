@@ -731,11 +731,7 @@ export async function scheduleKindBackfillRebuilds(options: RetentionOptions): P
 
 export type RetentionSchedule = "minute" | "hourly";
 export type RetentionClassName =
-  | "queryData"
-  | "stagedUploads"
-  | "generations"
-  | "operationReceipts"
-  | "auditEvents";
+  "queryData" | "stagedUploads" | "generations" | "operationReceipts" | "auditEvents";
 
 /**
  * Retention classes. Only the generations class touches the filesystem: it unlinks purged and
