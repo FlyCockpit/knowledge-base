@@ -446,8 +446,7 @@ async function lockAndDecide(tx: Tx, email: string): Promise<Decision> {
 }
 
 type Decision =
-  | { kind: "bootstrap_complete" | "email_not_allowed" }
-  | { kind: "open"; email: string };
+  { kind: "bootstrap_complete" | "email_not_allowed" } | { kind: "open"; email: string };
 
 /** The decision itself; `state` must come from `lockBootstrapState(tx)`. */
 async function decideLocked(

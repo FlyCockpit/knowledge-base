@@ -52,8 +52,7 @@ export function defaultCliReleaseBaseUrl(): string {
  * `source`: always a cargo build of the pinned commit.
  */
 export type CliInstallSource =
-  | { kind: "release"; baseUrl: string }
-  | { kind: "source"; rev: string };
+  { kind: "release"; baseUrl: string } | { kind: "source"; rev: string };
 
 /** `KB_CLI_SOURCE_REV` wins, then `KB_CLI_RELEASE_BASE_URL`, then this version's GitHub Release. */
 export function cliInstallSource(

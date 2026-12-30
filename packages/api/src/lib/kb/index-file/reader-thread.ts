@@ -27,8 +27,7 @@ import {
 } from "./reader";
 
 export type IndexReadTask =
-  | { kind: "hybrid"; input: HybridTaskInput }
-  | { kind: "queryless"; input: QuerylessTaskInput };
+  { kind: "hybrid"; input: HybridTaskInput } | { kind: "queryless"; input: QuerylessTaskInput };
 
 export type ReaderThreadData = {
   /** Marks a thread started by the index reader pool (never any other worker). */

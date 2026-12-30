@@ -20,8 +20,7 @@ export type KbAdmissionCode =
  * suspension (owner banned for a while, 2FA unmet) carries no detail.
  */
 export type KbAdmissionDetails =
-  | { reason: "WRITE_MODE"; required: McpAuthoringNeed }
-  | { reason: "CREDENTIAL_ENDED" };
+  { reason: "WRITE_MODE"; required: McpAuthoringNeed } | { reason: "CREDENTIAL_ENDED" };
 
 /** The UNAUTHORIZED refusal of a credential that can never be admitted again. */
 export function credentialEnded(): KbAdmissionError {

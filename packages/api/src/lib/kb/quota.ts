@@ -8,11 +8,7 @@ import { HeldLockLease, type LockQuery } from "./lock";
 import { KbAdmissionError } from "./principal";
 
 export type QuotaDimension =
-  | "OWNER_LIVE_KB"
-  | "KB_BRANCH"
-  | "KB_HISTORY_BYTES"
-  | "KB_LINEAGE_BYTES"
-  | "OWNER_LINEAGE_BYTES";
+  "OWNER_LIVE_KB" | "KB_BRANCH" | "KB_HISTORY_BYTES" | "KB_LINEAGE_BYTES" | "OWNER_LINEAGE_BYTES";
 
 export type QuotaReservationOutcome = "RESERVED" | "COMMITTED" | "RELEASED" | "EXPIRED";
 

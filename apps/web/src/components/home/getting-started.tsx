@@ -16,8 +16,7 @@ import {
 
 /** What a step's button does: open something on the page, or go somewhere. */
 type GettingStartedAction =
-  | { label: string; onClick: () => void }
-  | { label: string; link: LinkProps };
+  { label: string; onClick: () => void } | { label: string; link: LinkProps };
 
 export type GettingStartedStep = {
   id: string;

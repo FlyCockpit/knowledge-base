@@ -31,7 +31,7 @@ unicode-normalization = "0.1.26"
 # aws-lc-sys builds C code (C compiler; CMake only where its cc builder does not
 # cover the target; prebuilt NASM objects on Windows).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # Awaitable cancellation/deadlines and CPU-only encoding/decoding offload.
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "io-util"] }
 # Host adapters. `ring` (not used for TLS) provides SHA-1 (UUIDv5 attachment identity, Git blob SHAs), SHA-256, HKDF,

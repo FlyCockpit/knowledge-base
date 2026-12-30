@@ -32,8 +32,7 @@ import {
 } from "./quota";
 
 export type OfflineAssetConfig =
-  | { mode: "disk" }
-  | { mode: "s3"; locator: string; config: AssetS3Config };
+  { mode: "disk" } | { mode: "s3"; locator: string; config: AssetS3Config };
 export type AssetInventoryRow = { hash: string; size: number };
 const invalid = () => new Error("Invalid offline asset storage configuration");
 export function offlineAssetConfig(env: Record<string, string | undefined>): OfflineAssetConfig {

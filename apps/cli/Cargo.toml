@@ -75,7 +75,7 @@ base64 = "0.23.1"
 # fixture). Only what the fixture itself needs: never `prefer-post-quantum`, so
 # a test build cannot supply the group order the production kb-client
 # dependency must provide.
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 # Existing Tokio only: virtual deadlines do not depend on host scheduling.
 tokio = { version = "1.54.1", features = ["test-util"] }
 # Black-box CLI testing: run the built binary and assert on stdout/stderr/exit.

@@ -26,23 +26,16 @@ export type RouteSession = {
 };
 
 export type RouteSessionResolution =
-  | { status: "resolved"; session: RouteSession | null }
-  | { status: "error" };
+  { status: "resolved"; session: RouteSession | null } | { status: "error" };
 
 export type ProtectedRouteDecision =
-  | { kind: "allow"; session: RouteSession }
-  | { kind: "redirect-to-login" }
-  | { kind: "error" };
+  { kind: "allow"; session: RouteSession } | { kind: "redirect-to-login" } | { kind: "error" };
 
 export type AnonymousOnlyRouteDecision =
-  | { kind: "allow" }
-  | { kind: "redirect-authenticated"; session: RouteSession }
-  | { kind: "error" };
+  { kind: "allow" } | { kind: "redirect-authenticated"; session: RouteSession } | { kind: "error" };
 
 export type AdminRouteDecision =
-  | { kind: "allow"; session: RouteSession }
-  | { kind: "not-found" }
-  | { kind: "error" };
+  { kind: "allow"; session: RouteSession } | { kind: "not-found" } | { kind: "error" };
 
 export function resolvedRouteSession(session: RouteSession | null): RouteSessionResolution {
   return { status: "resolved", session };
