@@ -19,8 +19,7 @@ export const CAS_SNIFF_MIME_TYPES = [
 export type CasSniffMime = (typeof CAS_SNIFF_MIME_TYPES)[number];
 
 export type SniffResult =
-  | { ok: true; mime: CasSniffMime; attachmentOnly: boolean }
-  | { ok: false; reason: string };
+  { ok: true; mime: CasSniffMime; attachmentOnly: boolean } | { ok: false; reason: string };
 
 const MEDIA_SCAN_MULTIPLIER = 32;
 const MEDIA_MIN_VISITS = 100_000;

@@ -258,8 +258,7 @@ export function leaveDocument(href: string): void {
 }
 
 type RouteIdentityResolution =
-  | { status: "resolved"; session: { user: { id: string } } | null }
-  | { status: "error" };
+  { status: "resolved"; session: { user: { id: string } } | null } | { status: "error" };
 
 /**
  * A session guard's check, after its server probe and before anything under

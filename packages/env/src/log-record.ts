@@ -306,8 +306,7 @@ export type PasswordPepperEvent =
     };
 
 export type BootstrapTokenEvent =
-  | { event: "issued"; token: string; setupUrl: string; ttlMinutes: number }
-  | { event: "force-sso" };
+  { event: "issued"; token: string; setupUrl: string; ttlMinutes: number } | { event: "force-sso" };
 
 export type LogFields = {
   [K in Exclude<LogFieldKey, "stage">]?: string | number | null | undefined;

@@ -40,9 +40,7 @@ export type IndexStatus = {
   rebuildPending: IndexRebuildReason | null;
 };
 export type IndexRebuildReason =
-  | "EMBEDDING_SETTINGS_CHANGED"
-  | "EMBEDDING_MODEL_CHANGED"
-  | "EMBEDDING_RUNTIME_RELOADING";
+  "EMBEDDING_SETTINGS_CHANGED" | "EMBEDDING_MODEL_CHANGED" | "EMBEDDING_RUNTIME_RELOADING";
 
 /**
  * Reasons that make every query vector unusable, so search runs the lexical arm

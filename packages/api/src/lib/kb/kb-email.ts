@@ -114,8 +114,7 @@ export function kbEmailLinks(
 
 export type KbEmailMessage = { to: string; subject: string; html: string };
 export type KbEmailDeliveryResult =
-  | { skipped: "not_claimed" | "stale" | "smtp_unconfigured" }
-  | { sent: true };
+  { skipped: "not_claimed" | "stale" | "smtp_unconfigured" } | { sent: true };
 
 type EmailDb = Parameters<typeof claimJobAttempt>[0] &
   JobAttemptOptions["db"] &

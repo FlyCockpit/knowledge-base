@@ -4,9 +4,10 @@
 //! provider egress and model downloads) starts from [`http_client_builder`].
 //! reqwest is built with `rustls-no-provider`, so it reads rustls's
 //! process-default [`CryptoProvider`] when the client is built; this module
-//! installs aws-lc-rs (not FIPS) as that default, with rustls's
-//! `prefer-post-quantum` group order: hybrid X25519MLKEM768 first, then
-//! X25519, P-256 and P-384. The first ClientHello carries an X25519MLKEM768
+//! installs aws-lc-rs (not FIPS) as that default, with [`KX_GROUPS`] pinned
+//! explicitly (rustls's own default order changed upstream): hybrid
+//! X25519MLKEM768 first, then X25519, P-256 and P-384. The first ClientHello
+//! carries an X25519MLKEM768
 //! and an X25519 key share, so servers without ML-KEM that support X25519 pick
 //! it without a HelloRetryRequest (P-256/P-384-only servers still connect,
 //! after one).
@@ -50,9 +51,27 @@ impl std::fmt::Display for ProviderMismatch {
 
 impl std::error::Error for ProviderMismatch {}
 
-/// aws-lc-rs with the hybrid-first group order. Not FIPS.
+/// aws-lc-rs with [`KX_GROUPS`] pinned in preference order. Not FIPS.
+///
+/// The groups are not left to rustls's `default_provider()`: rustls 0.23.49
+/// reordered its defaults to X25519MLKEM768, P-384, X25519, P-256 (and made
+/// `prefer-post-quantum` a no-op), which would silently change the order
+/// this crate promises. Selecting the `kx_group` statics that match each
+/// [`KX_GROUPS`] entry keeps the offer stable across rustls bumps.
 pub fn provider() -> CryptoProvider {
-    rustls::crypto::aws_lc_rs::default_provider()
+    use rustls::crypto::aws_lc_rs::kx_group;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = KX_GROUPS
+        .iter()
+        .map(|group| match group {
+            NamedGroup::X25519MLKEM768 => kx_group::X25519MLKEM768,
+            NamedGroup::X25519 => kx_group::X25519,
+            NamedGroup::secp256r1 => kx_group::SECP256R1,
+            NamedGroup::secp384r1 => kx_group::SECP384R1,
+            other => panic!("unsupported kx group {other:?}"),
+        })
+        .collect();
+    provider
 }
 
 /// Install [`provider`] as the process default on the first call; every call

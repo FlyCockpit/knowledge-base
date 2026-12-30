@@ -58,11 +58,7 @@ const requireRequiredTwoFactor = o.middleware(async ({ context, next }) => {
 export const protectedProcedure = authenticatedProcedure.use(requireRequiredTwoFactor);
 
 export type AdminAuthorityFailure =
-  | "unauthenticated"
-  | "banned"
-  | "unverified"
-  | "not-admin"
-  | "two-factor";
+  "unauthenticated" | "banned" | "unverified" | "not-admin" | "two-factor";
 
 /**
  * The admin authority rule, defined once and checked in this order: a signed-in

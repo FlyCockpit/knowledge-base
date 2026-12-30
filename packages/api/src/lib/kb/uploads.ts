@@ -536,9 +536,7 @@ export async function commitStagedUploadExpiry(
 }
 
 type LiveUploadLookup =
-  | { status: "not_found" }
-  | { status: "expired" }
-  | { status: "live"; row: StagedRow };
+  { status: "not_found" } | { status: "expired" } | { status: "live"; row: StagedRow };
 
 /**
  * Loads the row FOR UPDATE inside the caller's own transaction/lock and, if the
