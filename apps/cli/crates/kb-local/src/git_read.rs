@@ -1760,7 +1760,7 @@ mod admission_tests {
         #[cfg(unix)]
         let result = crate::locks::spawn_git(command, Some(&store.paths));
         #[cfg(windows)]
-        let result = crate::locks::spawn_git(command, Some(&store.paths), Input::Null);
+        let result = crate::locks::spawn_git(command, Some(&store.paths), crate::win::Input::Null);
         let Err(error) = result else {
             panic!("Git must not start without the store lock")
         };
