@@ -340,6 +340,7 @@ test("Compose shares data and backup volumes, reuses server build and keeps secr
 });
 
 test("images retain guards, pins, native embedding, notices and the deployed tooling closure", () => {
+  const serverNodeImage = /^FROM (node:\S+)/m.exec(read("Dockerfile"))?.[1];
   for (const file of ["Dockerfile", "Dockerfile.worker"]) {
     const source = read(file);
     assert.match(
@@ -372,10 +373,12 @@ test("images retain guards, pins, native embedding, notices and the deployed too
     assert.match(source, /LICENSE NOTICE THIRD-PARTY-LICENSES\.md/);
     assert.match(source, /^USER node$/m);
     assert.match(source, /--start-period=10800s/);
-    assert.match(
-      source,
-      /node:26\.15\.1-trixie-slim@sha256:4c639e467eb49f2898bf18c790355d70dbc50d4b179af2370e202e30e57d96bf/,
-    );
+    // Pinned by digest, and the same image in every stage and file. The digest itself is not
+    // repeated here: dependency updates change it.
+    const nodeImages = [...source.matchAll(/^FROM (?:--\S+ )?(node:\S+)/gm)].map((m) => m[1]);
+    assert.ok(nodeImages.length > 0);
+    assert.match(nodeImages[0] ?? "", /^node:\d+\.\d+\.\d+-trixie-slim@sha256:[0-9a-f]{64}$/);
+    assert.deepEqual([...new Set([...nodeImages, serverNodeImage])], [serverNodeImage]);
     assert.doesNotMatch(source, /db-applier|APPLY_SCHEMA|WAIT_FOR_SCHEMA|prisma\s+db\s+push/);
     assert.doesNotMatch(source, /COPY .*gguf/i);
   }

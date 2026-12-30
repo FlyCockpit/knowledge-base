@@ -61,11 +61,7 @@ export const deviceRecipientInput = z.strictObject({
 type Actor = { userId: string; sessionId: string };
 type Decision = "approve" | "deny";
 type PollError =
-  | "authorization_pending"
-  | "slow_down"
-  | "access_denied"
-  | "expired_token"
-  | "invalid_grant";
+  "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "invalid_grant";
 export class DeviceApprovalError extends Error {
   constructor(readonly code: PollError = "invalid_grant") {
     super(code);

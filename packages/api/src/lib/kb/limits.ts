@@ -89,14 +89,7 @@ export const KB_INDEX_RESCORE = {
 } as const;
 
 export type RateChargeKind =
-  | "create"
-  | "query"
-  | "rebuild"
-  | "profileSet"
-  | "probe"
-  | "mutation"
-  | "upload"
-  | "childMint";
+  "create" | "query" | "rebuild" | "profileSet" | "probe" | "mutation" | "upload" | "childMint";
 
 export type RateCharge = {
   kind: RateChargeKind;
@@ -111,9 +104,7 @@ export type RateCharge = {
 };
 
 export type RateConsumeResult =
-  | { ok: true }
-  | { retryAfterSeconds: number }
-  | { unavailable: true };
+  { ok: true } | { retryAfterSeconds: number } | { unavailable: true };
 
 export type RatePort = {
   consume(bucket: string, key: string, points: number, limit?: number): Promise<RateConsumeResult>;

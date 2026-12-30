@@ -126,8 +126,7 @@ vi.mock("@/components/lazy-qr-code", () => ({
 
 const { Route } = await import("./setup");
 type SplitComponent =
-  | (() => ReactNode)
-  | { importer: () => Promise<Record<string, unknown>>; name: string };
+  (() => ReactNode) | { importer: () => Promise<Record<string, unknown>>; name: string };
 const rawComponent = (Route as unknown as { options: { component: SplitComponent } }).options
   .component;
 const Page: () => ReactNode =

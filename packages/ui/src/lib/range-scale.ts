@@ -34,11 +34,7 @@ export const GIBIBYTE_UNITS: readonly RangeUnit[] = [
 ];
 
 export type RangeValidationCode =
-  | "not-a-number"
-  | "below-min"
-  | "above-max"
-  | "above-limit"
-  | "off-step";
+  "not-a-number" | "below-min" | "above-max" | "above-limit" | "off-step";
 
 export type RangeConstraints = {
   min: number;

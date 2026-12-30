@@ -17,9 +17,7 @@ import {
 
 /** `error` also covers a scan that did not finish: never shown as "not used". */
 export type UsageState =
-  | { status: "pending" }
-  | { status: "error"; onRetry?: () => void }
-  | { status: "ready" };
+  { status: "pending" } | { status: "error"; onRetry?: () => void } | { status: "ready" };
 
 export function sealedValueName(value: SealedValue, unnamed: string) {
   return value.label ?? unnamed;

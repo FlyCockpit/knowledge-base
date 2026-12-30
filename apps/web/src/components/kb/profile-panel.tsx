@@ -670,13 +670,7 @@ export function parseProfileChoice(value: string): { providerId: string; revisio
 }
 
 export type GenerationPhase =
-  | "none"
-  | "pending"
-  | "building"
-  | "current"
-  | "stale"
-  | "failed"
-  | "unavailable";
+  "none" | "pending" | "building" | "current" | "stale" | "failed" | "unavailable";
 
 /** A completed active generation serves only while the server reports its embedder usable. */
 export function generationView(index: IndexStatus): {

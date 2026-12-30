@@ -75,7 +75,7 @@ overrides:
   # its types so a plugin stops being assignable to BetterAuthPlugin.
   # kysely is only used transitively via better-auth here.
   kysely: 0.29.6
-  # node-tar highs, all fixed in 8.0.2. cmake-js 8.0.0 (the latest) still declares
+  # node-tar highs, all fixed in 8.1.5 (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj). cmake-js 8.0.0 (the latest) still declares
   # ^7.5.6, and the latest node-llama-cpp still uses it. cmake-js only calls
   # tar.extract(), to unpack Node headers; patches/cmake-js@8.0.0.patch ports that
   # call to tar 8. Drop once cmake-js allows it.
@@ -84,7 +84,7 @@ overrides:
   # GHSA-gvrf-jx37-rjv5, GHSA-hqgx-p3r3-2cfg, GHSA-jmj2-9c5q-vw73, GHSA-mhqm-9wj8-w7r4,
   # GHSA-mpg7-vg3p-wc3m, GHSA-ph3c-p786-j4rp, GHSA-qv2w-fc3h-pm27, GHSA-rgjp-p5j7-w36x,
   # GHSA-wpwg-r92p-fjjh
-  "cmake-js@8.0.0>tar": 8.0.2
+  "cmake-js@8.0.0>tar": 8.1.5
   # Reached via prisma>@prisma/studio-core>@visx/*, which still declare
   # lodash ^4.17.21.
   lodash@<4.18.0: ">=4.18.0" # GHSA-r5fr-rjxr-66jc (code injection via _.template)
@@ -141,7 +141,7 @@ catalog:
   # Binding pin: exact 3.22.3 within the 3.22.x line.
   node-llama-cpp: 3.22.3
   pg: ^8.23.1
-  "@babel/parser": 8.1.6
+  "@babel/parser": 8.1.9
   dotenv: ^18.0.10
   zod: ^4.6.7
   "@types/node": ^26.6.12
@@ -170,7 +170,7 @@ catalog:
   "@types/react": ^19.3.0
   "@types/react-dom": ^19.3.0
   tailwindcss: ^4.3.5
-  typescript: ^7.0.2
+  typescript: ^7.1.2
   vite: ^8.4.2
   "@vitejs/plugin-react": ^6.3.1
   postcss: ^8.5.32
@@ -181,7 +181,7 @@ catalog:
   "@tanstack/react-router-devtools": ^1.167.5
   "@tanstack/react-router-ssr-query": ^1.167.3
   "@tanstack/react-start": ^1.170.1
-  tsx: ^4.23.15
+  tsx: ^4.23.16
   vitest: ^5.1.0
   vitest-mock-extended: ^6.0.0
   rate-limiter-flexible: ^11.7.1
@@ -194,7 +194,7 @@ catalog:
   # SQLite index files (format v1). Exact pins; sqlite-vec matches the CLI's `=0.1.9`.
   better-sqlite3: 13.0.3
   sqlite-vec: 0.1.9
-  "@aws-sdk/client-s3": ^3.1189.0
+  "@aws-sdk/client-s3": ^3.1196.0
   i18next: ^27.2.11
   react-i18next: ^18.0.1
   i18next-browser-languagedetector: ^8.3.0
