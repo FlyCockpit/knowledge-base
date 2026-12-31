@@ -261,8 +261,8 @@ catalogs:
       specifier: ^18.0.10
       version: 18.0.10
     hono:
-      specifier: ^4.13.24
-      version: 4.13.24
+      specifier: ^5.0.5
+      version: 5.0.5
     i18next:
       specifier: ^27.2.11
       version: 27.2.11
@@ -459,7 +459,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.11(hono@4.13.24)
+        version: 2.1.11(hono@5.0.5)
       '@knowledge-base/api':
         specifier: workspace:*
         version: link:../../packages/api
@@ -495,7 +495,7 @@ importers:
         version: 13.0.3
       hono:
         specifier: 'catalog:'
-        version: 4.13.24
+        version: 5.0.5
       rate-limiter-flexible:
         specifier: 'catalog:'
         version: 11.7.1
@@ -826,7 +826,7 @@ importers:
         version: 3.6.4
       hono:
         specifier: 'catalog:'
-        version: 4.13.24
+        version: 5.0.5
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -1039,7 +1039,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.11(hono@4.13.24)
+        version: 2.1.11(hono@5.0.5)
       '@knowledge-base/api':
         specifier: workspace:*
         version: link:../api
@@ -1066,7 +1066,7 @@ importers:
         version: 6.7.13(ioredis@6.1.1)(pg@8.23.1)
       hono:
         specifier: 'catalog:'
-        version: 4.13.24
+        version: 5.0.5
       ioredis:
         specifier: 'catalog:'
         version: 6.1.1
@@ -6378,9 +6378,9 @@ packages:
   hermes-parser@0.25.1:
     resolution: {integrity: sha512-6pEjquH3rqaI6cYAXYPcz9MS4rY6R4ngRgrgfDshRptUZIc3lw0MCIJIGDj9++mfySOuPTHB4nrSW99BCvOPIA==}
 
-  hono@4.13.24:
-    resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.5:
+    resolution: {integrity: sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw==}
+    engines: {node: '>=22.12.0'}
 
   hookable@6.1.2:
     resolution: {integrity: sha512-+abwxtiEA52GCVIsQqut3S/uKTbUwYIp4Pe/vv+6py5XiXBCqMZHg6pA6Y5qhgLSEys0/cYuPbO0z1QFj5ZCmg==}
@@ -10252,9 +10252,9 @@ snapshots:
 
   '@fontsource-variable/roboto@5.3.1': {}
 
-  '@hono/node-server@2.1.11(hono@4.13.24)':
+  '@hono/node-server@2.1.11(hono@5.0.5)':
     dependencies:
-      hono: 4.13.24
+      hono: 5.0.5
 
   '@huggingface/jinja@0.5.13': {}
 
@@ -13910,7 +13910,7 @@ snapshots:
     dependencies:
       hermes-estree: 0.25.1
 
-  hono@4.13.24: {}
+  hono@5.0.5: {}
 
   hookable@6.1.2: {}
 
