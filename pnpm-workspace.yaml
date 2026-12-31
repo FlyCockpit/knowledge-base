@@ -39,7 +39,7 @@ overrides:
   # GHSA-52cp-r559-cp3m (prototype pollution) and GHSA-5p4m-2wfm-xmqj
   # (quadratic CPU) in the schema loader. Scoped to the v4 line; v3 and v5 consumers are untouched. Reached via
   # @tanstack/start-plugin-core>xmlbuilder2.
-  js-yaml@>=4 <4.3.2: ">=4.3.2 <5"
+  js-yaml@>=4 <4.3.3: ">=4.3.3 <5" # GHSA-2xrw-5p2q-h55j
   # brace-expansion DoS: GHSA-3jxr-9vmj-r5cp + GHSA-mh99-v99m-4gvg, both only
   # patched on the v5 line (>=5.0.9). Scoped to
   # >=3 so no v2 consumer is force-upgraded: brace-expansion v5's CJS build
