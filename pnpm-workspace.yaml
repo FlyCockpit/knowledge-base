@@ -164,7 +164,7 @@ catalog:
   "@prisma/client": ^7.10.1
   # Keep the Prisma CLI in lockstep with @prisma/client above — they must match.
   # Consumed by packages/db via `catalog:`.
-  prisma: ^7.10.1
+  prisma: ^8.0.1
   "@orpc/client": ^1.17.3
   "@orpc/tanstack-query": ^1.17.3
   "@types/react": ^19.3.0
