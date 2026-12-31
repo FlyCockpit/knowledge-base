@@ -55,7 +55,12 @@ const CERTIFICATE_ALERTS: [AlertDescription; 6] = [
 pub enum Server {
     /// rustls's aws-lc-rs defaults with `prefer-post-quantum`.
     Hybrid,
-    /// X25519, P-256 and P-384 only, like a server without ML-KEM.
+    /// X25519 and P-256 only, like a server without ML-KEM. P-384 is
+    /// deliberately omitted: since rustls 0.23.49 servers rank P-384
+    /// above X25519/P-256 regardless of the client's group order, so a
+    /// server offering it would HelloRetryRequest for a group the
+    /// client sent no share for, instead of picking the client's
+    /// X25519 share from the first ClientHello as this probe checks.
     ClassicalOnly,
 }
 
@@ -154,7 +159,7 @@ fn config(server: Server) -> ServerConfig {
     let mut provider = aws_lc_rs::default_provider();
     if let Server::ClassicalOnly = server {
         use aws_lc_rs::kx_group;
-        provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+        provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1];
     }
     let provider: Arc<CryptoProvider> = Arc::new(provider);
     let key = Arc::new(CertifiedKey::new(

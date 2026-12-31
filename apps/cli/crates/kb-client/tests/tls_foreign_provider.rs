@@ -11,9 +11,10 @@ use kb_client::{
 #[test]
 fn a_foreign_default_provider_is_refused() {
     // Same aws-lc-rs groups as kb's, but not installed by `kb_client::tls`.
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .unwrap();
+    // (Install kb's own provider value directly: rustls 0.23.49 changed
+    // `aws_lc_rs::default_provider()`'s group order, so it no longer
+    // carries exactly kb's groups.)
+    tls::provider().install_default().unwrap();
     let refused = tls::install().unwrap_err();
     assert_eq!(refused.installed, tls::KX_GROUPS);
     assert!(tls::http_client_builder().is_err());
