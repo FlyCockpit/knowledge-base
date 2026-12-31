@@ -194,7 +194,7 @@ catalog:
   # SQLite index files (format v1). Exact pins; sqlite-vec matches the CLI's `=0.1.9`.
   better-sqlite3: 13.0.3
   sqlite-vec: 0.1.9
-  "@aws-sdk/client-s3": ^3.1196.0
+  "@aws-sdk/client-s3": ^3.1197.0
   i18next: ^27.2.11
   react-i18next: ^18.0.1
   i18next-browser-languagedetector: ^8.3.0

@@ -139,7 +139,7 @@
     "@knowledge-base/config": "workspace:*",
     "@shadcn/lint": "0.2.5",
     "@types/node": "catalog:",
-    "knip": "^6.57.0",
+    "knip": "^6.58.0",
     "lefthook": "^2.3.3",
     "oxlint": "^1.99.0",
     "pg": "catalog:",
